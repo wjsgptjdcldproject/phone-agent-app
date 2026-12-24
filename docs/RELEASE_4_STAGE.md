@@ -137,11 +137,12 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 ## 9. v0.1.3 릴리스 — 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7 (2026-12-25 07:24~07:31 KST)
 
 - **지시**: 혜성 님 07:04·07:09 — 설치 후 첫 로딩 시 모든 권한 자동 순차 요청(접근성 설정 화면 직접 이동 포함) + 실기기 금융·인증 차단목록 `+7` → 서명 Release → `/phone-agent/` 배포.
-- **커밋 `3b8d02a` (기능) → `0e02827` (`v0.1.3` 태그·브리지 테스트 안정화)** — 로컬 작업실 셸에서 HTTPS 지행(WIN11-VM `gui.lock` 미사용).
-  - 온보딩: `core/PermissionOnboarding.kt`(순서·문구 정본) · `ui/PermissionChecks.kt`(4단계 승인 판정) · `ui/AutoOnboardingScreen.kt`(자동 순차 요청·복귀 감지) · `MainActivity.onResume()→resumeTick` · `HomeScreen` 상단 미설정 배너 1탭 재실행.
+- **커밋 계보**: `3b8d02a`(기능) → `0e02827`(플레이키 테스트 수정) → `8145c70`(문서) → **`0aab038`(최종 · 거부 단계 건너뛰기 보완 · 태그 `v0.1.3`)** — 로컬 작업실 셸에서 HTTPS 지행(WIN11-VM `gui.lock` 미사용).
+  - 온보딩: `core/PermissionOnboarding.kt`(순서·문구 정본 · `nextAutoStep`) · `ui/PermissionChecks.kt`(4단계 승인 판정) · `ui/AutoOnboardingScreen.kt`(자동 순차 요청·복귀 감지) · `MainActivity.onResume()→resumeTick` · `HomeScreen` 상단 미설정 배너 1탭 재실행.
+  - 거부한 단계는 건너뛰고 나머지 미승인 권한을 계속 자동 요청(무한 반복 0 · 카드별 수동 재시도 버튼).
   - 차단목록 35 → **42**(+7: 삼성패스 · 삼성패스 자동완성 · 삼성 계정 인증 · Microsoft Authenticator · PayPal · 한국조폐공사 kpay · SKT USIM 스마트카드).
   - `versionCode 4` · `versionName 0.1.3` · 매니페스트 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 1건 추가(`SYSTEM_ALERT_WINDOW` 없음 유지) · `generate_version_json.py` DEFAULT_NOTES v0.1.3.
-- **첫 CI(run `51677935779`) 실패 원인 = 기존 플레이키 테스트**: `test_audit_log_records_command_id_and_result_only` — 무작위 uuid command_id 에 `540` 우연 포함. `req_id="auditreq0001"` 고정으로 수정 → `build-phone-agent` run `51678202489` **success** (verify 155 tests · release 서명 빌드) · `android-build` `51678202480`(v0.1.3)·`51678199286`(main) success.
-- **Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.3 — `phone-agent-v0.1.3.apk` **4,354,945 B** · sha256 **`19f61a39062b598b4e0b90483d10aa6414a0859036619fd24a2cc57b04854c27`** · `apksigner` Verifies(v2 · 인증서 `4055d388…6fa8`) · versionCode 4 / 0.1.3.
-- **`/phone-agent/` 공개**: deployment `https://efe6d4f2.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.3 · code 4 · released · sha256 19f61a39…4c27 · size 4,354,945` · 루트 `/version.json`(피클과 아이들 v1.0.6) sha256 `e6e713c9…febaeb0` **무변동** · `validate_phone_agent_site.py --require-released` OK.
+- **첫 CI(run `51677935779`) 실패 원인 = 기존 플레이키 테스트**: `test_audit_log_records_command_id_and_result_only` — 무작위 uuid command_id 에 `540` 우연 포함. `req_id="auditreq0001"` 고정으로 수정 → 최종 `build-phone-agent` run `51679364792` **success** (`0aab038` · verify 156 tests · release 서명 빌드) · `android-build` `51679364836`(v0.1.3)·`51679362372`(main) success.
+- **Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.3 — `phone-agent-v0.1.3.apk` **4,354,945 B** · sha256 **`d74d9d82b6ceb4cffc734bb1bf469de39687e3b9c655c0d058739a6d5d6e7622`** · `apksigner` Verifies(v2 · 인증서 `4055d388…6fa8`) · versionCode 4 / 0.1.3.
+- **`/phone-agent/` 공개**: `deploy_phone_agent_site.py --confirm-public` (07:31 초회 → 07:40 최종 번들 재배포) — 라이브 `version.json` → `0.1.3 · code 4 · released · sha256 d74d9d82…7622 · size 4,354,945` · 루트 `/version.json`(피클과 아이들 v1.0.6) sha256 `e6e713c9…febaeb0` **무변동** · `validate_phone_agent_site.py --require-released` OK.
 - **실기기 설치는 다음 재연결 때**: 07:03 SM_S928N Wi‑Fi 끊김으로 adb offline → 실기기 설치·첫 실행 자동 권한 순서 확인은 미실시(코드·CI·서명·라이브만 확인).
