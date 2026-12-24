@@ -130,9 +130,9 @@ def main() -> int:
     live_files = sorted(p.relative_to(live).as_posix() for p in live.rglob("*") if p.is_file())
     stage_files = sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file())
 
-    # ① 기존 파일 바이트 동일(루트 version.json 포함)
+    # ① 기존 파일 바이트 동일(루트 version.json 포함) — phone-agent/** 는 이 앱 전용 경로라 재배포(릴리스 갱신) 허용
     for rel in live_files:
-        if rel == "_headers":
+        if rel == "_headers" or rel.startswith("phone-agent/"):
             continue
         sp = staging / rel
         if not sp.exists():
@@ -151,8 +151,11 @@ def main() -> int:
     stage_headers = (staging / "_headers").read_text(encoding="utf-8")
     if header_block_count(stage_headers) != 1:
         errors.append("_headers 에 /phone-agent/* 규칙이 정확히 1건이 아닙니다")
-    if strip_phone_agent_block(stage_headers) != live_headers.rstrip("\n") + "\n":
-        errors.append("_headers 의 기존 내용이 변했습니다(/phone-agent/* 1건 추가 외 diff 0 이어야 함)")
+    if header_block_count(live_headers) > 1:
+        errors.append("라이브 _headers 에 /phone-agent/* 규칙이 2건 이상입니다")
+    # 라이브에 이미 규칙이 있는 재배포와 첫 배포(규칙 없음) 둘 다: 규칙 블록을 뺀 나머지만 같으면 된다
+    if strip_phone_agent_block(stage_headers) != strip_phone_agent_block(live_headers):
+        errors.append("_headers 의 기존 내용이 변했습니다(/phone-agent/* 규칙 외 diff 0 이어야 함)")
 
     # ④ version.json
     manifest = validate_manifest(staging / "phone-agent" / "version.json", errors, require_released=args.require_released)

@@ -95,6 +95,24 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 
 - [x] 저장소 생성·푸시·태그 — `wjsgptjdcldproject/phone-agent-app` · `v0.1.1` `39fc2d6` (그 뒤 docs 커밋이 `main` 에 이어짐)
 - [x] Actions `build-phone-agent` 1회 통과 — run `51591875605` (verify + release 서명 대기 경로)
-- [ ] 릴리스 키 생성·Secrets 4개 등록 (사용자) → run `51591875605` Re-run → `apksigner verify` 성공·GitHub Release·`version.json` released
-- [ ] `/phone-agent/` 공개(혜성 님 승인 후 1명령) · 라이브 루트 `/version.json` 무변동 확인
+- [x] 릴리스 키 생성·Secrets 4개 등록 → run `51591875605` release 잡 재실행 → `apksigner verify` 성공·GitHub Release·`version.json` released (2026-12-25 00:37 — §7)
+- [x] `/phone-agent/` 공개 · 라이브 루트 `/version.json` 무변동 확인 (2026-12-25 00:40 — §7)
 - [ ] 실기기(One UI) 체크리스트 — `docs/TESTING.md §4` (QR 실스캔 · hello 페어 코드 왕복 · z-order · 60fps 포함)
+
+## 7. v0.1.1 서명 릴리스 · `/phone-agent/` 공개 전환 (2026-12-25 00:33~00:41 KST)
+
+- **키스토어(전용 · 「피클과 아이들」 키와 공유 금지)**: WIN11-VM `keytool`(Temurin JDK 17.0.21.1+2, `C:\pickle-work\tools\jdk-17.0.21.1+2`) → `phone-agent-release.jks`
+  (PKCS12 · 4,466 B · sha256 `cd34a08e8b95df98f5c7aec89808414b3c8431d516228256722e3f2a63db12d9` · alias `phone-agent-release` · RSA 4096 · SHA256withRSA · 10,000일 ·
+  DN `CN=Chunbong Phone Agent, OU=PhoneAgent, O=Chunbong, L=Daegu, ST=Daegu, C=KR` · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8`).
+  비밀번호 32자 랜덤(store = key 동일) → 금고 `PHONE_AGENT_KEYSTORE_PASSWORD` + 로컬 백업 `work/.secrets/phone-agent-release/`(디렉터리 700 · 파일 600) · WIN11-VM 사본·임시 스크립트 삭제.
+- **GitHub Secrets 4개**(2026-12-25 00:34 KST · WIN11-VM `gh secret set`): `PHONE_AGENT_KEYSTORE_BASE64` · `PHONE_AGENT_KEYSTORE_PASSWORD` · `PHONE_AGENT_KEY_ALIAS`=`phone-agent-release` · `PHONE_AGENT_KEY_PASSWORD`.
+- **Actions 재실행**: run `51591875605` 의 `release` 잡만 재실행(`gh run rerun --job 159460947588`) → **success**(서명 경로 6스텝 전부 실행) → GitHub Release **https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.1**
+  - `phone-agent-v0.1.1.apk` **4,304,441 B** · sha256 **`b108eabc117d02a2ea1798d06fd4d546d66e22bada0cece08e2a19ce9764222a`** (`SHA256SUMS.txt` 와 일치)
+  - `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · Signer #1 DN `CN=Chunbong Phone Agent, OU=PhoneAgent, O=Chunbong, L=Daegu, ST=Daegu, C=KR` · 인증서 SHA-256 `4055d388…6fa8`(키스토어 인증서와 동일)
+  - `aapt2 dump badging` → package `com.chunbong.phoneagent` · versionName `0.1.1` · versionCode `2`
+  - 아티팩트 `phone-agent-site-bundle/version.json` → `build_status=released` · `released_at 2026-12-24` · `apk.url/sha256/size_bytes` 채워짐 → `ci-artifacts/v0.1.1-release/`
+- **`/phone-agent/` 공개 전환**(v1.0.4 재배포가 끝난 00:37 직후 · `public/` 재동기화 후): `deploy_phone_agent_site.py --confirm-public` → deployment `https://c5cbd201.ai-chatroom-download.pages.dev`
+  - 루트 `/version.json` sha256 `ea2cd7041bd4f4f6fe1ba169147c34535eb2312c5bb9389e18ba5d4d25501ee8` **배포 전·후 동일** · 라이브 루트 파일 25개 바이트 동일(`check_live_site.py`)
+  - 라이브 `/phone-agent/version.json` → `build_status=released` · `/phone-agent/` 200 · 배지 `공개됨 · v0.1.1` · 버튼 `APK 다운로드 · v0.1.1` → Release URL · 루트 쇼케이스 카드 배지도 `공개됨 · v0.1.1`(자동 hydrate)
+  - Playwright 390×844·1440×900: 콘솔 에러 0 · 요청 실패 0 · 가로 넘침 0 (`work/phone-agent-download-site/shots/live_check.json`)
+- **검증기 보완**: `validate_phone_agent_site.py` — 재배포(라이브에 이미 `phone-agent/`·`/phone-agent/*` 규칙이 있는 상태)에서도 검증되도록 `phone-agent/**` 갱신 허용 + `_headers` 는 규칙 블록을 뺀 본문끼리 비교.
