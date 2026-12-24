@@ -36,7 +36,8 @@
 | ADB 권한 승인 | 접근성 `AgentAccessibilityService` 활성(기존 `honeyplayplus` 서비스 유지) → 앱 홈 「접근성 서비스: 켜짐」 · `CAMERA`·`POST_NOTIFICATIONS` granted · `deviceidle whitelist +com.chunbong.phoneagent` · appops `RUN_IN_BACKGROUND`/`RUN_ANY_IN_BACKGROUND` allow |
 | 단위 테스트 | **149 tests, 0 failed** (신규 `topRightPlacementAnchorsAtCameraHoleRightEdgeAndGrowsRight` 포함 · 4GB 샌드박스에서는 `--max-workers=1 -Dkotlin.compiler.execution.strategy=in-process -Xmx1200m` 로 실행) |
 | 릴리스 서명 빌드 | `assembleRelease`(R8·shrinkResources) BUILD SUCCESSFUL → `app-release.apk` **4,321,777B** · sha256 `b910a51ee1b295e70f6476a766716a9de497e5af8f35111c868d15f801890814` · versionCode 3 / 0.1.2 · `apksigner verify` 인증서 SHA-256 `4055d388…` (v0.1.1 릴리스와 동일 키) |
-| v0.1.2 설치 | `adb install -r` **Success** · `dumpsys package` → `versionName=0.1.2` · 접근성 서비스 유지 확인 |
+| v0.1.2 설치 | `adb install -r` **Success** · `dumpsys package` → `versionName=0.1.2` · 접근성 서비스 유지 확인 (CI 릴리스 APK sha256 `c61dd9b4…43e1` 로 재설치 확인) |
+| CI 서명 릴리스(v0.1.2) | `build-phone-agent` run `51626066882` **success** · Release [v0.1.2](https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.2) `phone-agent-v0.1.2.apk` **4,321,777B** · sha256 `c61dd9b497076cbda1ace6356cfe0e894a20a7a3fc1df0d7d64cc952b3bd43e1` · `apksigner verify` 인증서 `4055d388…` · `android-build` run `51626066898`(v0.1.2)·`51626063285`(main) success · `/phone-agent/` 라이브 0.1.2 공개(루트 `/version.json` 해시 무변동) |
 | v0.1.2 화면 캡처(홈 인셋·5테마·STOP·아일랜드 미리보기) | **`[미확인 — 기기 패턴 잠금]`** — 01:20경 화면 꺼짐 후 패턴 잠금(`deviceLocked=1`, "잠금해제 패턴을 그리세요"). 해제 후 `work/phone-agent-s24u-qa-2026-12-25/run_device_qa.sh` 실행 |
 
 ## 0. 3단계 2차 보완 + Aurora Glass + 4단계 배포 준비 (2026-12-24 밤)

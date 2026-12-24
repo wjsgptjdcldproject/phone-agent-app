@@ -98,6 +98,7 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - [x] 릴리스 키 생성·Secrets 4개 등록 → run `51591875605` release 잡 재실행 → `apksigner verify` 성공·GitHub Release·`version.json` released (2026-12-25 00:37 — §7)
 - [x] `/phone-agent/` 공개 · 라이브 루트 `/version.json` 무변동 확인 (2026-12-25 00:40 — §7)
 - [ ] 실기기(One UI) 체크리스트 — `docs/TESTING.md §4` (QR 실스캔 · hello 페어 코드 왕복 · z-order · 60fps 포함)
+- [x] **v0.1.2 서명 릴리스·공개** (2026-12-25 01:36~01:42 — §8) · SM_S928N 설치·접근성·카메라 홀 실측까지 완료, 화면 캡처 검수만 기기 패턴 잠금으로 대기
 
 ## 7. v0.1.1 서명 릴리스 · `/phone-agent/` 공개 전환 (2026-12-25 00:33~00:41 KST)
 
@@ -116,3 +117,18 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
   - 라이브 `/phone-agent/version.json` → `build_status=released` · `/phone-agent/` 200 · 배지 `공개됨 · v0.1.1` · 버튼 `APK 다운로드 · v0.1.1` → Release URL · 루트 쇼케이스 카드 배지도 `공개됨 · v0.1.1`(자동 hydrate)
   - Playwright 390×844·1440×900: 콘솔 에러 0 · 요청 실패 0 · 가로 넘침 0 (`work/phone-agent-download-site/shots/live_check.json`)
 - **검증기 보완**: `validate_phone_agent_site.py` — 재배포(라이브에 이미 `phone-agent/`·`/phone-agent/*` 규칙이 있는 상태)에서도 검증되도록 `phone-agent/**` 갱신 허용 + `_headers` 는 규칙 블록을 뺀 본문끼리 비교.
+
+## 8. v0.1.2 릴리스 · SM_S928N 실기기 검수 (2026-12-25 01:10~01:42 KST)
+
+- **커밋 `51cabf3` · 태그 `v0.1.2`** → WIN11-VM git 번들 푸시(`15e145c..51cabf3 main`, `v0.1.2`) → Actions:
+  - `build-phone-agent` run `51626066882` **success** (verify 149 tests · release 서명 빌드 성공)
+  - `android-build` run `51626066898`(v0.1.2)·`51626063285`(main) success
+- **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.2
+  - `phone-agent-v0.1.2.apk` **4,321,777 B** · sha256 **`c61dd9b497076cbda1ace6356cfe0e894a20a7a3fc1df0d7d64cc952b3bd43e1`** · versionCode 3 / 0.1.2
+  - `apksigner verify --print-certs` → 인증서 SHA-256 `4055d388…6fa8`(v0.1.1 과 동일 전용 키) · `aapt2 dump badging` versionName 0.1.2 / versionCode 3
+- **SM_S928N 설치**: `adb -s 100.90.131.121:46105 install -r` Success (CI 릴리스 APK로 재설치 확인) · `versionName=0.1.2` · 접근성 서비스·권한 유지
+- **`/phone-agent/` 공개 갱신**: `resync_staging.py` → release_notes 에 v0.1.2 항목 추가한 번들 → `deploy_phone_agent_site.py --confirm-public` → deployment `https://ba194ce3.ai-chatroom-download.pages.dev`
+  - 라이브 `/phone-agent/version.json` → `0.1.2 · code 3 · build_status=released · tag v0.1.2 · sha256 c61dd9b4…43e1 · size 4,321,777`
+  - 루트 `/version.json` sha256 `ea2cd704…01ee8` **배포 전·후 동일** · `/phone-agent/` 200
+- **참고(다음 릴리스 시 개선)**: `scripts/generate_version_json.py` 의 `DEFAULT_NOTES` 가 v0.1.1 문구 그대로다 — 다음 태그 전에 갱신하거나 `--notes` 를 워크플로에 넣는다(이번에는 공개 시 version.json release_notes 만 수동 보정).
+- **실기기 화면 캡처(홈 인셋·5테마·STOP·아일랜드 미리보기)**: 01:20경 기기 패턴 잠금으로 보류 — 잠금 해제 후 `work/phone-agent-s24u-qa-2026-12-25/run_device_qa.py` 실행 (docs/TESTING.md 상단 v0.1.2 절).
