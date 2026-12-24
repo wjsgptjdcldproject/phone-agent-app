@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,23 +51,50 @@ import com.chunbong.phoneagent.service.AgentController
  * 탭 4개: `홈` · `제어/보안` · `아일랜드/커서` · `테마/설정`.
  */
 class MainActivity : FragmentActivity() {
+    /** 화면 복귀(권한 대화상자·시스템 설정)·첫 진입마다 +1 — 온보딩·홈이 권한 상태를 다시 읽는다(v0.1.3). */
+    private val resumeTick = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val controller = PhoneAgentApp.from(this).controller
         setContent {
-            PhoneAgentRoot(controller)
+            PhoneAgentRoot(controller, resumeTick.intValue)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick.intValue += 1
     }
 }
 
 @Composable
-fun PhoneAgentRoot(controller: AgentController) {
+fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0) {
+    val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf(controller.state) }
     var settings by remember { mutableStateOf(controller.settingsStore.get()) }
     var theme by remember { mutableStateOf(controller.themeRepository.load()) }
     var paired by remember { mutableStateOf(controller.isPaired()) }
     val look = AuroraLooks.byId(theme.lookId)
+
+    // v0.1.3 — 첫 로딩(또는 미승인 권한 잔여 시 콜드 스타트) 자동 전체 권한 온보딩.
+    //  · 미승인 권한이 있으면 자동 표시 · 「나중에」 스킵은 이 실행 동안만 유지(홈 상단 배너로 1탭 재실행)
+    //  · 모두 승인되면 자동으로 홈(tab 0)으로 진입
+    var permissionSnapshot by remember { mutableStateOf(PermissionChecks.snapshot(context)) }
+    var showOnboarding by remember { mutableStateOf(!permissionSnapshot.allGranted) }
+    var skippedOnboarding by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resumeTick) {
+        val fresh = PermissionChecks.snapshot(context)
+        permissionSnapshot = fresh
+        if (fresh.allGranted) {
+            showOnboarding = false
+            skippedOnboarding = false
+        } else if (!skippedOnboarding) {
+            showOnboarding = true
+        }
+    }
 
     fun pickLook(l: AuroraLook) {
         val next = theme.withLook(l.id)
@@ -115,11 +144,32 @@ fun PhoneAgentRoot(controller: AgentController) {
 
                 // 본문 (하단 플로팅 탭 바에 가리지 않게 아래 여백)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
+                    if (showOnboarding) {
+                        AutoOnboardingScreen(
+                            resumeTick = resumeTick,
+                            onAllGranted = {
+                                permissionSnapshot = PermissionChecks.snapshot(context)
+                                skippedOnboarding = false
+                                showOnboarding = false
+                                tab = 0
+                            },
+                            onSkip = {
+                                skippedOnboarding = true
+                                showOnboarding = false
+                                tab = 0
+                            },
+                        )
+                    } else when (tab) {
                         0 -> HomeScreen(
                             controller = controller,
                             state = state,
                             settings = settings,
+                            permissionSnapshot = permissionSnapshot,
+                            onOpenOnboarding = {
+                                skippedOnboarding = false
+                                showOnboarding = true
+                                tab = 0
+                            },
                             onSettingsChanged = { settings = it },
                             onOpenPermissions = { tab = 1 },
                             onOpenTheme = { tab = 3 },
@@ -152,7 +202,8 @@ fun PhoneAgentRoot(controller: AgentController) {
                     }
                 }
 
-                // 하단 플로팅 탭 바 — 높이 60.dp · glassStrong · 1.dp rim · 터치 48.dp↑
+                // 하단 플로팅 탭 바 — 높이 60.dp · glassStrong · 1.dp rim · 터치 48.dp↑ (온보딩 중에는 숨김)
+                if (!showOnboarding) {
                 val tabs = listOf("홈", "제어/보안", "아일랜드/커서", "테마/설정")
                 Row(
                     // 내비게이션 바(제스처·3버튼)만큼 위로 올려 탭이 가려지지 않게 한다
@@ -198,6 +249,7 @@ fun PhoneAgentRoot(controller: AgentController) {
                             }
                         }
                     }
+                }
                 }
             }
         }

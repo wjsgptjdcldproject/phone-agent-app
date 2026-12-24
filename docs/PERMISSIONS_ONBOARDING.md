@@ -1,7 +1,28 @@
-# PERMISSIONS_ONBOARDING — 설치 전 안내(다운로드 페이지용) + 앱 안 5단계 마법사 문구
+# PERMISSIONS_ONBOARDING — 설치 전 안내(다운로드 페이지용) + 앱 안 5단계 마법사 문구 + v0.1.3 첫 로딩 자동 권한 온보딩
 
 정본: `PHONE_AGENT_MASTER_PLAN.md` v1.2 §7-2. 4단계에서 `public/phone-agent/index.html` 에 실을 문구와 같은 내용이다.
 *버전·기기별 기본값·메뉴명은 `[미확인]` — 실기기(One UI)에서 확인해 확정한다.*
+
+## 0. v0.1.3 — 설치 후 첫 로딩 자동 전체 권한 온보딩 (`AutoOnboardingScreen`)
+
+혜성 님 지시(2026-12-25 07:04): `"앱 설치하면 자동으로 권한 먼저 요청하게 해 줘. 어차피 이거 앱 나만 사용할 거니까."`
+
+- **진입 조건**: 앱 첫 로딩(또는 미승인 권한이 남은 상태로 다시 열 때) → 미승인 권한이 1개라도 있으면 자동으로 온보딩 화면 표시. 전부 승인된 상태(예: v0.1.2 → v0.1.3 업데이트 직후)면 홈으로 바로 진입.
+- **자동 순서**(정본 `core/PermissionOnboarding.kt` · 단위 테스트 `PermissionOnboardingTest`):
+
+| 순서 | 단계 | 요청 방법 | 승인 판정 (`ui/PermissionChecks.kt`) |
+|---|---|---|---|
+| ① | 알림 | `POST_NOTIFICATIONS` 런타임 요청 (API 33+). API 30~32는 앱 알림 설정 화면 | `checkSelfPermission(POST_NOTIFICATIONS)` / API<33 `areNotificationsEnabled()` |
+| ② | 카메라 | `CAMERA` 런타임 요청 (QR 페어링 스캔용) | `checkSelfPermission(CAMERA)` |
+| ③ | 배터리 최적화 예외 | `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (`package:` URI) → 실패 시 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 폴백 | `PowerManager.isIgnoringBatteryOptimizations` |
+| ④ | 접근성 서비스 | `ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 → 목록에서 「폰-에이전트-앱」 사용 켜고 복귀 | `ENABLED_ACCESSIBILITY_SERVICES` · `AccessibilityManager.getEnabledAccessibilityServiceList` · `AgentAccessibilityService.isConnected()` |
+
+- **동작 규칙**: 각 단계는 온보딩 화면에 들어온 뒤 **한 번만 자동 실행**한다(거부·미완료 시 무한 반복하지 않고 카드 버튼으로 수동 재시도). `MainActivity.onResume()` 이 `resumeTick` 을 올리면 승인 상태를 다시 읽어 다음 단계로 자동 진행하고, **4개 모두 승인되면 `onAllGranted()` → 홈(tab 0) 자동 진입**. 시스템 뒤로가기 = 「나중에」.
+- **「나중에」 스킵**: 이번 실행 동안만 유지하며 홈 최상단 배너(`⚠ 권한 설정 N개 남았어요 — 이어서 설정 ›`)로 **1탭 재실행**한다. 앱을 다시 열면 미승인 권한이 남은 한 자동 재개된다.
+- **`SYSTEM_ALERT_WINDOW` 없음 유지**: 오버레이·STOP·아일랜드·커서는 전부 `TYPE_ACCESSIBILITY_OVERLAY`(접근성 서비스)만 사용하므로 별도 오버레이 권한을 추가하지 않는다(매니페스트 무변경).
+- **매니페스트 추가 1건(일반 권한)**: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — ③ `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 띄우려면 필요한 일반 권한(런타임 대화상자 없음).
+- **차단목록 +7 (v0.1.3)**: 2026-12-25 SM_S928N 실기기 QA 대조에서 누락을 확인한 금융·인증 앱 7개 추가(35 → 42) — `com.samsung.android.samsungpass` · `com.samsung.android.samsungpassautofill` · `com.samsung.android.authfw` · `com.azure.authenticator` · `com.paypal.android.p2pmobile` · `com.komsco.kpay` · `com.sktelecom.smartcard.SmartcardService`.
+
 
 ## A. 설치 전 안내 — 다운로드 페이지(`/phone-agent/`)에 둔다(앱 밖)
 

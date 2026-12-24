@@ -27,10 +27,10 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "3단계 2차 보완 — QR 카메라 스캔(CameraX+ZXing) · hello 1회용 페어 코드 · tap_node 번호(index) · STOP 3위치 스냅(터치·리플 반경 수정) · 리버스 WSS 자동 재연결/네트워크 복귀 즉시 재연결 · 공식 AI 아바타 7종 R.drawable 직접 참조(R8 리소스 축소 안전) · 차단 목록 로드 상태 표시 · 삼성 Play Protect 2단 안내",
-    "Aurora Glass UI — 대시보드와 같은 5개 테마(오로라·데이라이트·선셋·라군·그래파이트) · 아일랜드·커서·STOP 오버레이 토큰 연동 · 하단 플로팅 탭 바",
-    "UI 보완 — 홈 상태 카드 '페어링' 한 줄 고정(maxLines=1) · 테마 원형 칩 5개가 각 테마 자신의 base+lights+accent 색으로 구분",
-    "릴리스 서명은 전용 키(「피클과 아이들」 키와 공유 금지) · 패키지 com.chunbong.phoneagent",
+    "v0.1.3 — 설치 후 첫 로딩 시 모든 권한을 순서대로 자동 요청: ① 알림(POST_NOTIFICATIONS) → ② 카메라(CAMERA · QR 페어링) → ③ 배터리 최적화 예외(ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) → ④ 접근성 서비스(ACTION_ACCESSIBILITY_SETTINGS 직접 이동 · 복귀 시 자동 감지)",
+    "모든 권한 승인 완료 시 홈으로 자동 진입 · 「나중에」로 건너뛰면 홈 상단 배너로 1탭 재실행(미승인 권한 잔여 시 앱 다시 열면 자동 재개)",
+    "금융·인증 차단목록 +7 (35 → 42) — 삼성 패스 · 삼성 패스 자동 완성 · 삼성 계정 인증 · Microsoft Authenticator · PayPal · 한국조폐공사 kpay · SKT USIM 스마트카드 서비스",
+    "SYSTEM_ALERT_WINDOW 없음 유지(오버레이는 TYPE_ACCESSIBILITY_OVERLAY) · 최소 권한 · 전용 서명 키(「피클과 아이들」 키와 공유 금지) · 패키지 com.chunbong.phoneagent",
 ]
 
 

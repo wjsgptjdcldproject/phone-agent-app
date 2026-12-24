@@ -7,7 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** default-deny 허용 목록 우선 가드 검증 — 실제 `blocked_packages_kr.json` 초안(35 + 하드 차단 8)을 그대로 쓴다. */
+/** default-deny 허용 목록 우선 가드 검증 — 실제 `blocked_packages_kr.json` 초안(42 + 하드 차단 8)을 그대로 쓴다. */
 class AllowlistGuardTest {
 
     private val jsonText: String = javaClass.classLoader!!.getResourceAsStream("blocked_packages_kr.json")!!
@@ -39,9 +39,9 @@ class AllowlistGuardTest {
     ) = GuardContext(action, fg, windows, nodes, openAppTarget, keyguard, interactive, confirmActive, rateLimited, text, password)
 
     @Test
-    fun jsonDraftLoadsWithThirtyFiveBlockedAndEightHardBlocked() {
+    fun jsonDraftLoadsWithFortyTwoBlockedAndEightHardBlocked() {
         assertEquals("blocked_packages_kr", config.id)
-        assertEquals(35, config.packages.size)
+        assertEquals(42, config.packages.size)
         assertEquals(8, config.systemHardBlock.size)
         assertEquals(14, config.sensitiveKeywords.size)
         assertTrue(config.packages.all { !it.verified })
@@ -50,6 +50,29 @@ class AllowlistGuardTest {
         assertTrue("com.android.systemui" in config.hardBlockedPackages)
         assertTrue("com.samsung.android.settings" in config.hardBlockedPackages)
         assertTrue(KeywordGuard.from(config).size == 14)
+    }
+
+    @Test
+    fun v013BlockedListAddsSevenDeviceFinancialAuthApps() {
+        // v0.1.3 — 2026-12-25 SM_S928N 실기기 QA 대조에서 누락을 확인한 금융·인증 앱 +7
+        val added = setOf(
+            "com.samsung.android.samsungpass",
+            "com.samsung.android.samsungpassautofill",
+            "com.samsung.android.authfw",
+            "com.azure.authenticator",
+            "com.paypal.android.p2pmobile",
+            "com.komsco.kpay",
+            "com.sktelecom.smartcard.SmartcardService",
+        )
+        assertTrue("추가 7개가 차단 목록에 모두 있어야 한다", config.blockedPackages.containsAll(added))
+        assertTrue(added.none { it in config.hardBlockedPackages })
+        // 전경이 이 앱이면 허용 목록에 넣어도 모든 동작이 거부된다.
+        added.forEach { pkg ->
+            val decision = AllowlistGuard(config, allowlist = setOf(pkg), launcherPackages = emptySet())
+                .decide(ctx(fg = pkg, windows = listOf(pkg), nodes = listOf(pkg)))
+            assertFalse("$pkg 는 허용 목록에 있어도 차단", decision is GuardDecision.Allowed)
+            assertEquals(GuardDecision.Denied(StopReason.BLOCKED_APP, pkg), decision)
+        }
     }
 
     @Test

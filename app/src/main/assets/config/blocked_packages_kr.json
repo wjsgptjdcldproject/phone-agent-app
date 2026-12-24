@@ -64,7 +64,7 @@
     "todo": "3단계 또는 5단계에서 실기기 `adb shell pm list packages`(또는 앱 내 설치 앱 목록)로 패키지명을 전수 대조하고, 각 항목의 verified 를 true 로 바꾼 뒤 status 를 verified 로 승격한다. 누락된 금융·인증 앱은 이때 추가한다."
   },
   "counts": {
-    "packages": 35,
+    "packages": 42,
     "categories": [
       "fintech_pay",
       "identity_auth",
@@ -406,6 +406,73 @@
       ],
       "verified": false,
       "evidence": "Google Play: id=com.lastpass.lpandroid (2026-12-24 조회)"
+    },
+    {
+      "package": "com.samsung.android.samsungpass",
+      "app": "삼성 패스",
+      "categories": [
+        "identity_auth",
+        "otp_password"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.samsung.android.samsungpassautofill",
+      "app": "삼성 패스 자동 완성",
+      "categories": [
+        "identity_auth",
+        "otp_password"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.samsung.android.authfw",
+      "app": "삼성 계정 인증",
+      "categories": [
+        "identity_auth"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.azure.authenticator",
+      "app": "Microsoft Authenticator (OTP)",
+      "categories": [
+        "otp_password",
+        "identity_auth"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.paypal.android.p2pmobile",
+      "app": "PayPal",
+      "categories": [
+        "fintech_pay"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.komsco.kpay",
+      "app": "kpay (한국조폐공사)",
+      "categories": [
+        "fintech_pay",
+        "identity_auth"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
+    },
+    {
+      "package": "com.sktelecom.smartcard.SmartcardService",
+      "app": "USIM 스마트카드 서비스 (SKT)",
+      "categories": [
+        "identity_auth"
+      ],
+      "verified": false,
+      "evidence": "2026-12-25 SM_S928N 실기기 QA 차단목록 대조 — 기기 설치 앱 중 누락 후보 +7 (logs/pm_pkgs.txt)"
     }
   ],
   "keyword_guard": {
@@ -439,7 +506,8 @@
     "[v1.1-final 보강] system_hard_block(자기 앱·SystemUI·설정·설치기·권한 컨트롤러)은 패키지명이 실기기에서 다를 수 있어 [초안/미검증]이다. 실기기에서 확인해 확정한다.",
     "[v1.1-final 보강] OTP 생성기·비밀번호 관리자 6개를 추가했다(Google Authenticator·Aegis·2FAS·Bitwarden·1Password·LastPass).",
     "[v1.1-final 2차 보강] action_notes의 옛 「전경(활성 창)」 문구를 「전경·모든 앱 창·대상 노드 소속 패키지」로 정정하고, open_app 대상 패키지 판정·허용 앱 고르기 규칙을 추가했다.",
-    "[v1.1-final 3차 보강] pre_action_secure_check를 계획서(매 동작마다·리드타임 안·탭 직전 재확인)와 맞추고 notes의 검사 범위에 「모든 앱 창」을 반영했다."
+    "[v1.1-final 3차 보강] pre_action_secure_check를 계획서(매 동작마다·리드타임 안·탭 직전 재확인)와 맞추고 notes의 검사 범위에 「모든 앱 창」을 반영했다.",
+    "[v0.1.3] 2026-12-25 SM_S928N 실기기 QA 차단목록 대조에서 누락된 설치 금융·인증 앱 7개를 추가했다(35 → 42) — 삼성 패스 · 삼성 패스 자동 완성 · 삼성 계정 인증 · Microsoft Authenticator · PayPal · 한국조폐공사 kpay · SKT USIM 스마트카드 서비스."
   ],
   "system_hard_block": [
     {

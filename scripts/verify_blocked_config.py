@@ -15,7 +15,7 @@ from pathlib import Path
 
 ASSET = "app/src/main/assets/config/blocked_packages_kr.json"
 TEST_COPY = "app/src/test/resources/blocked_packages_kr.json"
-EXPECTED_PACKAGES = 35
+EXPECTED_PACKAGES = 42
 EXPECTED_HARD_BLOCK = 8
 EXPECTED_KEYWORDS = 14
 REQUIRED_HARD = {

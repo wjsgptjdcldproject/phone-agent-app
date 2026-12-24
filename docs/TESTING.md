@@ -1,5 +1,28 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.3 — 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7 (2026-12-25)
+
+### v0.1.3 코드 변경
+
+- **첫 로딩 자동 전체 권한 온보딩**(`ui/AutoOnboardingScreen.kt` · `core/PermissionOnboarding.kt` · `ui/PermissionChecks.kt` · `MainActivity.kt`): 미승인 권한을 순서대로 자동 요청·안내 — ① 알림(`POST_NOTIFICATIONS`) → ② 카메라(`CAMERA`) → ③ 배터리 최적화 예외(`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) → ④ 접근성 서비스(`ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 · 복귀 시 자동 감지). 단계마다 한 번만 자동 실행 · `MainActivity.onResume()` → `resumeTick` 으로 복귀 시 상태 재확인 · 4개 모두 승인 시 홈 자동 진입 · 「나중에」 스킵 시 홈 최상단 배너(`권한 설정 N개 남았어요`)로 1탭 재실행 · 앱 재실행 시 미승인 잔여면 자동 재개.
+- **매니페스트**: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`(일반 권한) 1건 추가 · **`SYSTEM_ALERT_WINDOW` 없음 유지**(오버레이는 `TYPE_ACCESSIBILITY_OVERLAY`).
+- **차단목록 +7**(`app/src/main/assets/config/blocked_packages_kr.json` · 테스트 사본 동일): `com.samsung.android.samsungpass` · `com.samsung.android.samsungpassautofill` · `com.samsung.android.authfw` · `com.azure.authenticator` · `com.paypal.android.p2pmobile` · `com.komsco.kpay` · `com.sktelecom.smartcard.SmartcardService` → 차단 **42** · 하드 8 · 키워드 14.
+- **버전**: `versionCode 4` · `versionName 0.1.3` · `generate_version_json.py` DEFAULT_NOTES v0.1.3 갱신.
+
+### v0.1.3 로컬 검증 결과 (2026-12-25)
+
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **155 tests, 0 failed** (기존 149 + `PermissionOnboardingTest` 5 + `AllowlistGuardTest.v013BlockedListAddsSevenDeviceFinancialAuthApps` 1) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 75 |
+| `./gradlew assembleDebug` | BUILD SUCCESSFUL · `aapt2 dump badging` → `com.chunbong.phoneagent` versionCode `4` / versionName `0.1.3` |
+| `aapt2 dump permissions` | INTERNET · ACCESS_NETWORK_STATE · FOREGROUND_SERVICE · FOREGROUND_SERVICE_SPECIAL_USE · POST_NOTIFICATIONS · CAMERA · USE_BIOMETRIC · **REQUEST_IGNORE_BATTERY_OPTIMIZATIONS** (+FINGERPRINT) — **SYSTEM_ALERT_WINDOW 없음** |
+| `python3 scripts/verify_blocked_config.py` | OK — 차단 42 · 하드 8 · 키워드 14 · asset == test 사본 |
+| `python3 scripts/validate_workflows.py` | OK — 워크플로 2개 · 액션 커밋 SHA 고정 |
+| 브리지/실행기 Python | `python3 -m unittest discover -s bridge/tests` 15 OK · `-s exec/tests` 7 OK |
+
+> 릴리스·실기기 검증은 아래 「v0.1.3 릴리스 결과」 절에 이어서 기록.
+
 ## v0.1.2 — SM_S928N 실기기 설치·권한·아일랜드 위치 보정 (2026-12-25 새벽)
 
 실기기: **SM_S928N (Galaxy S24 Ultra · Android 17 / API 37 / One UI 9.0 · 1440×3120 · density 3.75 · 600dpi)** · `adb -s 100.90.131.121:46105`(PC 메인 경유).

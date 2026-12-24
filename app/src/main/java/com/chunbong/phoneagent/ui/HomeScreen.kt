@@ -3,6 +3,7 @@ package com.chunbong.phoneagent.ui
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AppSettings
+import com.chunbong.phoneagent.core.PermissionSnapshot
 import com.chunbong.phoneagent.overlay.island.ActionPhrases
 import com.chunbong.phoneagent.service.AgentAccessibilityService
 import com.chunbong.phoneagent.service.AgentController
@@ -82,6 +84,8 @@ fun HomeScreen(
     onSettingsChanged: (AppSettings) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenTheme: () -> Unit = {},
+    permissionSnapshot: PermissionSnapshot = PermissionSnapshot.ALL_GRANTED,
+    onOpenOnboarding: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val look = LocalAurora.current
@@ -126,6 +130,28 @@ fun HomeScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(6.dp))
+
+        // v0.1.3 — 「나중에」로 건너뛰어도 미승인 권한이 있으면 홈 상단 배너로 1탭 재실행
+        if (!permissionSnapshot.allGranted) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(look.accent4Color.copy(alpha = if (look.dark) 0.18f else 0.14f))
+                    .border(1.dp, look.accent4Color.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .clickable { onOpenOnboarding() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("⚠", fontSize = 16.sp, color = look.accent4Color)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("권한 설정 ${permissionSnapshot.missingCount}개 남았어요", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = look.inkColor)
+                    Text("탭하면 남은 권한을 순서대로 이어서 설정해요", fontSize = 12.sp, color = look.ink2Color)
+                }
+                Text("이어서 설정 ›", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = look.accent4Color)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
 
         // 큰 ON/OFF 스위치 — 발광 링(에메랄드 대기 / 레드 STOP / 회색 꺼짐)
         val ring = when {
