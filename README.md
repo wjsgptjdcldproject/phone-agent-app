@@ -79,7 +79,7 @@ phone-agent-app-v1/
 
 ## GitHub · Actions (2026-12-24 22:10 KST 푸시)
 
-- 저장소: https://github.com/wjsgptjdcldproject/phone-agent-app (**public**) · `main` = `3487e91`(docs) · 태그 `v0.1.1` = `39fc2d6`
+- 저장소: https://github.com/wjsgptjdcldproject/phone-agent-app (**public**) · 태그 `v0.1.1` = `39fc2d6` · 그 뒤 docs 커밋이 `main` 에 이어짐
 - Actions `build-phone-agent` run **51591875605** (v0.1.1 태그 push) — `verify` success(단위 테스트 148 · 브리지 15 · 실행기 7 · 차단 목록 · 워크플로 · debug APK 업로드) · `release` success(**서명 대기 경로** — Secrets 4개 미등록으로 서명 스텝은 skipped, 미서명 release APK + `version.json`(prepared) 아티팩트 `phone-agent-signing-pending` 생성 · 임시/가짜 키 0)
 - Actions `android-build` run 51591875596(tag v0.1.1) · 51591875438(main push) 모두 success(서명 스텝 skipped)
 - CI 아티팩트(로컬 회수 `ci-artifacts/`): 미서명 `phone-agent-v0.1.1-unsigned.apk` 4,292,153B · sha256 `8ccb6f39…e18d50`(apksigner `DOES NOT VERIFY` = 미서명 확인) · `version.json` build_status=`prepared` · CI debug APK 30,067,629B · sha256 `8b3f1b87…f1538ce1`

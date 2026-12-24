@@ -93,7 +93,7 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 
 ## 6. 남은 체크리스트
 
-- [x] 저장소 생성·푸시·태그 — `wjsgptjdcldproject/phone-agent-app` · `main` `3487e91`(docs) · `v0.1.1` `39fc2d6`
+- [x] 저장소 생성·푸시·태그 — `wjsgptjdcldproject/phone-agent-app` · `v0.1.1` `39fc2d6` (그 뒤 docs 커밋이 `main` 에 이어짐)
 - [x] Actions `build-phone-agent` 1회 통과 — run `51591875605` (verify + release 서명 대기 경로)
 - [ ] 릴리스 키 생성·Secrets 4개 등록 (사용자) → run `51591875605` Re-run → `apksigner verify` 성공·GitHub Release·`version.json` released
 - [ ] `/phone-agent/` 공개(혜성 님 승인 후 1명령) · 라이브 루트 `/version.json` 무변동 확인
