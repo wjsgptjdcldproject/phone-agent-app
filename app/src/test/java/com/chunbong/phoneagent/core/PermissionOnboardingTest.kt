@@ -53,6 +53,35 @@ class PermissionOnboardingTest {
     }
 
     @Test
+    fun nextAutoStepSkipsAlreadyAttemptedDeniedStepAndRequestsTheRestInOrder() {
+        // 알림을 거부(시도됨)해도 카메라·배터리·접근성을 순서대로 계속 자동 요청한다.
+        val deniedNotifications = PermissionSnapshot(notifications = false)
+        val triedNotifications = setOf(OnboardingStep.NOTIFICATIONS)
+        assertEquals(OnboardingStep.CAMERA, PermissionOnboarding.nextAutoStep(deniedNotifications, triedNotifications))
+        assertEquals(OnboardingStep.NOTIFICATIONS, PermissionOnboarding.nextStep(deniedNotifications)) // 표시상 첫 미승인은 알림
+        assertEquals(
+            OnboardingStep.BATTERY_OPTIMIZATION,
+            PermissionOnboarding.nextAutoStep(deniedNotifications, triedNotifications + OnboardingStep.CAMERA),
+        )
+        assertEquals(
+            OnboardingStep.ACCESSIBILITY,
+            PermissionOnboarding.nextAutoStep(deniedNotifications, triedNotifications + OnboardingStep.CAMERA + OnboardingStep.BATTERY_OPTIMIZATION),
+        )
+        // 모두 시도했으면 자동 재시도 없음(무한 반복 금지) — null
+        assertNull(PermissionOnboarding.nextAutoStep(deniedNotifications, PermissionOnboarding.ORDER.toSet()))
+        // 전부 승인되면 자동 요청할 단계 없음
+        assertNull(PermissionOnboarding.nextAutoStep(PermissionSnapshot.ALL_GRANTED, emptySet()))
+        // 승인된 단계는 건너뛴다
+        assertEquals(
+            OnboardingStep.BATTERY_OPTIMIZATION,
+            PermissionOnboarding.nextAutoStep(
+                PermissionSnapshot(notifications = true, camera = true),
+                setOf(OnboardingStep.NOTIFICATIONS, OnboardingStep.CAMERA),
+            ),
+        )
+    }
+
+    @Test
     fun countsAndAllGrantedReflectEveryStep() {
         assertFalse(PermissionSnapshot.NONE.allGranted)
         assertEquals(4, PermissionSnapshot.NONE.missingCount)

@@ -61,6 +61,13 @@ object PermissionOnboarding {
     fun nextStep(snapshot: PermissionSnapshot): OnboardingStep? =
         ORDER.firstOrNull { !snapshot.isGranted(it) }
 
+    /**
+     * 아직 자동 요청하지 않은 남은 권한 중 다음 단계 — 모두 시도했거나 전부 승인됐으면 null.
+     * 거부한 단계(attempted)는 건너뛰고 나머지 미승인 권한을 순서대로 계속 자동 요청한다.
+     */
+    fun nextAutoStep(snapshot: PermissionSnapshot, attempted: Set<OnboardingStep>): OnboardingStep? =
+        ORDER.firstOrNull { !snapshot.isGranted(it) && it !in attempted }
+
     fun missingSteps(snapshot: PermissionSnapshot): List<OnboardingStep> =
         ORDER.filter { !snapshot.isGranted(it) }
 

@@ -17,7 +17,7 @@
 | ③ | 배터리 최적화 예외 | `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (`package:` URI) → 실패 시 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 폴백 | `PowerManager.isIgnoringBatteryOptimizations` |
 | ④ | 접근성 서비스 | `ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 → 목록에서 「폰-에이전트-앱」 사용 켜고 복귀 | `ENABLED_ACCESSIBILITY_SERVICES` · `AccessibilityManager.getEnabledAccessibilityServiceList` · `AgentAccessibilityService.isConnected()` |
 
-- **동작 규칙**: 각 단계는 온보딩 화면에 들어온 뒤 **한 번만 자동 실행**한다(거부·미완료 시 무한 반복하지 않고 카드 버튼으로 수동 재시도). `MainActivity.onResume()` 이 `resumeTick` 을 올리면 승인 상태를 다시 읽어 다음 단계로 자동 진행하고, **4개 모두 승인되면 `onAllGranted()` → 홈(tab 0) 자동 진입**. 시스템 뒤로가기 = 「나중에」.
+- **동작 규칙**: 각 단계는 온보딩 화면에 들어온 뒤 **한 번만 자동 실행**한다. 거부·미완료한 단계는 `attempted` 로 기록하고 **건너뛰어 나머지 미승인 권한을 계속 순서대로 자동 요청**한다(`PermissionOnboarding.nextAutoStep` — 무한 반복 금지). 시도한 뒤에도 미승인이면 그 카드는 「필요」 + 버튼으로 수동 재시도할 수 있고, 미시도 카드는 「대기」 + 버튼. `MainActivity.onResume()` 이 `resumeTick` 을 올리면 승인 상태를 다시 읽어 다음 단계로 자동 진행하고, **4개 모두 승인되면 `onAllGranted()` → 홈(tab 0) 자동 진입**. 시스템 뒤로가기 = 「나중에」.
 - **「나중에」 스킵**: 이번 실행 동안만 유지하며 홈 최상단 배너(`⚠ 권한 설정 N개 남았어요 — 이어서 설정 ›`)로 **1탭 재실행**한다. 앱을 다시 열면 미승인 권한이 남은 한 자동 재개된다.
 - **`SYSTEM_ALERT_WINDOW` 없음 유지**: 오버레이·STOP·아일랜드·커서는 전부 `TYPE_ACCESSIBILITY_OVERLAY`(접근성 서비스)만 사용하므로 별도 오버레이 권한을 추가하지 않는다(매니페스트 무변경).
 - **매니페스트 추가 1건(일반 권한)**: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — ③ `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 띄우려면 필요한 일반 권한(런타임 대화상자 없음).

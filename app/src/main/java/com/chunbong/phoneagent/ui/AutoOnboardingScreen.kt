@@ -149,14 +149,14 @@ fun AutoOnboardingScreen(
         }
     }
 
-    // 자동 순차 요청 — 남은 첫 단계를 한 번만 자동 실행한다(거부 시 같은 단계를 무한 반복하지 않음).
+    // 자동 순차 요청 — 아직 시도하지 않은 남은 단계를 순서대로 한 번씩 자동 실행한다.
+    // 거부한 단계는 건너뛰고 나머지 미승인 권한을 계속 요청한다(무한 반복 없음 · 수동 재시도 가능).
     LaunchedEffect(snapshot, attempted) {
         if (snapshot.allGranted) {
             onAllGranted()
             return@LaunchedEffect
         }
-        val step = PermissionOnboarding.nextStep(snapshot) ?: return@LaunchedEffect
-        if (step in attempted) return@LaunchedEffect
+        val step = PermissionOnboarding.nextAutoStep(snapshot, attempted) ?: return@LaunchedEffect
         delay(350)
         attempted = attempted + step
         runStep(step)
@@ -165,7 +165,9 @@ fun AutoOnboardingScreen(
     // 시스템 뒤로가기 = 「나중에」와 같다(홈 상단 배너로 이어서 설정).
     BackHandler(onBack = onSkip)
 
-    val current = PermissionOnboarding.nextStep(snapshot)
+    val firstMissing = PermissionOnboarding.nextStep(snapshot)
+    val autoTarget = PermissionOnboarding.nextAutoStep(snapshot, attempted)
+    val activeStep = autoTarget ?: firstMissing
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -183,7 +185,7 @@ fun AutoOnboardingScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     PermissionOnboarding.ORDER.forEach { st ->
                         val granted = snapshot.isGranted(st)
-                        val active = st == current
+                        val active = st == activeStep
                         Box(
                             Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp))
                                 .background(
@@ -201,7 +203,8 @@ fun AutoOnboardingScreen(
 
         PermissionOnboarding.ORDER.forEach { step ->
             val granted = snapshot.isGranted(step)
-            val active = step == current
+            val active = step == activeStep
+            val attemptedMissing = !granted && step in attempted
             GlassCard(strong = active, contentPadding = PaddingValues(0.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -234,21 +237,35 @@ fun AutoOnboardingScreen(
                             when {
                                 granted -> "완료"
                                 active -> "진행 중"
+                                attemptedMissing -> "필요"
                                 else -> "대기"
                             },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (granted) look.upColor else if (active) look.accent2Color else look.ink3Color,
+                            color = when {
+                                granted -> look.upColor
+                                active -> look.accent2Color
+                                attemptedMissing -> look.accent4Color
+                                else -> look.ink3Color
+                            },
                         )
                     }
                     Text(PermissionOnboarding.body(step), fontSize = 12.5.sp, color = look.ink2Color)
-                    if (active && !granted) {
+                    if (!granted) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { runStep(step) },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = look.accentColor, contentColor = Color.White),
-                            ) { Text(PermissionOnboarding.actionLabel(step), fontWeight = FontWeight.Bold) }
+                            if (active) {
+                                Button(
+                                    onClick = { runStep(step) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = look.accentColor, contentColor = Color.White),
+                                ) { Text(PermissionOnboarding.actionLabel(step), fontWeight = FontWeight.Bold) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { runStep(step) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = look.inkColor),
+                                ) { Text(PermissionOnboarding.actionLabel(step), fontWeight = FontWeight.SemiBold) }
+                            }
                             if (step == OnboardingStep.NOTIFICATIONS || step == OnboardingStep.CAMERA) {
                                 OutlinedButton(onClick = { openAppSettings() }, shape = RoundedCornerShape(14.dp)) { Text("시스템 설정") }
                             }

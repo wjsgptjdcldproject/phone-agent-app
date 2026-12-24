@@ -4,7 +4,7 @@
 
 ### v0.1.3 코드 변경
 
-- **첫 로딩 자동 전체 권한 온보딩**(`ui/AutoOnboardingScreen.kt` · `core/PermissionOnboarding.kt` · `ui/PermissionChecks.kt` · `MainActivity.kt`): 미승인 권한을 순서대로 자동 요청·안내 — ① 알림(`POST_NOTIFICATIONS`) → ② 카메라(`CAMERA`) → ③ 배터리 최적화 예외(`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) → ④ 접근성 서비스(`ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 · 복귀 시 자동 감지). 단계마다 한 번만 자동 실행 · `MainActivity.onResume()` → `resumeTick` 으로 복귀 시 상태 재확인 · 4개 모두 승인 시 홈 자동 진입 · 「나중에」 스킵 시 홈 최상단 배너(`권한 설정 N개 남았어요`)로 1탭 재실행 · 앱 재실행 시 미승인 잔여면 자동 재개.
+- **첫 로딩 자동 전체 권한 온보딩**(`ui/AutoOnboardingScreen.kt` · `core/PermissionOnboarding.kt` · `ui/PermissionChecks.kt` · `MainActivity.kt`): 미승인 권한을 순서대로 자동 요청·안내 — ① 알림(`POST_NOTIFICATIONS`) → ② 카메라(`CAMERA`) → ③ 배터리 최적화 예외(`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) → ④ 접근성 서비스(`ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 · 복귀 시 자동 감지). 단계마다 한 번만 자동 실행하고 거부한 단계는 건너뛰어 나머지 미승인 권한을 계속 순서대로 요청(`nextAutoStep`) · `MainActivity.onResume()` → `resumeTick` 으로 복귀 시 상태 재확인 · 4개 모두 승인 시 홈 자동 진입 · 「나중에」 스킵 시 홈 최상단 배너(`권한 설정 N개 남았어요`)로 1탭 재실행 · 앱 재실행 시 미승인 잔여면 자동 재개 · 미승인 카드마다 수동 재시도 버튼.
 - **매니페스트**: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`(일반 권한) 1건 추가 · **`SYSTEM_ALERT_WINDOW` 없음 유지**(오버레이는 `TYPE_ACCESSIBILITY_OVERLAY`).
 - **차단목록 +7**(`app/src/main/assets/config/blocked_packages_kr.json` · 테스트 사본 동일): `com.samsung.android.samsungpass` · `com.samsung.android.samsungpassautofill` · `com.samsung.android.authfw` · `com.azure.authenticator` · `com.paypal.android.p2pmobile` · `com.komsco.kpay` · `com.sktelecom.smartcard.SmartcardService` → 차단 **42** · 하드 8 · 키워드 14.
 - **버전**: `versionCode 4` · `versionName 0.1.3` · `generate_version_json.py` DEFAULT_NOTES v0.1.3 갱신.
@@ -13,7 +13,7 @@
 
 | 검증 | 결과 |
 |---|---|
-| `./gradlew testDebugUnitTest` | **155 tests, 0 failed** (기존 149 + `PermissionOnboardingTest` 5 + `AllowlistGuardTest.v013BlockedListAddsSevenDeviceFinancialAuthApps` 1) |
+| `./gradlew testDebugUnitTest` | **156 tests, 0 failed** (기존 149 + `PermissionOnboardingTest` 6 + `AllowlistGuardTest.v013BlockedListAddsSevenDeviceFinancialAuthApps` 1) |
 | `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 75 |
 | `./gradlew assembleDebug` | BUILD SUCCESSFUL · `aapt2 dump badging` → `com.chunbong.phoneagent` versionCode `4` / versionName `0.1.3` |
 | `aapt2 dump permissions` | INTERNET · ACCESS_NETWORK_STATE · FOREGROUND_SERVICE · FOREGROUND_SERVICE_SPECIAL_USE · POST_NOTIFICATIONS · CAMERA · USE_BIOMETRIC · **REQUEST_IGNORE_BATTERY_OPTIMIZATIONS** (+FINGERPRINT) — **SYSTEM_ALERT_WINDOW 없음** |
