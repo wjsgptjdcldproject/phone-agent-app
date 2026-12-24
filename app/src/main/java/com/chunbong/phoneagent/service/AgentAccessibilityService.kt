@@ -129,8 +129,9 @@ class AgentAccessibilityService : AccessibilityService() {
             val insets = windowMetrics.windowInsets
             val density = resources.displayMetrics.density
             val cutout: Rect? = insets.displayCutout?.boundingRects?.firstOrNull()
+            // 컷아웃 사각형 자체의 min(w,h)×0.78 (SM_S928N: Rect(686,0-754,128) → 68×0.78 = 53.04px)
             val holeD = IslandGeometry.holeDiameter(
-                bounds.width(), bounds.height(),
+                bounds.width(),
                 cutout?.left?.toFloat(), cutout?.top?.toFloat(), cutout?.right?.toFloat(), cutout?.bottom?.toFloat(),
                 density,
             )

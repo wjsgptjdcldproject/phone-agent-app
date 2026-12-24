@@ -1,11 +1,22 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.1 · 3단계 2차 보완 + 4단계 배포 준비 + Aurora Glass
+# 폰-에이전트-앱 (Phone Agent) — v0.1.2 · SM_S928N 실기기 검수 + 아일랜드 위치 기준
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
 
-## 3단계 2차 보완 + Aurora Glass (2026-12-24 밤) — 이번 변경
+## v0.1.2 (2026-12-25 새벽) — SM_S928N 실기기 설치·권한·아일랜드 위치 보정
+
+- **아일랜드 위치 기준 = 「휴대폰 기준 가장 최상단, 중앙에서 우측」**(혜성 님 00:35 지시): `IslandPlacement.TOP_RIGHT` 신설·기본값.
+  - SM_S928N 실측: 컷아웃 Rect(686,0-754,128) · 상태바 131px · density 3.75 → 왼쪽 기준선 `anchorLeft = 776.5px`(홀 오른쪽 모서리 754 + holeGap 6dp) · 세로 `cy = 69.4px`(알약 위 끝 13px) · 최대 폭 `618.5px`(165dp, 오른쪽 마진 12dp까지).
+  - 알약은 왼쪽 끝 고정 후 **오른쪽으로만** 성장 · 가운데 홀 없음 → 일반 알약 폭 공식 · 결과 버블은 알약 오른쪽 끝 아래로 분리 · 카드는 같은 기준선에서 오른쪽 마진까지.
+  - 디자인 탭 「표시 위치」 3택: `최상단 중앙→우측`(기본) · `홀 중심` · `홀 아래(행잉)`.
+- **카메라 홀 지름 측정식 수정**: v0.1.1 포팅은 화면 전체 `min(1440,3120)×0.78=1123px` → 원본(`IslandPlacement.cameraHoleDiameter`)대로 **컷아웃 사각형** `min(68,128)×0.78 = 53.04px`.
+- **Android 15+ edge-to-edge 인셋 수정**(실기기에서 발견): 상단 `statusBarsPadding()`(제목이 상태바에 잘림) · 하단 탭 바 `navigationBarsPadding()`(탭이 내비게이션 바에 가림).
+- **아일랜드 미리보기 실동작**: 디자인 탭 「미리보기 재생」 → `AgentController.previewIsland()` — 페어링 없이 실제 `TYPE_ACCESSIBILITY_OVERLAY` 알림을 한 번 재생(표시 전용, 터치·상태기계·감사 로그 무관).
+- 검증: 단위 테스트 **149 tests, 0 failed** · 서명 릴리스 `app-release.apk` 4,321,777B · sha256 `b910a51ee1b295e70f6476a766716a9de497e5af8f35111c868d15f801890814`(versionCode 3 / 0.1.2, 인증서 SHA-256 `4055d388…`) · SM_S928N `adb install -r` 성공(`versionName=0.1.2`). 상세: `docs/TESTING.md` 상단 v0.1.2 절.
+
+## 3단계 2차 보완 + Aurora Glass (2026-12-24 밤)
 
 - **QR 카메라 스캔(CameraX + ZXing)**: `ui/QrDecoder.kt` · `ui/QrScannerScreen.kt` (권한 거부 시 QR 문자열 붙여넣기·수동 코드 대체)
 - **hello 1회용 페어 코드**: `net/HelloPayload.kt` · 1회성 코드 Keystore 암호화 저장(TTL 120초) → 첫 hello `code` → 인증 후 삭제

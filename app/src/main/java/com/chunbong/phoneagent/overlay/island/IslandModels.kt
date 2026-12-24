@@ -103,7 +103,13 @@ data class IslandCardData(
     }
 }
 
-enum class IslandPlacement { HOLE_CENTER, HANGING }
+/**
+ * 아일랜드 표시 위치.
+ * · `TOP_RIGHT`(기본) — 「휴대폰 기준 가장 최상단, 중앙에서 우측」: 상태바 높이(최상단)의 카메라 홀 오른쪽 모서리에서 시작해 오른쪽으로 자란다.
+ * · `HOLE_CENTER` — 카메라 홀 중심에 대칭(원본 dynamicisland).
+ * · `HANGING` — 상태바 아이콘에 가리는 기기의 폴백(홀 아래).
+ */
+enum class IslandPlacement { TOP_RIGHT, HOLE_CENTER, HANGING }
 
 /** 디자인 탭 「아일랜드」 묶음(§13-8)에서 만들어 Director 에 넘기는 값. */
 data class IslandConfig(
@@ -113,7 +119,7 @@ data class IslandConfig(
     val cardAutoExpandMs: Int = 1500,
     val motionSpeedPercent: Int = 100,
     val avatarRing: Boolean = true,
-    val placement: IslandPlacement = IslandPlacement.HOLE_CENTER,
+    val placement: IslandPlacement = IslandPlacement.TOP_RIGHT,
     val templates: Map<String, String> = emptyMap(),
     /** 선택 테마(Aurora Glass) 토큰 — 오버레이 색 연동(기본값 Aurora). */
     val glassStrong: Int = 0xE0101328.toInt(),

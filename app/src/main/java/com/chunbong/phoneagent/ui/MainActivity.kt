@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -85,7 +87,8 @@ fun PhoneAgentRoot(controller: AgentController) {
             Column(Modifier.fillMaxSize()) {
                 // 상단 바 — 앱 타일 + 제목 + 상태 뱃지
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    // Android 15+ edge-to-edge 강제 — 상태바만큼 내려서 시계·아이콘과 겹치지 않게 한다
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -152,7 +155,8 @@ fun PhoneAgentRoot(controller: AgentController) {
                 // 하단 플로팅 탭 바 — 높이 60.dp · glassStrong · 1.dp rim · 터치 48.dp↑
                 val tabs = listOf("홈", "제어/보안", "아일랜드/커서", "테마/설정")
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)
+                    // 내비게이션 바(제스처·3버튼)만큼 위로 올려 탭이 가려지지 않게 한다
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 12.dp)
                         .height(60.dp)
                         .shadow(elevation = 18.dp, shape = RoundedCornerShape(22.dp), ambientColor = look.shadowColor, spotColor = look.shadowColor)
                         .clip(RoundedCornerShape(22.dp))

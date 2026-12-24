@@ -1,5 +1,44 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.2 — SM_S928N 실기기 설치·권한·아일랜드 위치 보정 (2026-12-25 새벽)
+
+실기기: **SM_S928N (Galaxy S24 Ultra · Android 17 / API 37 / One UI 9.0 · 1440×3120 · density 3.75 · 600dpi)** · `adb -s 100.90.131.121:46105`(PC 메인 경유).
+작업 기록·캡처: `work/phone-agent-s24u-qa-2026-12-25/` (shots · logs · REPORT.md).
+
+### 실기기에서 확인한 값(측정)
+
+| 항목 | 값 |
+|---|---|
+| `wm size` / `wm density` | 1440×3120 · 600 dpi → `density=3.75` (sw384dp h832dp) |
+| `displayCutout` top boundingRect | **Rect(686, 0 – 754, 128)** → 68×128px · 중심 x=720(= 화면 중앙) · 컷아웃 insets top=128px |
+| 상태바 높이 | 131px (34.9dp) → `0.53×131 = 69.4px` |
+| **홀 지름(수정 후)** | 원본식 = **컷아웃 사각형** min(w,h)×0.78 = 68×0.78 = **53.04px** (14.1dp). v0.1.1 포팅은 화면 전체 min(1440,3120)×0.78=1123px(300dp)를 넣는 버그였음 → 수정 |
+| **아일랜드 기준선(TOP_RIGHT)** | `anchorLeft = 720 + 34 + 6dp(22.5) = 776.5px` · 세로 `cy = 69.4px`(알약 위 끝 13px) · 최대 폭 = `1440 − 12dp(45) − 776.5 = 618.5px`(165dp) |
+| 기존 배치와 차이 | v0.1.1 은 컷아웃 중심 대칭(홀을 가운데 둔 알약) · 카드 전체폭(1350px) → v0.1.2 기본은 **최상단·중앙→우측 단방향 성장** |
+
+### v0.1.2 코드 변경
+
+- **위치 기준 「휴대폰 기준 가장 최상단, 중앙에서 우측」**(혜성 님 2026-12-25 00:35 지시) → `IslandPlacement.TOP_RIGHT` 신설·기본값(`IslandConfig`·`IslandDesign.default`).
+  - `IslandMetrics.anchorLeft / pillLeft / centredLeft / cardWidth / compactWindowHeight` · `IslandShapes.pill/card/bubble` · `IslandCompactContent`(TOP_RIGHT 는 가운데 홀이 없으므로 일반 알약 폭 공식 · `holeClearance=0`).
+  - 결과 버블은 오른쪽 여유가 없어 **알약 오른쪽 끝 아래**로 분리. 카드는 같은 기준선에서 오른쪽 마진까지(618.5px).
+  - 디자인 탭 「표시 위치」 3택(`최상단 중앙→우측`·`홀 중심`·`홀 아래(행잉)`) · `ThemeModel.IslandDesign.placement` 기본 `TOP_RIGHT`.
+- **홀 지름 측정식 수정**: `IslandGeometry.holeDiameter(screenW, cutoutLeft, cutoutTop, cutoutRight, cutoutBottom, density)` — 컷아웃 사각형 min(w,h)×0.78 (원본 `IslandPlacement.cameraHoleDiameter` 와 동일). `AgentAccessibilityService.refreshGeometry()` 호출부 수정.
+- **HANGING 폴백 y**: `cy + holeD/2` → `statusBarBottom(= cy/0.53) + 2dp + pillH/2` (홀 지름이 실제 크기로 고쳐지며 폴백이 홀을 덮지 않게).
+- **Android 15+ edge-to-edge 인셋 수정**(실기기 v0.1.1 캡처에서 발견: 제목이 상태바에 잘리고 하단 탭 바가 내비게이션 바에 가림) — `MainActivity` 상단 Row `statusBarsPadding()` · 하단 탭 바 `navigationBarsPadding()`.
+- **아일랜드 미리보기 실동작**: 디자인 탭 「미리보기 재생」 → `AgentController.previewIsland()` — 페어링 없이 실제 `TYPE_ACCESSIBILITY_OVERLAY` 알약을 한 번 재생(`커서 옮기는 중…` → `카카오톡 누르는 중…` → `완료! · 2.1초` + 자동 카드). 상태기계·브리지·감사 로그·터치와 무관한 표시 전용.
+
+### v0.1.2 검증 결과 (2026-12-25 01:10~01:40 KST)
+
+| 검증 | 결과 |
+|---|---|
+| `adb devices -l` | `100.90.131.121:46105 device product:e3qksx model:SM_S928N device:e3q transport_id:3` |
+| v0.1.1 서명 APK 설치 | `adb install -r -g` **Success** (4,304,441B · sha256 `b108eabc…64222a`) · 실행·홈 캡처 `shots/qa_home_v011.png` |
+| ADB 권한 승인 | 접근성 `AgentAccessibilityService` 활성(기존 `honeyplayplus` 서비스 유지) → 앱 홈 「접근성 서비스: 켜짐」 · `CAMERA`·`POST_NOTIFICATIONS` granted · `deviceidle whitelist +com.chunbong.phoneagent` · appops `RUN_IN_BACKGROUND`/`RUN_ANY_IN_BACKGROUND` allow |
+| 단위 테스트 | **149 tests, 0 failed** (신규 `topRightPlacementAnchorsAtCameraHoleRightEdgeAndGrowsRight` 포함 · 4GB 샌드박스에서는 `--max-workers=1 -Dkotlin.compiler.execution.strategy=in-process -Xmx1200m` 로 실행) |
+| 릴리스 서명 빌드 | `assembleRelease`(R8·shrinkResources) BUILD SUCCESSFUL → `app-release.apk` **4,321,777B** · sha256 `b910a51ee1b295e70f6476a766716a9de497e5af8f35111c868d15f801890814` · versionCode 3 / 0.1.2 · `apksigner verify` 인증서 SHA-256 `4055d388…` (v0.1.1 릴리스와 동일 키) |
+| v0.1.2 설치 | `adb install -r` **Success** · `dumpsys package` → `versionName=0.1.2` · 접근성 서비스 유지 확인 |
+| v0.1.2 화면 캡처(홈 인셋·5테마·STOP·아일랜드 미리보기) | **`[미확인 — 기기 패턴 잠금]`** — 01:20경 화면 꺼짐 후 패턴 잠금(`deviceLocked=1`, "잠금해제 패턴을 그리세요"). 해제 후 `work/phone-agent-s24u-qa-2026-12-25/run_device_qa.sh` 실행 |
+
 ## 0. 3단계 2차 보완 + Aurora Glass + 4단계 배포 준비 (2026-12-24 밤)
 
 | 검증 | 명령 | 결과 |

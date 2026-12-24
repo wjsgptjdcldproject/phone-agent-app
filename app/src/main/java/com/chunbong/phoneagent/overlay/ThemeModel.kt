@@ -18,7 +18,8 @@ data class IslandDesign(
     val cardAutoExpandMs: Int = 1500,
     val motionSpeedPercent: Int = 100,
     val avatarRing: Boolean = true,
-    val placement: String = "HOLE_CENTER",
+    /** `TOP_RIGHT`(기본) = 최상단·중앙에서 우측 / `HOLE_CENTER` = 홀 중심 대칭 / `HANGING` = 홀 아래. */
+    val placement: String = "TOP_RIGHT",
     val templates: Map<String, String> = emptyMap(),
 ) {
     fun toConfig(): IslandConfig = IslandConfig(
@@ -28,7 +29,11 @@ data class IslandDesign(
         cardAutoExpandMs = cardAutoExpandMs,
         motionSpeedPercent = motionSpeedPercent,
         avatarRing = avatarRing,
-        placement = if (placement == "HANGING") IslandPlacement.HANGING else IslandPlacement.HOLE_CENTER,
+        placement = when (placement) {
+            "HANGING" -> IslandPlacement.HANGING
+            "HOLE_CENTER" -> IslandPlacement.HOLE_CENTER
+            else -> IslandPlacement.TOP_RIGHT
+        },
         templates = templates,
     ).clamped()
 }

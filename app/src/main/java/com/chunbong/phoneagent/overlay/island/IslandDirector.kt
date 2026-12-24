@@ -52,6 +52,7 @@ class IslandDirector(
             ink = this.config.ink,
         )
         Spring.setPace(this.config.motionSpeedPercent / 100f)
+        metrics.applyPlacement(this.config.placement)
         metrics.applySize(this.config.heightPercent, this.config.maxWidthDp)
         scene.avatarRing = this.config.avatarRing
     }
@@ -62,10 +63,10 @@ class IslandDirector(
         return IslandCompactContent(metrics).desiredWidth(metrics.leadSize, trailW)
     }
 
-    /** 알약 높이(px) — HANGING(행잉) 폴백이면 홀 아래로 내려 앉힌다(§13-4 B). */
+    /** 알약 높이(px) — HANGING(행잉) 폴백이면 상태바 아래로 내려 앉힌다(§13-4 B). */
     fun pillCenterY(): Float {
         if (config.placement == IslandPlacement.HANGING && metrics.holeD > 0f) {
-            return metrics.cy + metrics.holeD / 2f + metrics.dp(2f) + metrics.pillH / 2f
+            return metrics.statusBarBottom + metrics.dp(2f) + metrics.pillH / 2f
         }
         return metrics.cy
     }

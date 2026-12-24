@@ -91,7 +91,8 @@ fun DesignTabScreen(
                     Text(previewText, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = { previewNonce++ }) { Text("미리보기 재생") }
+                // 실제 아일랜드 오버레이를 한 번 재생(페어링 없이 표시 전용 미리보기)
+                Button(onClick = { previewNonce++; controller.previewIsland() }) { Text("미리보기 재생") }
             }
         }
 
@@ -195,12 +196,20 @@ fun DesignTabScreen(
             Text("아바타 컬러 링", modifier = Modifier.weight(1f), fontSize = 14.sp)
             Switch(checked = theme.island.avatarRing, onCheckedChange = { onThemeChanged(theme.copy(island = theme.island.copy(avatarRing = it))) })
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("표시 위치 B 행잉(폴백·상태바에 가려질 때)", modifier = Modifier.weight(1f), fontSize = 14.sp)
-            Switch(
-                checked = theme.island.placement == "HANGING",
-                onCheckedChange = { hanging -> onThemeChanged(theme.copy(island = theme.island.copy(placement = if (hanging) "HANGING" else "HOLE_CENTER"))) },
-            )
+        // 표시 위치 — 기본 「최상단 · 중앙→우측」(카메라 홀 오른쪽 모서리에서 시작해 오른쪽으로 자란다)
+        Text("표시 위치", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+                "TOP_RIGHT" to "최상단 중앙→우측",
+                "HOLE_CENTER" to "홀 중심",
+                "HANGING" to "홀 아래(행잉)",
+            ).forEach { (id, label) ->
+                if (theme.island.placement == id) {
+                    Button(onClick = {}, shape = RoundedCornerShape(14.dp)) { Text(label, fontSize = 12.sp) }
+                } else {
+                    OutlinedButton(onClick = { onThemeChanged(theme.copy(island = theme.island.copy(placement = id))) }, shape = RoundedCornerShape(14.dp)) { Text(label, fontSize = 12.sp) }
+                }
+            }
         }
 
         val tapKey = ActionKind.TAP.key

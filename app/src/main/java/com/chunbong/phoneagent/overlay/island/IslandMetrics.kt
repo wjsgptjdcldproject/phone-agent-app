@@ -16,10 +16,13 @@ object IslandGeometry {
     const val STATUS_BAR_CENTER_RATIO = 0.53f
     const val FALLBACK_STATUS_BAR_DP = 30f
 
-    /** 카메라 홀 지름: 컷아웃 사각형이 있고 중심이 화면 중앙 ±10dp 이면 min(w,h)×0.78, 아니면 0. */
+    /**
+     * 카메라 홀 지름: 컷아웃 사각형이 있고 중심이 화면 중앙 ±10dp 이면 **컷아웃 사각형의** min(w,h)×0.78, 아니면 0.
+     * (원본 `cameraHoleDiameter` 는 `getBoundingRectTop()` 의 폭·높이를 쓴다 — 화면 폭·높이가 아니다.
+     *  실기기 SM_S928N: 컷아웃 Rect(686,0-754,128) → 68×0.78 = 53.04px.)
+     */
     fun holeDiameter(
         screenW: Int,
-        screenH: Int,
         cutoutLeft: Float?,
         cutoutTop: Float?,
         cutoutRight: Float?,
@@ -31,7 +34,7 @@ object IslandGeometry {
         val cutoutCenterX = (cutoutLeft + cutoutRight) / 2f
         val centerX = screenW / 2f
         if (abs(cutoutCenterX - centerX) > CUTOUT_CENTER_TOLERANCE_DP * density) return 0f
-        return min(screenW, screenH) * CUTOUT_VISIBLE_RATIO
+        return min(cutoutRight - cutoutLeft, cutoutBottom - cutoutTop) * CUTOUT_VISIBLE_RATIO
     }
 
     /** 상태바 중심 y = 0.53 × 상태바 높이(없으면 30dp 높이로 폴백). */
@@ -94,7 +97,34 @@ class IslandMetrics(val density: Float) {
     var tablet: Boolean = false
         private set
 
+    /** 표시 위치 — 기본 `HOLE_CENTER`(원본). 앱 기본값은 `IslandConfig.placement = TOP_RIGHT`.
+     *  `TOP_RIGHT` = 「휴대폰 기준 가장 최상단, 중앙에서 우측」(혜성 님 2026-12-25 00:35):
+     *  왼쪽 끝을 카메라 홀 오른쪽 모서리(+holeGap)에 고정하고 **오른쪽으로만** 자란다. */
+    var placement: IslandPlacement = IslandPlacement.HOLE_CENTER
+        private set
+
     fun dp(v: Float): Float = density * v
+
+    /** 배치 변경. 바뀐 게 있으면 true. */
+    fun applyPlacement(p: IslandPlacement): Boolean {
+        if (placement == p) return false
+        placement = p
+        recomputeMaxWidth()
+        return true
+    }
+
+    /** 컷아웃 사각형 폭(px) — holeD = cutout min(w,h)×0.78 이므로 폭 = holeD / 0.78 (홀이 없으면 0). */
+    val holeRectW: Float get() = if (holeD > 0f) holeD / IslandGeometry.CUTOUT_VISIBLE_RATIO else 0f
+
+    /** TOP_RIGHT 배치의 왼쪽 기준선(px) = 카메라 홀 오른쪽 모서리 + holeGap (홀이 없으면 화면 중앙 + 8dp). */
+    val anchorLeft: Float
+        get() = if (holeD > 0f) cx + holeRectW / 2f + holeGap else cx + dp(8f)
+
+    /** 상태바 아래 끝(px) — HANGING(홀 아래) 폴백이 이 아래에서 시작한다. */
+    val statusBarBottom: Float get() = cy / IslandGeometry.STATUS_BAR_CENTER_RATIO
+
+    /** TOP_RIGHT 에서 알약이 오른쪽으로 쓸 수 있는 폭(px) — 오른쪽 마진까지. */
+    fun rightRoom(): Float = (screenW - cardMargin - anchorLeft).coerceAtLeast(minPillW)
 
     /**
      * 디자인 탭 「알약 높이(85~115%)」·「최대 폭(자동/64~232dp)」. 바뀐 게 있으면 true.
@@ -127,9 +157,9 @@ class IslandMetrics(val density: Float) {
         cy = centerY
         holeD = holeDiameter
         tablet = isTablet
-        recomputeMaxWidth()
         cardMargin = dp(if (isTablet) 16f else 12f)
         cardMaxW = dp(if (isTablet) 380f else 420f)
+        recomputeMaxWidth()
         return true
     }
 
@@ -139,10 +169,15 @@ class IslandMetrics(val density: Float) {
         } else {
             min(screenW * AUTO_MAX_SCREEN_SHARE, dp(AUTO_MAX_PHONE_DP))
         }
-        // 홀 중심 좌우 여유(가장자리 16dp) — 상태바 아이콘과의 실제 여유는 [미확인 17]
-        val room = 2f * min(cx, screenW - cx) - dp(16f)
-        val cap = if (room > 0f) room else automatic
         val base = if (userMaxW > 0f) min(userMaxW, screenW * 0.96f) else automatic
+        val cap = if (placement == IslandPlacement.TOP_RIGHT) {
+            // 중앙(홀 오른쪽 모서리)에서 오른쪽 마진까지의 여유
+            if (screenW > 0) screenW - cardMargin - anchorLeft else base
+        } else {
+            // 홀 중심 좌우 여유(가장자리 16dp) — 상태바 아이콘과의 실제 여유는 [미확인 17]
+            val room = 2f * min(cx, screenW - cx) - dp(16f)
+            if (room > 0f) room else automatic
+        }
         maxPillW = maxOf(minPillW, min(base, cap))
     }
 
@@ -157,24 +192,51 @@ class IslandMetrics(val density: Float) {
     /** 「항상 표시」 빈 알약 폭(우리 v1.2 는 동작 중에만 표시 — 참고). */
     fun idleWidth(): Float = maxOf(minPillW, holeD + dp(IDLE_MARGIN_DP))
 
-    fun cardWidth(): Float = min(screenW - cardMargin * 2f, cardMaxW)
+    fun cardWidth(): Float = if (placement == IslandPlacement.TOP_RIGHT) {
+        // 중앙-우측 기준선에서 오른쪽 마진까지
+        min(screenW - cardMargin - anchorLeft, cardMaxW).coerceAtLeast(minPillW)
+    } else {
+        min(screenW - cardMargin * 2f, cardMaxW)
+    }
 
     /** 첫 카드의 top. */
     fun stackTop(): Float = cy + pillH / 2f + dp(8f)
 
-    /** 알약 + 바운스 여유를 담는 창 높이. */
-    fun compactWindowHeight(): Int = Math.round(cy + pillH / 2f + windowMargin)
+    /** 알약 + 바운스 여유를 담는 창 높이. TOP_RIGHT 는 알약 오른쪽 아래로 떨어지는 결과 버블까지 포함. */
+    fun compactWindowHeight(): Int {
+        val base = cy + pillH / 2f + windowMargin
+        if (placement == IslandPlacement.TOP_RIGHT) {
+            val bubbleBottom = cy + pillH / 2f + bubbleGap + 2f * bubbleR + dp(8f)
+            return Math.round(maxOf(base, bubbleBottom))
+        }
+        return Math.round(base)
+    }
 
     /** bottom 까지 내용이 있을 때의 창 높이. */
     fun windowHeightFor(bottom: Float): Int = Math.round(windowMargin + bottom)
 
-    /** 홀 아래 중앙 정렬 후 좌우 마진 안으로 클램프한 left. */
+    /**
+     * 도형 왼쪽 끝. 기본은 홀 중심 정렬 후 좌우 마진 안으로 클램프.
+     * TOP_RIGHT 는 **왼쪽 끝을 anchorLeft 에 고정**하고 폭이 늘면 오른쪽으로만 자란다(오른쪽 마진 초과 시 왼쪽으로 당김).
+     */
     fun centredLeft(w: Float): Float {
+        if (placement == IslandPlacement.TOP_RIGHT) {
+            val rightLimit = screenW - cardMargin
+            return if (anchorLeft + w <= rightLimit) anchorLeft else maxOf(cardMargin, rightLimit - w)
+        }
         var left = cx - w / 2f
         if (w < screenW) {
             left = maxOf(min(left, (screenW - cardMargin) - w), cardMargin)
         }
         return left
+    }
+
+    /** 알약 왼쪽 끝(px). TOP_RIGHT 는 anchorLeft 고정, 그 외는 cx 중심. */
+    fun pillLeft(w: Float): Float = if (placement == IslandPlacement.TOP_RIGHT) {
+        val rightLimit = screenW - cardMargin
+        if (anchorLeft + w <= rightLimit) anchorLeft else maxOf(cardMargin, rightLimit - w)
+    } else {
+        cx - w / 2f
     }
 
     /** 넓은 팝업 폭(우리 v1.2 미사용 — 참고). */

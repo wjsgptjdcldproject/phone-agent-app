@@ -57,6 +57,7 @@ import com.chunbong.phoneagent.security.RateLimiter
 import com.chunbong.phoneagent.security.ScreenGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -315,6 +316,31 @@ class AgentController(private val context: Context) {
         )
         settingsStore.update { it.copy(agentOn = false) }
         notifyState()
+    }
+
+    // ------------------------------------------------------------ 아일랜드 미리보기 (표시 전용)
+    private var islandPreviewJob: Job? = null
+
+    /**
+     * 디자인 탭 「미리보기 재생」 — **실제 아일랜드 오버레이**를 페어링 없이 한 번 재생한다.
+     * 표시 전용: 상태기계·브리지·감사 로그·동작 실행과 무관(터치 안 함). 문구는 ActionPhrases 정본 그대로.
+     * curtain: 커서 옮기는 중… → 카카오톡 누르는 중… → 완료! · 2.1초(결과 버블 + 자동 카드).
+     */
+    fun previewIsland(): Boolean {
+        val svc = service ?: return false
+        val ctrl = island ?: return false
+        islandPreviewJob?.cancel()
+        svc.refreshGeometry()
+        val g = svc.lastGeometry ?: return false
+        ctrl.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g))
+        islandPreviewJob = scope.launch {
+            ctrl.onActionEvent(ActionEvent(ActionPhase.STARTED, ActionKind.TAP, PREVIEW_APP_LABEL, "", 0L, null, "preview"))
+            delay(650)
+            ctrl.onActionEvent(ActionEvent(ActionPhase.ACTING, ActionKind.TAP, PREVIEW_APP_LABEL, "", 0L, null, "preview"))
+            delay(950)
+            ctrl.onActionEvent(ActionEvent(ActionPhase.FINISHED_OK, ActionKind.TAP, PREVIEW_APP_LABEL, "", 2100L, null, "preview"))
+        }
+        return true
     }
 
     // ------------------------------------------------------------ 시스템 수명 이벤트
@@ -977,5 +1003,7 @@ class AgentController(private val context: Context) {
         private const val CARD_PREDICTED_ROWS = 3
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L
         private const val AUDIT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000L
+        /** 아일랜드 미리보기 문구의 앱 라벨(표시 전용 예시). */
+        private const val PREVIEW_APP_LABEL = "카카오톡"
     }
 }

@@ -15,14 +15,62 @@ class IslandLayoutTest {
 
     @Test
     fun holeDiameterMatchesPlacementFormula() {
-        // 중앙 컷아웃: 중심이 화면 중앙 ±10dp → min(w,h)×0.78
-        val hole = IslandGeometry.holeDiameter(1080, 2400, 490f, 30f, 590f, 130f, density)
-        assertEquals(1080f * 0.78f, hole, 0.01f)
+        // 중앙 컷아웃: 중심이 화면 중앙 ±10dp → 컷아웃 사각형 min(w,h)×0.78 (화면 폭·높이가 아니다)
+        val hole = IslandGeometry.holeDiameter(1080, 490f, 30f, 590f, 130f, density)
+        assertEquals(100f * 0.78f, hole, 0.01f)
+        // SM_S928N 실측 컷아웃 Rect(686,0-754,128) · 1440×3120 · density 3.75 → 68×0.78 = 53.04px
+        assertEquals(68f * 0.78f, IslandGeometry.holeDiameter(1440, 686f, 0f, 754f, 128f, 3.75f), 0.01f)
         // 비대칭 컷아웃(중심 490 → 50px 벗어남 > 10dp=26.25px) → 0
-        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, 450f, 30f, 530f, 110f, density), 0f)
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, 450f, 30f, 530f, 110f, density), 0f)
         // 컷아웃 없음 → 0
-        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, null, null, null, null, density), 0f)
-        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, 500f, 30f, 500f, 30f, density), 0f)
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, null, null, null, null, density), 0f)
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, 500f, 30f, 500f, 30f, density), 0f)
+    }
+
+    @Test
+    fun topRightPlacementAnchorsAtCameraHoleRightEdgeAndGrowsRight() {
+        // SM_S928N: 1440×3120 · density 3.75 · 상태바 131px · 컷아웃 Rect(686,0-754,128)
+        val d = 3.75f
+        val m = IslandMetrics(d)
+        val hole = IslandGeometry.holeDiameter(1440, 686f, 0f, 754f, 128f, d)
+        val cy = IslandGeometry.centerY(131f, d)
+        m.update(1440, 720f, cy, hole, false)
+        assertTrue(m.applyPlacement(IslandPlacement.TOP_RIGHT))
+        // 왼쪽 기준선 = 홀 오른쪽 모서리(754) + holeGap(6dp=22.5px) = 776.5
+        assertEquals(776.5f, m.anchorLeft, 0.01f)
+        // 최대 폭 = 오른쪽 마진(12dp=45px)까지 = 618.5px
+        assertEquals(618.5f, m.maxPillW, 0.01f)
+        assertEquals(618.5f, m.cardWidth(), 0.01f)
+        assertEquals(776.5f, m.centredLeft(300f), 0.01f)
+        assertEquals(776.5f, m.centredLeft(m.cardWidth()), 0.01f)
+        // 알약은 왼쪽 끝 고정 — 폭이 늘어도 왼쪽이 안 움직인다
+        val shapes = IslandShapes(m)
+        val springs = IslandSprings()
+        springs.width.snapTo(300f)
+        springs.height.snapTo(m.pillH)
+        val narrow = shapes.pill(springs)
+        assertEquals(776.5f, narrow.left, 0.01f)
+        springs.width.snapTo(500f)
+        val wide = shapes.pill(springs)
+        assertEquals(776.5f, wide.left, 0.01f)
+        assertEquals(1276.5f, wide.right, 0.01f)
+        // 최상단 — 알약 위 끝은 상태바 안(0보다 위로 안 나감)
+        assertTrue(wide.top >= 0f)
+        assertTrue(wide.centerY < 131f)
+        // 알약 가운데 홀이 없으므로 일반 알약 폭 공식(padding×2 + lead + innerGap + trail)
+        val c = IslandCompactContent(m)
+        val lead = m.leadSize
+        assertEquals((m.padding * 2f + lead + m.innerGap + 100f).coerceIn(m.minPillW, m.maxPillW), c.desiredWidth(lead, 100f), 0.01f)
+        assertEquals(0f, c.holeClearance(lead), 0f)
+        assertEquals(m.maxPillW, c.desiredWidth(lead, 10_000f), 0.01f)
+        // 결과 버블은 오른쪽 끝 아래로 떨어진다(오른쪽엔 여유가 없으니)
+        val split = shapes.bubble(wide, 1f)
+        assertEquals(wide.right - wide.height / 2f, split.centerX, 0.01f)
+        assertEquals(wide.centerY + (m.bubbleGap + wide.height / 2f + m.bubbleR), split.centerY, 0.01f)
+        // 창 높이가 버블 아래 끝까지 덮는다
+        assertTrue(m.compactWindowHeight() >= split.bottom)
+        // 기본 IslandConfig 는 TOP_RIGHT
+        assertEquals(IslandPlacement.TOP_RIGHT, IslandConfig().placement)
     }
 
     @Test
@@ -56,7 +104,7 @@ class IslandLayoutTest {
     @Test
     fun metricsScreenGeometryAndDerivedWidths() {
         val m = IslandMetrics(density)
-        val hole = IslandGeometry.holeDiameter(1080, 2400, 490f, 30f, 590f, 130f, density)
+        val hole = IslandGeometry.holeDiameter(1080, 490f, 30f, 590f, 130f, density)
         val cy = IslandGeometry.centerY(80f, density)
         assertTrue(m.update(1080, 540f, cy, hole, false))
         assertFalse(m.update(1080, 540f, cy, hole, false)) // 같은 값은 변경 없음

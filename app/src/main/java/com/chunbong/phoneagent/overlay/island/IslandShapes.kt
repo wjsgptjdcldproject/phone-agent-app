@@ -21,7 +21,7 @@ class IslandShapes(private val m: IslandMetrics) {
         h *= 1f - squash
         w *= 1f - stretch
         h = min(h, w)
-        val left = (m.cx - w / 2f) + sp.offsetX.value()
+        val left = m.pillLeft(w) + sp.offsetX.value()
         val top = m.cy - h / 2f
         return RectX(left, top, left + w, top + h)
     }
@@ -31,6 +31,12 @@ class IslandShapes(private val m: IslandMetrics) {
         val pillRadius = main.height / 2f
         val radius = Easing.lerp(PAUSED_GLOW * pillRadius, m.bubbleR, Easing.clamp01(s))
         val restDistance = m.bubbleGap + pillRadius + m.bubbleR
+        if (m.placement == IslandPlacement.TOP_RIGHT) {
+            // 오른쪽으로 자라는 알약 — 오른쪽엔 여유가 없어 오른쪽 끝 아래로 떨어진다
+            val centerX = main.right - pillRadius
+            val centerY = main.centerY + restDistance * s
+            return RectX(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
+        }
         val centerX = restDistance * s + (main.right - pillRadius)
         val centerY = main.centerY
         return RectX(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
@@ -40,7 +46,7 @@ class IslandShapes(private val m: IslandMetrics) {
     fun card(c: IslandCard, sp: IslandSprings): RectX {
         var h = maxOf(0f, c.h.value())
         var w = maxOf(0f, c.w.value() * (1f - CARD_SQUASH * clampUnit(c.h.velocity() / m.dp(CARD_SQUASH_SPEED_DP))))
-        var left = m.cx - w / 2f
+        var left = m.centredLeft(w)
         if (w < m.screenW) {
             left = maxOf(min(left, (m.screenW - m.cardMargin) - w), min(m.cardMargin, left))
         }
