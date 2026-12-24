@@ -21,6 +21,7 @@ exec/state/
 *.pem
 *.key
 dist/
+ci-artifacts/
 
 .kotlin/
 hs_err_pid*.log

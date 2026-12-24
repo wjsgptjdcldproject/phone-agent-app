@@ -4,7 +4,7 @@
 
 | 검증 | 명령 | 결과 |
 |---|---|---|
-| 단위 테스트 | `./gradlew testDebugUnitTest` | **147 tests, 0 failed** (1차 120 + 신규 27: QrDecoderTest 5 · HelloPayloadTest 3 · NodeTargetTest 5 · AvatarResourcesTest 2 · StopSnapIslandTest +1 · AllowlistGuardTest +1 · AuroraLooksTest 4 · GlassThemeSpecTest 6) |
+| 단위 테스트 | `./gradlew testDebugUnitTest` | **148 tests, 0 failed** (1차 120 + 2차 27 + UI 보완 1: `AuroraLooksTest.lookChipSwatchesUseEachThemesOwnBaseLightsAndAccent`) |
 | 디버그 APK | `./gradlew assembleDebug` | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-debug.apk` (**31,177,335B** · 31.2MB) · versionCode 2 / 0.1.1 |
 | 릴리스(난독화 R8·리소스 축소) | `./gradlew assembleRelease` (로컬은 lintVital 제외) | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-release-unsigned.apk` (**4,292,153B** · 4.3MB) · `aapt2 dump resources` 에서 공식 아바타 7종 잔존 확인 |
 | lint | `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 74 (1차 82 → 감소: Deprecated/Lint 경고 정리) |
@@ -26,6 +26,8 @@
 - **차단 목록 로드 검증**: `status` 응답에 `blocked_loaded/blocked_count/hard_blocked_count/keyword_count` · 설정 탭·권한 탭에 로드 상태 표시 · `scripts/verify_blocked_config.py` · 테스트 1건 추가.
 - **삼성 Play Protect 2단 온보딩 UI**: 권한 탭 맨 위 2단계 카드(`자세히 → 그래도 설치 → 설치` / `보안 위험 자동 차단 잠시 OFF → 설치 → 다시 ON` + `adb install` 대체) · 보안 설정 열기 버튼 · 다운로드 페이지 동일 안내.
 - **Aurora Glass 디자인**(혜성 님 20:57·21:01 지시): `ui/GlassTheme.kt` 5 Look 토큰 · `AuroraBackground` · `GlassCard` · `LookChipRow` · 하단 플로팅 탭 바(60.dp · 4탭 `홈·제어/보안·아일랜드/커서·테마/설정`) · 아일랜드/커서/STOP 오버레이 토큰 연동(`IslandColors.applyLook` · `StopWindow colorProvider`) · WCAG 대비 테스트.
+- **UI 보완 2건(후속 21:35 지시)**: ① 홈 상태 카드 라벨 `페어링` 한 줄 고정 — `StatusRow` 라벨 `maxLines=1` · `softWrap=false` · `widthIn(min=56.dp)`(프리뷰 `.srow span:first-child` `white-space:nowrap`) ② 테마 칩 5개가 각 테마 자신의 `base` + `lights(1~3)` + `accent` 그라데이션(Compose `LookChipRow` · 프리뷰 HTML 동일) — `shots/app_home_aurora_390x844.png` · `app_theme_aurora_390x844.png` 재생성.
+- **GitHub Actions 실빌드**(2026-12-24 22:14 KST): run `51591875605` — verify success(148 tests · Python 15+7 · debug APK) · release success(**서명 대기** — Secrets 4개 미등록, 서명 스텝 skipped, 미서명 release APK + `version.json` prepared 아티팩트 `phone-agent-signing-pending`). `android-build` run `51591875596`(v0.1.1) · `51591875438`(main) success.
 
 ## 1. 이번 1차 구현에서 실제 실행한 검증 (2026-12-24)
 

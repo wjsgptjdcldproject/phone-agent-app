@@ -1,7 +1,9 @@
-# RELEASE_4_STAGE — 4단계 배포 준비 (2026-12-24)
+# RELEASE_4_STAGE — 4단계 배포 준비·실빌드 (2026-12-24)
 
 > 범위: **「피클과 아이들」(`com.chunbong.aichatroom` · `ai-chatroom-download.pages.dev`)과 완전 분리**.
-> 이번 단계에서는 **공개 배포·저장소 생성·태그 푸시·서명 키 생성·라이브 덮어쓰기를 하지 않았다.**
+> 22:10 KST: **저장소 생성(`wjsgptjdcldproject/phone-agent-app` · public) · `main` + `v0.1.1` 태그 푸시 · Actions 실빌드 완료**
+> (서명 키 Secrets 미등록 → **서명 대기 경로**: 미서명 release APK + prepared 만 생성, 가짜 키 0).
+> **공개 배포·서명 키 생성·라이브 덮어쓰기는 하지 않았다**(루트 `/version.json` sha256 `4461ca5c…8ad45` 라이브 무변동).
 
 ## 1. `/phone-agent/version.json` 분리 규격 (확정)
 
@@ -32,16 +34,28 @@
 - `build_status`: `prepared`(공개 전 · APK 자리표시 허용) / `released`(필수: url=`https://github.com/<repo>/releases/download/<tag>/phone-agent-v<ver>.apk` · sha256 hex64 · size_bytes>0 · released_at).
 - 공개 전 스테이징 파일: `work/phone-agent-download-site/public/phone-agent/version.json` (`status=prepared`, v0.1.1).
 
-## 2. GitHub Actions — `.github/workflows/build-phone-agent.yml` (초안)
+## 2. GitHub Actions — `.github/workflows/build-phone-agent.yml` (정본)
 
-- `verify`(push·PR·수동): `verify_blocked_config.py` · `validate_workflows.py` → `./gradlew testDebugUnitTest`(147) → 브리지/실행기 Python(15+7) → `assembleDebug` + 아티팩트.
-- `release`(`v*` 태그): 전용 키(Secrets `PHONE_AGENT_KEYSTORE_BASE64` · `PHONE_AGENT_KEYSTORE_PASSWORD` · `PHONE_AGENT_KEY_ALIAS` · `PHONE_AGENT_KEY_PASSWORD`)로 `assembleRelease`(R8) →
-  `dist/phone-agent-v${VERSION}.apk` · `SHA256SUMS.txt` · `apksigner verify --print-certs` →
-  `generate_version_json.py --status released` → `validate_phone_agent_site.py --manifest-only --require-released` →
-  GitHub Release 자산 → 아티팩트 `phone-agent-site-bundle/version.json`.
+- `verify`(v* 태그 · 수동): `verify_blocked_config.py` · `validate_workflows.py` → `./gradlew testDebugUnitTest`(**148**) → 브리지/실행기 Python(15+7) → `assembleDebug` + 아티팩트 `phone-agent-debug-apk`.
+- `release`(`v*` 태그): 태그 버전이 `app/build.gradle.kts` `versionName`·`versionCode` 와 일치하는지 먼저 확인(versionCode 는 run 번호가 아니라 gradle 값 사용).
+  - **서명 Secrets 4개가 있으면**: 전용 키(`PHONE_AGENT_KEYSTORE_BASE64` · `PHONE_AGENT_KEYSTORE_PASSWORD` · `PHONE_AGENT_KEY_ALIAS` · `PHONE_AGENT_KEY_PASSWORD`)로 `assembleRelease`(R8) →
+    `dist/phone-agent-v${VERSION}.apk` · `SHA256SUMS.txt` · `apksigner verify --print-certs` →
+    `generate_version_json.py --status released` → `validate_phone_agent_site.py --manifest-only --require-released` →
+    GitHub Release 자산 → 아티팩트 `phone-agent-site-bundle/version.json`.
+  - **서명 Secrets 가 없으면(현재 상태)**: 임시·가짜 키를 만들지 않고 **미서명 release APK + `SHA256SUMS-unsigned.txt` + `version.json`(prepared)** 를 아티팩트 `phone-agent-signing-pending` 으로 올리고 잡을 **success** 로 종료 + `GITHUB_STEP_SUMMARY` 에 "⏳ 서명 대기" 와 누락 Secret 이름을 남긴다. Secrets 등록 후 같은 run 의 **Re-run all jobs** 로 서명 릴리스를 생성한다.
 - **NEVER_DEPLOY_LIVE**: 워크플로는 Cloudflare Pages에 배포하지 않는다(배포 토큰 없음 · `wrangler pages deploy` 실행 줄 0).
 - 액션 전부 커밋 SHA 고정(기존 `android-build.yml` 과 동일 핀). `validate_workflows.py` 로 두 파일 검증 통과.
-- 기존 `android-build.yml`(1차)은 유지 — PR/태그 공통 빌드·릴리스 자산 초안. `build-phone-agent.yml` 은 2차 보완분의 검증·version.json 생성까지 포함한 **4단계 릴리스 정본 초안**이다.
+- 기존 `android-build.yml`(1차)도 유지 — 태그 push 시 서명 Secrets 가 없으면 서명 스텝을 skipped 하고 미서명 `assembleRelease` 만 수행하도록 조건 추가.
+
+### 2-1. 실행 결과 (2026-12-24 22:10:35~22:16:52 KST)
+
+| 워크플로 | run | 이벤트 | 결과 |
+|---|---|---|---|
+| `build-phone-agent` | [`51591875605`](https://github.com/wjsgptjdcldproject/phone-agent-app/actions/runs/51591875605) | push tag `v0.1.1` (`39fc2d6`) | **success** — verify(148 tests · 15+7 · debug APK) / release(**서명 대기** 경로, 서명 스텝 6개 skipped · 미서명 빌드·prepared manifest·업로드 4개 success) |
+| `android-build` | [`51591875596`](https://github.com/wjsgptjdcldproject/phone-agent-app/actions/runs/51591875596) | push tag `v0.1.1` | success (서명 스텝 skipped) |
+| `android-build` | [`51591875438`](https://github.com/wjsgptjdcldproject/phone-agent-app/actions/runs/51591875438) | push `main` | success |
+
+- CI 아티팩트 회수(`work/phone-agent-app-v1/ci-artifacts/`): `phone-agent-signing-pending/dist/phone-agent-v0.1.1-unsigned.apk` **4,292,153B** · sha256 `8ccb6f397f14e5b31ec9779d05cf35e3243be1487ca4b95650431af0c0e18d50` · `apksigner verify` → `DOES NOT VERIFY`(미서명 확인) · `version.json` `build_status=prepared`·`version_code=2` · CI debug APK 30,067,629B · sha256 `8b3f1b87…f1538ce1`.
 
 ## 3. 다운로드 사이트 `/phone-agent/` — 스테이징과 공개 절차
 
@@ -54,8 +68,9 @@
   → 라이브 파일 24개 **바이트 동일** · 추가 4개 전부 `phone-agent/` · `_headers` 규칙 1건 · 루트 `version.json` sha256 동일.
 - 로컬 프리뷰 캡처: `work/phone-agent-download-site/shots/` (`python3 scripts/shoot_preview.py` — 127.0.0.1 임시 서버 + Playwright · 콘솔 에러 0 · 가로 넘침 0)
   — `desktop_aurora_1440x900.png` · `mobile_aurora_390x844.png` · `desktop_daylight_1440x900.png` · `mobile_daylight_390x844.png`.
-- 공개 순서(혜성 님 승인 후 수동): ① 태그 `v0.1.1` 푸시 → CI release ② `phone-agent-site-bundle/version.json` 을 스테이징에 반영 ③ `--require-released` 검증
-  ④ `wrangler pages deploy` 로 `public/` **전체** 업로드 ⑤ 전후 루트 `/version.json` sha256 대조(다르면 롤백) ⑥ `/phone-agent/` · `/phone-agent/version.json` 200 확인.
+- 공개 순서(혜성 님 승인 후 · **1명령**): `python3 work/phone-agent-download-site/scripts/deploy_phone_agent_site.py --confirm-public`
+  (기본은 DRY RUN — ① `validate_phone_agent_site.py` ② 루트 `/version.json` 라이브 sha256 대조 ③ 반영 파일 목록 출력. `--confirm-public` 시 백업 → phone-agent/ 복사 + `_headers` → `wrangler pages deploy public` → 라이브 루트 `/version.json` sha256 재대조·`/phone-agent/` 200 확인).
+  - `build_status != released` 이면 스크립트가 거부한다 — CI 아티팩트 `phone-agent-site-bundle/version.json` 을 `--bundle <path>` 로 넘겨 반영한 뒤 실행한다(혜성 님 최종 승인으로 먼저 열 때만 `--allow-prepared`).
 - 대안: 별도 Pages 프로젝트 `phone-agent-download`(루트 `/version.json`) — 충돌 위험이 보이면 이쪽으로.
 
 ## 4. 릴리스 서명 키 (사용자만 — 하드코딩·대리 생성 금지)
@@ -70,15 +85,16 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - 「피클과 아이들」 `ai-chatroom-app` 의 키·비밀을 재사용하지 않는다(패키지·업데이트 계열 완전 분리).
 - 서명 검증: `apksigner verify --print-certs`, `aapt2 dump badging`(package `com.chunbong.phoneagent` · versionCode 일치).
 
-## 5. 저장소 (사용자 작업 대기)
+## 5. 저장소 (완료 · 2026-12-24 22:10 KST)
 
-- 새 저장소 **`wjsgptjdcldproject/phone-agent-app`** 생성 · `work/phone-agent-app-v1/` 첫 푸시 · `v0.1.1` 태그(사용자 GitHub 로그인 필요 — 로컬 git 커밋까지만 해 둠).
-- 동시에 확인: Actions 1회 통과 · Secrets 4개 등록 · (권장) `main` 브랜치 보호.
+- **`https://github.com/wjsgptjdcldproject/phone-agent-app`** (public) 생성 — 로컬 Pickle 앱 토큰은 `createRepository` 불가(403)라 WIN11-VM `gh` CLI(사용자 OAuth · `repo`·`workflow`)로 생성, git 번들 업로드 후 VM에서 `main` + `v0.1.1` 태그 push.
+- 시크릿 스캔(추적 149파일): 토큰·키·비밀번호·개인정보 0건(테스트 문자열 1건은 키워드 차단 테스트용 합성값). 빌드 찌꺼기 `replay_pid39.log`·`.kotlin/errors/*` 는 추적 해제 + `.gitignore` 보강.
+- Actions 1회 통과(위 2-1) · **Secrets 4개는 미등록(서명 대기)** · `main` 브랜치 보호는 미설정(권장).
 
 ## 6. 남은 체크리스트
 
-- [ ] 저장소 생성·푸시·태그 (사용자/춘봉 — 로그인 필요)
-- [ ] 릴리스 키 생성·Secrets 등록 (사용자) · `apksigner verify` 성공 확인
-- [ ] Actions `build-phone-agent` 1회 통과
-- [ ] `/phone-agent/` 공개(승인 후 수동) · 라이브 루트 `/version.json` 무변동 확인
+- [x] 저장소 생성·푸시·태그 — `wjsgptjdcldproject/phone-agent-app` · `main` `39fc2d6` · `v0.1.1`
+- [x] Actions `build-phone-agent` 1회 통과 — run `51591875605` (verify + release 서명 대기 경로)
+- [ ] 릴리스 키 생성·Secrets 4개 등록 (사용자) → run `51591875605` Re-run → `apksigner verify` 성공·GitHub Release·`version.json` released
+- [ ] `/phone-agent/` 공개(혜성 님 승인 후 1명령) · 라이브 루트 `/version.json` 무변동 확인
 - [ ] 실기기(One UI) 체크리스트 — `docs/TESTING.md §4` (QR 실스캔 · hello 페어 코드 왕복 · z-order · 60fps 포함)

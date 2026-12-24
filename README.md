@@ -16,6 +16,7 @@
 - **차단 목록 로드 검증**: `status` 필드 + 설정·권한 탭 표시 + `scripts/verify_blocked_config.py`
 - **삼성 Play Protect 2단 온보딩 UI**: 권한 탭 2단계 카드 + 다운로드 페이지 동일 안내
 - **Aurora Glass UI**: `ui/GlassTheme.kt` · `AuroraBackground` · `GlassCard` · `LookChipRow`(5개 원형 컬러 칩) · 하단 플로팅 탭 바(60.dp) · 아일랜드/커서/STOP 오버레이 토큰 연동
+- **UI 보완(후속 · 21:35 지시)**: 홈 상태 카드 라벨 `페어링` 한 줄 고정(`maxLines=1` · `softWrap=false` · 최소 폭 56dp) · 테마 설정 탭 원형 칩 5개가 공용 토큰을 돌려쓰지 않고 **각 테마 자신의 `base` + `lights(1~3)` + `accent`** 그라데이션으로 구분 · 프리뷰 캡처 재생성(`shots/`) · `AuroraLooksTest` 칩 스와치 테스트 추가
 - **4단계 배포 준비**: `.github/workflows/build-phone-agent.yml` · `scripts/generate_version_json.py` · `scripts/validate_phone_agent_site.py` · `scripts/validate_workflows.py` · `docs/RELEASE_4_STAGE.md` · 스테이징 사이트 `work/phone-agent-download-site/`
 
 > 한 줄: 「AI 단톡방(춘봉)이 명령하면 내 안드로이드 폰을 실제로 조작하되, 누르기 0.25초 전에 어디를 누를지 화면에 보여 주고(접근성 오버레이 + 실시간 아일랜드), STOP 한 번으로 즉시 멈추는」 전용 앱.
@@ -65,9 +66,9 @@ phone-agent-app-v1/
 
 | 검증 | 결과 |
 |---|---|
-| `./gradlew testDebugUnitTest` | **147 tests, 0 failed** (1차 120 + 2차 27) |
-| `./gradlew assembleDebug` | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-debug.apk` (31,177,335B · versionCode 2/0.1.1) |
-| `./gradlew assembleRelease` (R8 + resource shrink · 로컬 lintVital 제외) | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-release-unsigned.apk` (4,292,153B) · 아바타 7종 잔존 |
+| `./gradlew testDebugUnitTest` | **148 tests, 0 failed** (1차 120 + 2차 27 + UI 보완 1) |
+| `./gradlew assembleDebug` | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-debug.apk` (31,177,335B · versionCode 2/0.1.1 · sha256 `1400bb72…`) |
+| `./gradlew assembleRelease` (R8 + resource shrink · 로컬 lintVital 제외) | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-release-unsigned.apk` (4,292,153B · sha256 `c6501643…`) · 아바타 7종 잔존 |
 | `./gradlew lintDebug` | BUILD SUCCESSFUL · Error 0 · Warning 74 |
 | `aapt2 dump permissions` | SYSTEM_ALERT_WINDOW 없음 · 7개 최소 권한만 |
 | `python3 -m unittest discover -s bridge/tests` | 15 tests OK |
@@ -76,11 +77,18 @@ phone-agent-app-v1/
 
 상세: `docs/TESTING.md` · 배포 준비: `docs/RELEASE_4_STAGE.md` · 프리뷰 캡처: `shots/` · `work/phone-agent-download-site/shots/`. **실기기(One UI) 검증 항목은 전부 `[미확인]`으로 분리**했다(`docs/TESTING.md §4`).
 
+## GitHub · Actions (2026-12-24 22:10 KST 푸시)
+
+- 저장소: https://github.com/wjsgptjdcldproject/phone-agent-app (**public**) · `main` = `39fc2d6` · 태그 `v0.1.1`
+- Actions `build-phone-agent` run **51591875605** (v0.1.1 태그 push) — `verify` success(단위 테스트 148 · 브리지 15 · 실행기 7 · 차단 목록 · 워크플로 · debug APK 업로드) · `release` success(**서명 대기 경로** — Secrets 4개 미등록으로 서명 스텝은 skipped, 미서명 release APK + `version.json`(prepared) 아티팩트 `phone-agent-signing-pending` 생성 · 임시/가짜 키 0)
+- Actions `android-build` run 51591875596(tag v0.1.1) · 51591875438(main push) 모두 success(서명 스텝 skipped)
+- CI 아티팩트(로컬 회수 `ci-artifacts/`): 미서명 `phone-agent-v0.1.1-unsigned.apk` 4,292,153B · sha256 `8ccb6f39…e18d50`(apksigner `DOES NOT VERIFY` = 미서명 확인) · `version.json` build_status=`prepared` · CI debug APK 30,067,629B · sha256 `8b3f1b87…f1538ce1`
+
 ## 남은 것 (실기기·공개 단계)
 
 - 실기기 검증(One UI z-order·DisplayCutout·60fps·QR 실스캔·hello 페어 코드 왕복·Doze 재연결) — 5·7단계
-- 저장소 `wjsgptjdcldproject/phone-agent-app` 생성·푸시·`v0.1.1` 태그(사용자 GitHub 로그인) · 전용 릴리스 키 생성·Secrets 4개 등록(사용자)
-- `/phone-agent/` 공개 — **혜성 님 승인 후 수동**(스테이징 `work/phone-agent-download-site/`, 라이브 덮어쓰기 금지)
+- **릴리스 서명 키(사용자)**: 전용 키 생성·보관 → GitHub Secrets 4개(`PHONE_AGENT_KEYSTORE_BASE64` · `PHONE_AGENT_KEYSTORE_PASSWORD` · `PHONE_AGENT_KEY_ALIAS` · `PHONE_AGENT_KEY_PASSWORD`) 등록 → run 51591875605 **Re-run all jobs** → 서명 Release APK · GitHub Release · `version.json`(released)
+- `/phone-agent/` 공개 — **혜성 님 승인 후 1명령**(스테이징 `work/phone-agent-download-site/`, 라이브 덮어쓰기 금지): `python3 work/phone-agent-download-site/scripts/deploy_phone_agent_site.py --confirm-public`
 
 ## 라이선스
 

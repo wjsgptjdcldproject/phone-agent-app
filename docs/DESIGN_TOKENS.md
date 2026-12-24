@@ -16,10 +16,10 @@
 | `graphite` 그래파이트 | dark | `#0A0B0D` | `#2B3A55` `#1F4FA8` `#3A3F48` | `rgba(38,40,46,.42)` / `.62` | `#0A84FF` `#64D2FF` `#BF5AF2` `#FFD60A` | `#30D158` `#FF453A` |
 
 - **컴포넌트 규격**: `AuroraBackground`(base + lights 3개 방사형 alpha 0.28~0.42 + 미세 점 그리드) · `GlassCard`(22.dp · glass · 1.dp edge→rim 보더 · 16.dp 패딩 · 그림자) ·
-  `LookChipRow`(원형 컬러 칩 5개 · 실시간 전환 · `theme.withLook(id)` 로 accent/border/orbit 동시 전환 후 저장) ·
+  `LookChipRow`(원형 컬러 칩 5개 — 칩마다 그 테마 자신의 `base → lights 1~3 → accent` 그라데이션으로 구분(`AuroraLook.chipSwatchColors()`) · 실시간 전환 · `theme.withLook(id)` 로 accent/border/orbit 동시 전환 후 저장) ·
   하단 플로팅 탭 바(60.dp · glassStrong · 1.dp rim · 탭 터치 52.dp · `홈 · 제어/보안 · 아일랜드/커서 · 테마/설정`).
 - 타이포: 제목 22~24sp Bold(ink) · 본문 13.5~15sp(ink) · 보조 12sp(ink2) · 캡션 11sp(ink3).
-- WCAG 대비 테스트: `GlassThemeSpecTest` (5 Look 전부 ink ≥ 7.0 · ink2 ≥ 4.5 · ink3 ≥ 2.0).
+- WCAG 대비 테스트: `GlassThemeSpecTest` (5 Look 전부 ink ≥ 7.0 · ink2 ≥ 4.5 · ink3 ≥ 2.0) · 칩 스와치 고정: `AuroraLooksTest.lookChipSwatchesUseEachThemesOwnBaseLightsAndAccent` (5칩 서로 다른 색 · base/accent 전부 구분).
 - 검증 캡처(토큰 렌더 프리뷰 — 실제 Compose 렌더 아님): `shots/app_home_aurora_390x844.png` · `app_home_daylight_390x844.png` · `app_theme_aurora_390x844.png`.
 
 ## 1-1. 옛 「피클과 아이들」 프리셋(오버레이 강조색용 · `ThemePresets`)
