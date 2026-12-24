@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">폰-에이전트-앱</string>
+    <string name="tile_label">폰-에이전트 STOP</string>
+    <string name="accessibility_service_label">폰-에이전트-앱</string>
+    <string name="accessibility_service_summary">AI가 누를 위치를 0.25초 먼저 보여 주고, STOP 한 번으로 즉시 멈춥니다.</string>
+    <string name="accessibility_service_description">AI가 허용 목록의 앱에서만 화면을 조작하며, 누르기 0.25초 전에 누를 위치를 표시합니다. 금융·인증·비밀번호 화면에서는 자동으로 멈춥니다. STOP 버튼은 항상 터치할 수 있습니다.</string>
+
+    <string name="notif_channel_session">에이전트 세션 (ON일 때만)</string>
+    <string name="notif_session_title">폰-에이전트 켜짐</string>
+    <string name="notif_session_text">대기 중 · 원격 명령을 받을 준비가 됐어요</string>
+    <string name="notif_stop_action">STOP — 즉시 중단</string>
+
+    <string name="home_title">폰-에이전트</string>
+    <string name="home_off">꺼짐</string>
+    <string name="home_on">켜짐</string>
+    <string name="tab_home">홈</string>
+    <string name="tab_permissions">권한</string>
+    <string name="tab_design">디자인</string>
+    <string name="tab_settings">설정</string>
+    <string name="stop_button">STOP</string>
+    <string name="license_title">오픈소스 라이선스</string>
+    <string name="license_body">dynamicisland (MIT) — © 2026 sampple-korea · github.com/sampple-korea/dynamicisland @ 4fbf47f\n전체 라이선스는 저장소의 THIRD_PARTY_NOTICES.md 에 있습니다.</string>
+</resources>

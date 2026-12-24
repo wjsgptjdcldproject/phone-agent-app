@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 「피클과 아이들」 톤: 화이트 세라믹 바탕(#F7F8FA) · 링 실버(#C8CCD4) -->
+    <style name="Theme.PhoneAgent" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/ceramic_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/ceramic_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">@color/chunbong_green</item>
+    </style>
+</resources>

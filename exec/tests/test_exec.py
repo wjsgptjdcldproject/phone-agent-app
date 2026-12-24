@@ -1,0 +1,151 @@
+"""phone-agent-exec 단위 테스트(표준 unittest).
+
+실행: python3 -m unittest discover -s exec/tests -v
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import phone_agent_exec as pexec  # noqa: E402
+
+
+class CallerGateTest(unittest.TestCase):
+    def test_only_user_conversation_session_is_allowed(self):
+        # 표식 없음 → 거부
+        with self.assertRaises(pexec.ExecError):
+            pexec.assert_caller_allowed({}, "")
+        # 다른 값 → 거부
+        with self.assertRaises(pexec.ExecError):
+            pexec.assert_caller_allowed({pexec.CALLER_ENV: "webapp"}, "")
+        # 허용 표식 + 금지 표식 없음 → 통과
+        pexec.assert_caller_allowed({pexec.CALLER_ENV: pexec.ALLOWED_CALLER}, "")
+
+    def test_chatroom_webapp_and_child_cli_are_rejected(self):
+        env = {pexec.CALLER_ENV: pexec.ALLOWED_CALLER}
+        # AI 단톡방 웹 서버 환경 표식
+        with self.assertRaises(pexec.ExecError):
+            pexec.assert_caller_allowed(dict(env, AI_CHATROOM_WEBAPP="1"), "")
+        with self.assertRaises(pexec.ExecError):
+            pexec.assert_caller_allowed(dict(env, CLOUDFLARE_TUNNEL="1"), "")
+        # 부모 프로세스가 단톡방 웹 서버·터널이면 거부
+        for parent in (
+            "python3 webapp/server.py --port 8080",
+            "python.exe C:\\pickle-work\\ai-chatroom\\chatroom.py",
+            "cloudflared tunnel run",
+        ):
+            with self.assertRaises(pexec.ExecError):
+                pexec.assert_caller_allowed(env, parent)
+        # 대화 세션 부모(허용)
+        pexec.assert_caller_allowed(env, "python3 chunbong_session.py")
+
+
+class TokenAndEnvelopeTest(unittest.TestCase):
+    def test_token_file_must_be_owner_only_256bit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "local_token"
+            token = "ab" * 32
+            path.write_text(token, encoding="utf-8")
+            os.chmod(path, 0o600)
+            self.assertEqual(token, pexec.read_local_token(path))
+            # 권한이 열려 있으면 거부
+            os.chmod(path, 0o644)
+            with self.assertRaises(pexec.ExecError):
+                pexec.read_local_token(path)
+            os.chmod(path, 0o600)
+            # 형식 오류
+            path.write_text("short", encoding="utf-8")
+            with self.assertRaises(pexec.ExecError):
+                pexec.read_local_token(path)
+            with self.assertRaises(pexec.ExecError):
+                pexec.read_local_token(Path(tmp) / "missing")
+
+    def test_envelope_has_command_id_seq_expiry_and_no_shell(self):
+        env = pexec.build_envelope("tap", {"x": 540, "y": 1200}, seq=7, now=1000.0, ttl_seconds=30)
+        self.assertEqual("tap", env["method"])
+        self.assertEqual(7, env["seq"])
+        self.assertEqual(1030 * 1000, env["expiresAtMs"])
+        self.assertEqual(32, len(env["commandId"]))
+        self.assertEqual(32, len(env["id"]))
+        self.assertNotEqual(env["commandId"], env["id"])
+        with self.assertRaises(pexec.ExecError):
+            pexec.build_envelope("shell", {}, seq=1)
+        with self.assertRaises(pexec.ExecError):
+            pexec.build_envelope("island", {}, seq=1)
+
+
+class MockBridge(BaseHTTPRequestHandler):
+    seen_headers = []
+    require_no_tunnel = True
+    responded = {"ok": True}
+
+    def log_message(self, *args):
+        return
+
+    def do_POST(self):
+        MockBridge.seen_headers.append({k.lower(): v for k, v in self.headers.items()})
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path != "/command":
+            self.send_response(404); self.end_headers(); return
+        if pexec  and any(h in MockBridge.seen_headers[-1] for h in ("cf-connecting-ip", "cf-ray")):
+            self.send_response(403); self.end_headers(); self.wfile.write(b'{"error":"forbidden"}'); return
+        if not self.headers.get("X-Phone-Agent-Token"):
+            self.send_response(403); self.end_headers(); return
+        out = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {"accepted": True}}).encode("utf-8")
+        self.send_response(202)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+class SendCommandTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), MockBridge)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        MockBridge.seen_headers.clear()
+
+    def test_exec_sends_no_tunnel_headers_and_no_proxy(self):
+        os.environ["HTTP_PROXY"] = "http://203.0.113.9:3128"  # 환경 프록시가 있어도 무시해야 한다
+        try:
+            status, body = pexec.send_command(f"http://127.0.0.1:{self.port}", "ab" * 32, "tap", {"x": 10, "y": 20})
+        finally:
+            os.environ.pop("HTTP_PROXY", None)
+        self.assertEqual(202, status)
+        self.assertTrue(body["result"]["accepted"])
+        headers = MockBridge.seen_headers[-1]
+        self.assertNotIn("cf-connecting-ip", headers)
+        self.assertNotIn("cf-ray", headers)
+        self.assertEqual("ab" * 32, headers["x-phone-agent-token"])
+        self.assertEqual("127.0.0.1", headers.get("host", "").split(":")[0])
+
+    def test_result_unknown_is_not_resent(self):
+        # 연결 실패(닫힌 포트) → 한 번만 시도하고 result_unknown 반환(재전송 0)
+        status, body = pexec.send_command("http://127.0.0.1:1", "ab" * 32, "tap", {"x": 1, "y": 2}, timeout=1.0)
+        self.assertEqual(0, status)
+        self.assertEqual("result_unknown", body["error"])
+
+    def test_forbidden_method_never_reaches_network(self):
+        before = len(MockBridge.seen_headers)
+        with self.assertRaises(pexec.ExecError):
+            pexec.send_command(f"http://127.0.0.1:{self.port}", "ab" * 32, "shell", {"cmd": "id"})
+        self.assertEqual(before, len(MockBridge.seen_headers))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

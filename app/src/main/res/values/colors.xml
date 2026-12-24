@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 「피클과 아이들」 프리셋 — 화이트 세라믹 + 6 AI 궤도 링 제안값(공식 3번 아이콘에서 눈으로 고른 값) -->
+    <color name="ceramic_bg">#F7F8FA</color>
+    <color name="ring_silver">#C8CCD4</color>
+    <color name="orbit_green">#34C759</color>
+    <color name="orbit_charcoal">#1F2937</color>
+    <color name="orbit_pearl">#F2F2F4</color>
+    <color name="orbit_blue">#2563EB</color>
+    <color name="orbit_coral">#E5533D</color>
+    <color name="orbit_gold">#F2B705</color>
+    <color name="chunbong_green">#22c55e</color>
+    <color name="stop_red">#FF3B30</color>
+    <color name="ink">#14161A</color>
+    <color name="ink_muted">#6B7280</color>
+</resources>

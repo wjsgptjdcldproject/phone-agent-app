@@ -1,0 +1,884 @@
+package com.chunbong.phoneagent.service
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import com.chunbong.phoneagent.PhoneAgentApp
+import com.chunbong.phoneagent.core.ActionEvent
+import com.chunbong.phoneagent.core.ActionKind
+import com.chunbong.phoneagent.core.ActionPhase
+import com.chunbong.phoneagent.core.AgentEvent
+import com.chunbong.phoneagent.core.AgentState
+import com.chunbong.phoneagent.core.AgentStateMachine
+import com.chunbong.phoneagent.core.AppSettings
+import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.CommandEnvelope
+import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.Protocol
+import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.core.RpcError
+import com.chunbong.phoneagent.core.RpcRequest
+import com.chunbong.phoneagent.core.RpcResponse
+import com.chunbong.phoneagent.core.StopReason
+import com.chunbong.phoneagent.engine.ActionExecutor
+import com.chunbong.phoneagent.engine.PreparedAction
+import com.chunbong.phoneagent.net.AuthGate
+import com.chunbong.phoneagent.net.PairingPayload
+import com.chunbong.phoneagent.net.PairingValidation
+import com.chunbong.phoneagent.net.PcBridgeSpec
+import com.chunbong.phoneagent.net.ReplayGuard
+import com.chunbong.phoneagent.net.ReverseWssClient
+import com.chunbong.phoneagent.overlay.GlassOverlayController
+import com.chunbong.phoneagent.overlay.StopPosition
+import com.chunbong.phoneagent.overlay.StopSnapPlanner
+import com.chunbong.phoneagent.overlay.StopWindowController
+import com.chunbong.phoneagent.overlay.ThemeModel
+import com.chunbong.phoneagent.overlay.ThemeRepository
+import com.chunbong.phoneagent.overlay.island.IslandOverlayController
+import com.chunbong.phoneagent.overlay.island.SnapDecision
+import com.chunbong.phoneagent.security.AllowlistGuard
+import com.chunbong.phoneagent.security.ApprovalGate
+import com.chunbong.phoneagent.security.GuardContext
+import com.chunbong.phoneagent.security.GuardDecision
+import com.chunbong.phoneagent.security.GuardedAction
+import com.chunbong.phoneagent.security.KeystoreVault
+import com.chunbong.phoneagent.security.KillSwitch
+import com.chunbong.phoneagent.security.RateLimiter
+import com.chunbong.phoneagent.security.ScreenGuard
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.resume
+
+/**
+ * 폰-에이전트-앱 두뇌 — 상태기계 · 안전 가드 · 오버레이(STOP·유리판·아일랜드) · 선택적 아웃바운드 WSS 를 묶는다.
+ *
+ * 불변식:
+ *  · OFF(평소): FGS·소켓·알림·유리판/STOP/아일랜드 창 **0** · 프레임 0
+ *  · ARMED(무동작): 아웃바운드 WSS 1개(화면 켜짐·잠금 해제) · STOP 창만 · 아일랜드 창 0
+ *  · STOP 은 단일 경로(killSwitch.stop → STOPPED) · 재무장은 폰 ON 스위치로만
+ *  · CONFIRM 대기 중 원격 동작 전부 거부 · 확인은 폰 생체/기기 인증으로만
+ *  · 원격은 STOP 위치·숨김·리드타임·시각화를 바꿀 수 없다
+ */
+class AgentController(private val context: Context) {
+
+    val settingsStore = PhoneAgentApp.from(context).settingsStore
+    val themeRepository = ThemeRepository(context)
+    val stateMachine = AgentStateMachine()
+    val killSwitch = KillSwitch()
+    private val rateLimiter = RateLimiter()
+    val approvalGate = ApprovalGate()
+    private val replayGuard = ReplayGuard()
+    private val tokenVault = KeystoreVault(ALIAS_TOKEN)
+    private val auditLog = AuditLog(File(context.filesDir, "audit"))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val stateListeners = CopyOnWriteArrayList<(AgentState) -> Unit>()
+
+    private var service: AgentAccessibilityService? = null
+    private var backend: com.chunbong.phoneagent.engine.AccessibilityBackend? = null
+    private var glass: GlassOverlayController? = null
+    private var island: IslandOverlayController? = null
+    private var stopWindow: StopWindowController? = null
+    private var executor: ActionExecutor? = null
+    private var wss: ReverseWssClient? = null
+    private var wssConnectedOnce = false
+    private var pendingConfirmEnvelope: CommandEnvelope? = null
+    private var pendingConfirmAction: PreparedAction? = null
+    private var pendingConfirmChallengeId: String? = null
+    @Volatile
+    private var lastForegroundPackage: String? = null
+
+    val state: AgentState get() = stateMachine.state
+
+    val linkState: ReverseWssClient.LinkState get() = wss?.state ?: ReverseWssClient.LinkState.IDLE
+
+    init {
+        registerSystemReceivers()
+        scope.launch {
+            while (isActive) {
+                delay(IDLE_CHECK_INTERVAL_MS)
+                if (stateMachine.isIdleTimeoutDue()) {
+                    stateMachine.onEvent(AgentEvent.IDLE_TIMEOUT)
+                    teardownSession()
+                    settingsStore.update { it.copy(agentOn = false) }
+                    notifyState()
+                }
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(AUDIT_PRUNE_INTERVAL_MS)
+                runCatching { auditLog.prune() }
+            }
+        }
+    }
+
+    fun addStateListener(listener: (AgentState) -> Unit) {
+        stateListeners.add(listener)
+        listener(state)
+    }
+
+    fun removeStateListener(listener: (AgentState) -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyState() {
+        val s = state
+        for (l in stateListeners) l(s)
+    }
+
+    // ------------------------------------------------------------ 수명·연결
+    fun onAccessibilityConnected(service: AgentAccessibilityService) {
+        this.service = service
+        backend = service.backend
+        glass = GlassOverlayController(service)
+        stopWindow = StopWindowController(
+            service = service,
+            plannerProvider = { service.stopSnapPlanner() },
+            onStop = { stopFromOverlay() },
+        )
+        island = IslandOverlayController(service) { themeRepository.load().island.toConfig() }
+        service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g)) }
+        executor = ActionExecutor(
+            backend = service.backend!!,
+            killSwitch = killSwitch,
+            auditLog = auditLog,
+            emit = { event -> onActionEvent(event) },
+        )
+        // 서비스가 새로 연결되면 상태는 OFF 로 시작(폰 ON 스위치를 눌러야 재무장).
+        notifyState()
+    }
+
+    fun onAccessibilityDisconnected() {
+        stopFromServiceLost()
+        service = null
+        backend = null
+        glass = null
+        island = null
+        stopWindow = null
+        executor = null
+    }
+
+    fun onGeometryChanged(geometry: ScreenGeometry) {
+        island?.updateScreenGeometry(geometry.screenW, geometry.cx, geometry.cy, geometry.holeD, isTablet(geometry))
+        stopWindow?.refreshGeometry()
+    }
+
+    fun onWindowChanged(foregroundPackage: String?) {
+        if (foregroundPackage != null && foregroundPackage != lastForegroundPackage) {
+            lastForegroundPackage = foregroundPackage
+            // 화면 내용 변경 → CONFIRM 대기 항목은 화면 지문 대조에서 걸러진다(ApprovalGate).
+        }
+    }
+
+    private fun isTablet(g: ScreenGeometry): Boolean = g.screenW.toFloat() / g.density >= 600f
+
+    // ------------------------------------------------------------ ON/OFF (폰 스위치)
+    /** 폰 스위치 — ON 은 서비스·페어링이 준비됐을 때만. OFF 는 언제나 가능. */
+    fun setAgentOn(on: Boolean): Boolean {
+        if (!on) {
+            stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
+            teardownSession()
+            settingsStore.update { it.copy(agentOn = false) }
+            notifyState()
+            return true
+        }
+        val svc = service ?: return false
+        val settings = settingsStore.get()
+        if (settings.pinnedSha256.isEmpty()) return false
+        killSwitch.rearm(onPhoneSwitch = true)
+        stateMachine.onEvent(AgentEvent.PHONE_TURN_ON)
+        settingsStore.update { it.copy(agentOn = true) }
+        stateMachine.markActivity()
+        if (state == AgentState.ARMED) resumeSession(svc)
+        notifyState()
+        return true
+    }
+
+    private fun resumeSession(svcArg: AgentAccessibilityService? = null) {
+        val svc = svcArg ?: service ?: return
+        AgentForegroundService.start(context)
+        svc.refreshGeometry()
+        svc.lastGeometry?.let { g ->
+            island?.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g))
+        }
+        stopWindow?.show()
+        connectWss()
+    }
+
+    private fun teardownSession() {
+        glass?.hide()
+        island?.hideImmediately()
+        stopWindow?.hide()
+        disconnectWss()
+        AgentForegroundService.stop(context)
+        approvalGate.invalidate()
+        pendingConfirmEnvelope = null
+        pendingConfirmAction = null
+    }
+
+    private fun connectWss() {
+        val settings = settingsStore.get()
+        val token = loadPairToken() ?: return
+        if (wss == null) {
+            wss = ReverseWssClient(
+                host = settings.bridgeHost,
+                port = settings.bridgePort,
+                pinnedSha256 = settings.pinnedSha256,
+                tokenProvider = { loadPairToken() },
+                onFrame = { text -> scope.launch { handleFrame(text) } },
+                onState = { st -> if (st == ReverseWssClient.LinkState.AUTHENTICATED) wssConnectedOnce = true },
+            )
+        }
+        wss?.connect()
+    }
+
+    private fun disconnectWss() {
+        wss?.disconnect()
+    }
+
+    // ------------------------------------------------------------ STOP (단일 경로)
+    fun stopFromOverlay() = stopAll()
+    fun stopFromNotification() = stopAll()
+    fun stopFromTile() = stopAll()
+    fun stopFromServiceLost() = stopAll()
+
+    /** STOP 하드 킬 — 큐 폐기 · 세대 무효화 · WS 종료 · 오버레이 제거 · 폰에서만 재무장. */
+    fun stopAll() {
+        if (state == AgentState.OFF) return
+        killSwitch.stop()
+        stateMachine.onEvent(AgentEvent.STOP)
+        approvalGate.invalidate()
+        pendingConfirmEnvelope = null
+        glass?.hide()
+        stopWindow?.hide()
+        disconnectWss()
+        AgentForegroundService.stop(context)
+        // 아일랜드에 STOP 표시(2초 뒤 스스로 접힘 → 창 제거)
+        island?.onActionEvent(
+            ActionEvent(ActionPhase.STOPPED, appLabel = "", elapsedMs = 0L, reason = StopReason.STOPPED_BY_USER)
+        )
+        settingsStore.update { it.copy(agentOn = false) }
+        notifyState()
+    }
+
+    // ------------------------------------------------------------ 시스템 수명 이벤트
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> onScreenOff()
+                Intent.ACTION_SCREEN_ON -> onScreenOn()
+                Intent.ACTION_USER_PRESENT -> onUserPresent()
+            }
+        }
+    }
+
+    private fun registerSystemReceivers() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching { context.registerReceiver(systemReceiver, filter) }
+    }
+
+    private fun isInteractive(): Boolean {
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        return pm?.isInteractive ?: false
+    }
+
+    private fun isKeyguardLocked(): Boolean {
+        val km = context.getSystemService(android.app.KeyguardManager::class.java)
+        return km?.isKeyguardLocked ?: false
+    }
+
+    private fun onScreenOff() {
+        stateMachine.onEvent(AgentEvent.SCREEN_OFF)
+        approvalGate.invalidate()
+        pendingConfirmEnvelope = null
+        glass?.hide()
+        island?.hideImmediately()
+        stopWindow?.hide()
+        disconnectWss()
+        notifyState()
+    }
+
+    private fun onScreenOn() {
+        stateMachine.onEvent(AgentEvent.SCREEN_ON)
+        if (state == AgentState.ARMED) resumeSession()
+        else if (isKeyguardLocked()) {
+            stateMachine.onEvent(AgentEvent.LOCKED)
+        }
+        notifyState()
+    }
+
+    private fun onUserPresent() {
+        if (isKeyguardLocked()) return
+        stateMachine.onEvent(AgentEvent.UNLOCKED)
+        if (state == AgentState.ARMED && service != null) resumeSession()
+        notifyState()
+    }
+
+    // ------------------------------------------------------------ 페어링·설정·테마
+    fun pairFromQr(uriText: String, nowSec: Long = System.currentTimeMillis() / 1000L): PairingValidation {
+        val payload = PairingPayload.parse(uriText) ?: return PairingValidation.BAD_FINGERPRINT
+        val validation = payload.validate(nowSec)
+        if (validation != PairingValidation.OK) return validation
+        val token = AuthGate.newTokenHex()
+        savePairToken(token)
+        settingsStore.update {
+            it.copy(bridgeHost = payload.host, bridgePort = payload.port, pinnedSha256 = payload.fingerprintSha256.lowercase())
+        }
+        return PairingValidation.OK
+    }
+
+    /** 수동 코드 입력 대체(카메라 권한 거부 시): "host:port:fp:code" 형식. */
+    fun pairManual(host: String, port: Int, fingerprint: String, code: String, nowSec: Long = System.currentTimeMillis() / 1000L): PairingValidation {
+        val payload = PairingPayload(1, host.trim(), port, fingerprint.trim().lowercase(), code.trim(), nowSec + Guardrails.PAIR_CODE_TTL_SECONDS)
+        val uri = payload.encode()
+        return pairFromQr(uri, nowSec)
+    }
+
+    private fun savePairToken(token: String) {
+        val enc = tokenVault.encryptToBase64(token)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PAIR_TOKEN, enc).apply()
+    }
+
+    fun loadPairToken(): String? {
+        val enc = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PAIR_TOKEN, null) ?: return null
+        return tokenVault.decryptFromBase64(enc)
+    }
+
+    fun isPaired(): Boolean = !settingsStore.get().pinnedSha256.isEmpty() && loadPairToken() != null
+
+    fun updateTheme(theme: ThemeModel) {
+        themeRepository.save(theme.clamped())
+        island?.updateScreenGeometry(0, 0f, 0f, -1f, false) // no-op guard
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        settingsStore.update(transform)
+    }
+
+    // ------------------------------------------------------------ CONFIRM (폰 생체/기기 인증)
+    /** CONFIRM 대기 항목 — UI 가 BiometricPrompt 를 띄우기 전에 대상·제목을 보여 준다. */
+    fun pendingConfirm(): com.chunbong.phoneagent.security.ConfirmChallenge? = approvalGate.current()
+
+    /** BiometricPrompt/기기 자격증명 성공 직후 UI 가 호출. 일치하면 PREVIEW 부터 다시 시작. */
+    fun approveConfirm(deviceAuthPassed: Boolean): Boolean {
+        val challenge = approvalGate.current() ?: return false
+        val fingerprint = currentScreenFingerprint()
+        val ok = approvalGate.approveOnDevice(challenge.id, fingerprint, deviceAuthPassed)
+        if (!ok) {
+            island?.onActionEvent(ActionEvent(ActionPhase.NOT_ALLOWED, elapsedMs = 0L, reason = StopReason.CONFIRM_NEEDED))
+            return false
+        }
+        stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
+        island?.finishConfirm()
+        val action = pendingConfirmAction
+        pendingConfirmEnvelope = null
+        pendingConfirmAction = null
+        pendingConfirmChallengeId = null
+        if (action != null) {
+            scope.launch {
+                val resp = runExternalAction(action)
+                if (resp != null) wss?.send(Protocol.encodeResponse(resp))
+            }
+        }
+        notifyState()
+        return true
+    }
+
+    fun cancelConfirm() {
+        approvalGate.invalidate()
+        pendingConfirmEnvelope = null
+        pendingConfirmAction = null
+        island?.finishConfirm()
+        if (state == AgentState.CONFIRM) {
+            stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
+            notifyState()
+        }
+    }
+
+    private fun currentScreenFingerprint(): String {
+        val svc = service
+        val fg = svc?.foregroundPackage ?: return ""
+        val wins = runCatching { svc?.appWindowPackages?.sorted()?.joinToString("|") }.getOrNull().orEmpty()
+        val root = runCatching { svc?.rootInActiveWindow?.windowId }.getOrNull() ?: -1
+        return "$fg|$wins|$root"
+    }
+
+    // ------------------------------------------------------------ 원격 프레임 처리
+    private suspend fun handleFrame(text: String) {
+        val request = Protocol.parseRequest(text).getOrElse {
+            return
+        }
+        val response = runCatching { handleRequest(request) }.getOrElse { t ->
+            Log.w(TAG, "request failed", t)
+            Protocol.error(request.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
+        }
+        wss?.send(Protocol.encodeResponse(response))
+    }
+
+    private suspend fun handleRequest(req: RpcRequest): RpcResponse {
+        val id = req.id
+        if (req.method == "stop") {
+            stopAll()
+            return Protocol.ok(id, Protocol.run { Protocol.result(true, verified = true, evidence = "stopped") })
+        }
+        if (req.method == "status") {
+            return Protocol.ok(id, statusJson())
+        }
+        // 상태 게이트
+        when (state) {
+            AgentState.ARMED -> Unit
+            AgentState.PREVIEW, AgentState.ACTING, AgentState.VERIFYING ->
+                return Protocol.error(id, Protocol.Errors.RATE_LIMITED, "busy")
+
+            AgentState.CONFIRM -> return Protocol.error(id, Protocol.Errors.CONFIRM_ACTIVE, StopReason.CONFIRM_ACTIVE.key)
+            AgentState.ARMED_SCREEN_OFF -> return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+            AgentState.PAUSED_LOCKED -> return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+            AgentState.STOPPED -> return Protocol.error(id, Protocol.Errors.STOPPED, StopReason.STOPPED_BY_USER.key)
+            AgentState.OFF -> return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "agent_off")
+        }
+        val svc = service ?: return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "service_not_connected")
+        if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+        if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+
+        return dispatchCommand(req, svc, confirmed = false)
+    }
+
+    /** CONFIRM 승인 뒤 다시 들어오는 경로 — 민감 게이트를 다시 통과시키지 않는다(이미 폰에서 확인). */
+    private suspend fun dispatchConfirmed(envelope: CommandEnvelope) {
+        val svc = service ?: return
+        val req = RpcRequest(id = envelope.commandId, method = envelope.method, params = envelope.params)
+        if (state != AgentState.ARMED) return
+        val response = runCatching { dispatchCommand(req, svc, confirmed = true) }.getOrElse {
+            Protocol.error(req.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
+        }
+        wss?.send(Protocol.encodeResponse(response))
+    }
+
+    private suspend fun dispatchCommand(req: RpcRequest, svc: AgentAccessibilityService, confirmed: Boolean): RpcResponse {
+        val id = req.id
+        val params = req.params
+        return when (req.method) {
+            "tree" -> {
+                val ctx = collectContext(svc, GuardedAction.TREE)
+                when (val decision = guard().decide(ctx)) {
+                    is GuardDecision.Denied -> Protocol.errorFor(decision.reason, id)
+                    GuardDecision.Allowed -> {
+                        val tree = svc.treeReader.read(svc.rootInActiveWindow)
+                        val result = buildJsonObject {
+                            put("ok", JsonPrimitive(true))
+                            put("verified", JsonPrimitive(true))
+                            put("evidence", JsonPrimitive("tree"))
+                            put("nodes", JsonPrimitive(tree.toSummaryJson()))
+                            put("truncated", JsonPrimitive(tree.truncated))
+                        }
+                        Protocol.ok(id, result)
+                    }
+                }
+            }
+
+            "screenshot" -> {
+                val settings = settingsStore.get()
+                if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
+                val ctx = collectContext(svc, GuardedAction.SCREENSHOT)
+                when (val decision = guard().decide(ctx)) {
+                    is GuardDecision.Denied -> Protocol.errorFor(decision.reason, id)
+                    GuardDecision.Allowed -> {
+                        val bmp = svc.screenshotter?.captureOnce()
+                        if (bmp == null) {
+                            Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
+                        } else {
+                            val b64 = encodeJpeg(bmp)
+                            val result = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("verified", JsonPrimitive(true))
+                                put("evidence", JsonPrimitive("screenshot"))
+                                put("mime", JsonPrimitive("image/jpeg"))
+                                put("data", JsonPrimitive(b64))
+                            }
+                            Protocol.ok(id, result)
+                        }
+                    }
+                }
+            }
+
+            "tap", "tap_node" -> {
+                val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val x = if (req.method == "tap_node") resolveNodePoint(svc, action, params) else action.first to action.second
+                if (x == null) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, x.first, x.second, params), confirmed)
+            }
+
+            "long_press" -> {
+                val action = buildAction(id, ActionKind.LONG_PRESS, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val duration = num(params, "duration_ms")?.toLong() ?: 600L
+                executePrepared(id, svc, buildPrepared(id, ActionKind.LONG_PRESS, action.first, action.second, params, durationMs = duration), confirmed)
+            }
+
+            "swipe" -> {
+                val x = num(params, "x")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val y = num(params, "y")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val x2 = num(params, "x2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val y2 = num(params, "y2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
+                val duration = num(params, "duration_ms")?.toLong() ?: 300L
+                executePrepared(id, svc, buildPrepared(id, ActionKind.SWIPE, x, y, params, x2 = x2, y2 = y2, durationMs = duration), confirmed)
+            }
+
+            "type_text" -> {
+                val text = str(params, "text") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed)
+            }
+
+            "key" -> {
+                val key = str(params, "key")?.lowercase() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_key")
+                val kind = when (key) {
+                    "back" -> ActionKind.KEY_BACK
+                    "home" -> ActionKind.KEY_HOME
+                    "recents" -> ActionKind.KEY_RECENTS
+                    else -> return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_key")
+                }
+                executePrepared(id, svc, buildPrepared(id, kind, 0, 0, params), confirmed)
+            }
+
+            "open_app" -> {
+                val pkg = str(params, "package") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_package")
+                executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed)
+            }
+
+            else -> Protocol.error(id, Protocol.Errors.METHOD_NOT_FOUND, "method_not_found")
+        }
+    }
+
+    private fun buildAction(id: String, kind: ActionKind, params: JsonObject?): Pair<Int, Int>? {
+        val x = num(params, "x")?.toInt() ?: return null
+        val y = num(params, "y")?.toInt() ?: return null
+        return x to y
+    }
+
+    private fun resolveNodePoint(svc: AgentAccessibilityService, point: Pair<Int, Int>, params: JsonObject?): Pair<Int, Int>? {
+        val text = str(params, "text")
+        if (text.isNullOrEmpty()) return point // 좌표가 이미 있으면 그대로
+        val tree = svc.treeReader.read(svc.rootInActiveWindow)
+        val target = tree.nodes.firstOrNull { it.text == text } ?: tree.nodes.firstOrNull { it.text.contains(text) } ?: return null
+        val b = target.bounds
+        if (b.width <= 0f || b.height <= 0f) return null
+        return b.centerX.toInt() to b.centerY.toInt()
+    }
+
+    private fun buildPrepared(
+        id: String,
+        kind: ActionKind,
+        x: Int,
+        y: Int,
+        params: JsonObject?,
+        x2: Int = 0,
+        y2: Int = 0,
+        durationMs: Long = 60L,
+        text: String = "",
+        openAppPackage: String = "",
+    ): PreparedAction {
+        val svc = service
+        val label = svc?.let { appLabel(it, it.foregroundPackage) }.orEmpty()
+        val pkg = if (kind == ActionKind.OPEN_APP) openAppPackage else (svc?.foregroundPackage ?: "")
+        // 대상 노드 사각형(빛 테두리) — 탭 지점을 포함하는 가장 작은 클릭 가능 노드
+        val tree = svc?.let { runCatching { it.treeReader.read(it.rootInActiveWindow) }.getOrNull() }
+        val rect = tree?.nodes?.filter { it.bounds.width > 0f && it.bounds.height > 0f && it.bounds.left - 4f <= x && x <= it.bounds.right + 4f && it.bounds.top - 4f <= y && y <= it.bounds.bottom + 4f }
+            ?.minByOrNull { it.bounds.width * it.bounds.height }?.bounds ?: RectX(x - 24f, y - 24f, x + 24f, y + 24f)
+        return PreparedAction(
+            commandId = id,
+            kind = kind,
+            targetPackage = pkg,
+            appLabel = label,
+            x = x, y = y, x2 = x2, y2 = y2,
+            durationMs = durationMs,
+            text = text,
+            openAppPackage = openAppPackage,
+            targetRect = rect,
+        )
+    }
+
+    private suspend fun executePrepared(id: String, svc: AgentAccessibilityService, prepared: PreparedAction, confirmed: Boolean): RpcResponse {
+        val guardCtx = collectContext(
+            svc,
+            when (prepared.kind) {
+                ActionKind.TAP, ActionKind.CURSOR_MOVE -> GuardedAction.TAP
+                ActionKind.LONG_PRESS -> GuardedAction.LONG_PRESS
+                ActionKind.SWIPE -> GuardedAction.SWIPE
+                ActionKind.TYPE_TEXT -> GuardedAction.TYPE_TEXT
+                ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS -> GuardedAction.KEY
+                ActionKind.OPEN_APP -> GuardedAction.OPEN_APP
+                ActionKind.SCREENSHOT -> GuardedAction.SCREENSHOT
+            },
+            openAppTarget = prepared.openAppPackage.ifEmpty { null },
+        )
+        val decision = guard().decide(guardCtx)
+        if (decision is GuardDecision.Denied) {
+            // 아일랜드에 거부 사유(고정 문구) 표시
+            val reason = decision.reason
+            val phase = if (reason in setOf(StopReason.KEYWORD_GUARD, StopReason.PASSWORD_FIELD, StopReason.CAPTURE_SECURE, StopReason.BLOCKED_APP, StopReason.HARD_BLOCKED)) ActionPhase.BLOCKED_SECURITY else ActionPhase.NOT_ALLOWED
+            onActionEvent(ActionEvent(phase, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, reason, id))
+            return Protocol.errorFor(reason, id)
+        }
+        if (!rateLimiter.tryAcquire()) return Protocol.errorFor(StopReason.RATE_LIMITED, id)
+
+        // 민감 동작 → CONFIRM(폰에서만). 원격 confirm 플래그는 신뢰하지 않는다.
+        val sensitive = when (prepared.kind) {
+            ActionKind.TAP, ActionKind.LONG_PRESS -> ScreenGuard.requiresConfirm(prepared.kind, guardCtx.nodeTextForKeywordCheck?.take(200))
+            ActionKind.TYPE_TEXT -> false
+            else -> false
+        }
+        if (sensitive && !confirmed) {
+            val challenge = approvalGate.request(
+                commandId = id,
+                targetPackage = prepared.targetPackage,
+                actionKind = prepared.kind,
+                paramsHash = "${prepared.x},${prepared.y},${prepared.kind.key}".hashCode().toString(),
+                screenFingerprint = currentScreenFingerprint(),
+            )
+            pendingConfirmEnvelope = null
+            pendingConfirmAction = prepared
+            pendingConfirmChallengeId = challenge.id
+            stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
+            stateMachine.onEvent(AgentEvent.NEED_CONFIRM)
+            onActionEvent(ActionEvent(ActionPhase.CONFIRM_REQUIRED, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, StopReason.CONFIRM_NEEDED, id))
+            notifyState()
+            return Protocol.errorFor(StopReason.CONFIRM_NEEDED, id)
+        }
+
+        val executed = runExternalAction(prepared) ?: return Protocol.errorFor(StopReason.UNKNOWN, id)
+        return executed
+    }
+
+    /** executor 파이프라인 실행 + CONFIRM 뒤 재실행을 위한 봉투 보관. */
+    private suspend fun runExternalAction(prepared: PreparedAction): RpcResponse? {
+        val svc = service ?: return null
+        val exec = executor ?: return null
+        if (state != AgentState.ARMED) return null
+        stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
+        stateMachine.markActivity()
+        notifyState()
+        val generation = killSwitch.beginAction() ?: return Protocol.errorFor(StopReason.STOPPED_BY_USER, prepared.commandId)
+        val planner = svc.stopSnapPlanner()
+        val stopWin = stopWindow
+
+        // CONFIRM 승인 뒤 재실행을 위해 봉투 보관(원격 재전송 아님)
+        pendingConfirmEnvelope = CommandEnvelope(prepared.commandId, 0L, 0L, "replay", JsonObject(emptyMap()))
+
+        val result = exec.run(
+            action = prepared,
+            generation = generation,
+            preview = {
+                // STOP 스냅(§13-5 규칙 1) — 이동 완료 후 첫 프레임
+                if (planner != null && stopWin != null) {
+                    val decision = island?.planStopForTarget(
+                        planner = planner,
+                        current = stopWin.position,
+                        targetX = prepared.x.toFloat(),
+                        targetY = prepared.y.toFloat(),
+                        touchRadiusPx = svc.lastGeometry?.density ?: 0f * 24f,
+                        rippleRadiusPx = 44f * (svc.lastGeometry?.density ?: 1f),
+                        bufferPx = Guardrails.STOP_BUFFER_DP * (svc.lastGeometry?.density ?: 1f),
+                    )
+                    when (decision) {
+                        is SnapDecision.CancelAction -> return@run false
+                        is SnapDecision.MoveTo -> suspendUntilMoved(stopWin, decision.position, decision.animateMs)
+                        else -> Unit
+                    }
+                }
+                val theme = themeRepository.load()
+                glass?.show(
+                    target = prepared.targetRect,
+                    tapX = prepared.x,
+                    tapY = prepared.y,
+                    label = bannerLabel(prepared.appLabel, prepared.kind),
+                    theme = theme,
+                    leadMs = Guardrails.LEAD_TIME_MS,
+                )
+                true
+            },
+            recheck = {
+                if (!isInteractive() || isKeyguardLocked()) return@run StopReason.SCREEN_OFF
+                svc.refreshWindows()
+                val ctx = collectContext(
+                    svc,
+                    when (prepared.kind) {
+                        ActionKind.OPEN_APP -> GuardedAction.OPEN_APP
+                        ActionKind.TYPE_TEXT -> GuardedAction.TYPE_TEXT
+                        ActionKind.SWIPE -> GuardedAction.SWIPE
+                        ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS -> GuardedAction.KEY
+                        else -> GuardedAction.TAP
+                    },
+                    openAppTarget = prepared.openAppPackage.ifEmpty { null },
+                )
+                (guard().decide(ctx) as? GuardDecision.Denied)?.let { return@run it.reason }
+                val probeOk = svc.screenshotter?.probeSecureSignal() ?: false
+                if (!probeOk) return@run StopReason.CAPTURE_SECURE
+                null
+            },
+            postVerify = {
+                state == AgentState.VERIFYING
+            },
+        )
+
+        val payload = buildJsonObject {
+            put("ok", JsonPrimitive(result.ok))
+            put("verified", JsonPrimitive(result.verified))
+            put("evidence", JsonPrimitive(result.evidence))
+            put("error", JsonPrimitive(result.error))
+            put("elapsed_ms", JsonPrimitive(prepared.durationMs))
+        }
+        if (result.ok) {
+            pendingConfirmEnvelope = null
+        }
+        return Protocol.ok(prepared.commandId, payload)
+    }
+
+    private suspend fun suspendUntilMoved(stopWin: StopWindowController, pos: StopPosition, animateMs: Int) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            stopWin.moveTo(pos, animateMs) {
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
+    }
+
+    private fun onActionEvent(event: ActionEvent) {
+        // 상태기계 동기화
+        when (event.phase) {
+            ActionPhase.ACTING -> stateMachine.onEvent(AgentEvent.PREVIEW_DONE)
+            ActionPhase.VERIFYING -> stateMachine.onEvent(AgentEvent.ACTING_DONE)
+            ActionPhase.FINISHED_OK -> stateMachine.onEvent(AgentEvent.VERIFYING_DONE)
+            ActionPhase.FINISHED_UNVERIFIED -> stateMachine.onEvent(AgentEvent.VERIFY_FAILED)
+            ActionPhase.NOT_ALLOWED, ActionPhase.BLOCKED_SECURITY -> stateMachine.onEvent(AgentEvent.BLOCKED)
+            ActionPhase.CONFIRM_REQUIRED -> {
+                if (state == AgentState.PREVIEW || state == AgentState.ACTING) stateMachine.onEvent(AgentEvent.NEED_CONFIRM)
+            }
+
+            ActionPhase.STOPPED -> Unit
+            else -> Unit
+        }
+        // 아일랜드 표시(표시 전용)
+        island?.onActionEvent(event)
+        // 결과가 끝나면 STOP 창 복귀 예약
+        if (event.phase == ActionPhase.FINISHED_OK || event.phase == ActionPhase.FINISHED_UNVERIFIED || event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED) {
+            stopWindow?.scheduleReturnToDefault()
+        }
+        notifyState()
+    }
+
+    // ------------------------------------------------------------ 가드 컨텍스트
+    private fun guard(): AllowlistGuard {
+        val settings = settingsStore.get()
+        return AllowlistGuard(
+            config = PhoneAgentApp.from(context).blockedConfig,
+            allowlist = settings.allowlist,
+            launcherPackages = settings.launcherPackages,
+        )
+    }
+
+    private fun collectContext(svc: AgentAccessibilityService, action: GuardedAction, openAppTarget: String? = null): GuardContext {
+        svc.refreshWindows()
+        val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+        return GuardContext(
+            action = action,
+            foregroundPackage = svc.foregroundPackage,
+            appWindowPackages = svc.appWindowPackages,
+            targetNodePackages = tree?.packageChain ?: emptyList(),
+            openAppTargetPackage = openAppTarget,
+            isKeyguard = isKeyguardLocked(),
+            screenInteractive = isInteractive(),
+            confirmActive = approvalGate.isPending(),
+            rateLimited = false,
+            nodeTextForKeywordCheck = tree?.textForKeywordCheck(),
+            passwordField = tree?.hasPasswordField() ?: false,
+        )
+    }
+
+    private fun appLabel(svc: AgentAccessibilityService, packageName: String?): String {
+        if (packageName.isNullOrBlank()) return ""
+        return runCatching {
+            val pm = svc.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+        }.getOrDefault("")
+    }
+
+    private fun bannerLabel(appLabel: String, kind: ActionKind): String {
+        val what = when (kind) {
+            ActionKind.TAP -> "누르는 중"
+            ActionKind.LONG_PRESS -> "길게 누르는 중"
+            ActionKind.SWIPE -> "넘기는 중"
+            ActionKind.TYPE_TEXT -> "입력 중"
+            ActionKind.OPEN_APP -> "여는 중"
+            ActionKind.KEY_BACK -> "뒤로 가는 중"
+            ActionKind.KEY_HOME -> "홈으로 가는 중"
+            ActionKind.KEY_RECENTS -> "최근 앱 여는 중"
+            ActionKind.SCREENSHOT -> "화면 확인 중"
+            ActionKind.CURSOR_MOVE -> "커서 옮기는 중"
+        }
+        val clean = com.chunbong.phoneagent.overlay.island.ActionPhrases.sanitizeAppLabel(appLabel)
+        return if (clean.isEmpty()) what else "$clean $what"
+    }
+
+    private fun encodeJpeg(bitmap: Bitmap): String {
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        bitmap.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun statusJson(): JsonObject {
+        val g = service?.lastGeometry
+        return buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("verified", JsonPrimitive(true))
+            put("evidence", JsonPrimitive("status"))
+            put("state", JsonPrimitive(state.name))
+            put("link", JsonPrimitive(linkState.name))
+            put("version", JsonPrimitive(com.chunbong.phoneagent.BuildConfig.VERSION_NAME))
+            put("protocol", JsonPrimitive(Protocol.VERSION))
+            put("allowlist_count", JsonPrimitive(settingsStore.get().allowlist.size))
+            put("screen", JsonPrimitive("${g?.screenW ?: 0}x${g?.screenH ?: 0}"))
+            put("paired", JsonPrimitive(isPaired()))
+        }
+    }
+
+    // ------------------------------------------------------------ JSON helpers
+    private fun str(o: JsonObject?, key: String): String? =
+        (o?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun num(o: JsonObject?, key: String): Double? =
+        (o?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+
+    @Suppress("unused")
+    private fun bool(o: JsonObject?, key: String): Boolean? =
+        (o?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+
+    companion object {
+        private const val TAG = "AgentController"
+        private const val PREFS = "phone_agent_pairing"
+        private const val KEY_PAIR_TOKEN = "pair_token_enc_v1"
+        private const val ALIAS_TOKEN = "phone_agent_pair_token_key"
+        private const val IDLE_CHECK_INTERVAL_MS = 30_000L
+        private const val AUDIT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000L
+    }
+}

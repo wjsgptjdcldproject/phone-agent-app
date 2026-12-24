@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  접근성 서비스 설정 — 폰-에이전트-앱 v1.2
+  · canTakeScreenshot: 매 동작마다 리드타임 안 보안 확인 신호에만 사용(비트맵 즉시 폐기·전송/저장 0)
+  · canPerformGestures: dispatchGesture 탭·롱프레스·스와이프
+  · flagRetrieveInteractiveWindows: 모든 애플리케이션 창(분할 화면 포함) 검사
+  · 오버레이는 TYPE_ACCESSIBILITY_OVERLAY 만 사용(SYSTEM_ALERT_WINDOW 없음)
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="100"
+    android:settingsActivity="com.chunbong.phoneagent.ui.MainActivity"
+    android:summary="@string/accessibility_service_summary" />

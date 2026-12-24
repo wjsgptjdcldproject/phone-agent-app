@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+"""phone-agent-bridge — 메인 PC(DESKTOP-PN4EJCQ) 브리지 (1차 구현 초안).
+
+역할(마스터 플랜 v1.2 §3·§5·§6·§9):
+  · 아웃바운드 리버스 WSS 서버: **Tailscale 인터페이스 주소에만** 바인딩(0.0.0.0·LAN·:: 금지).
+    주소가 바뀌면(같은 tailnet·같은 MagicDNS 이름) tailnet 인터페이스 주소를 다시 읽어 자동 재바인드.
+  · 자체 서명 인증서: CN·DNS SAN = desktop-pn4ejcq.tail829baf.ts.net 하나만(IP SAN 없음) + QR 지문(SHA-256) 고정.
+  · QR 페어링: 1회용 페어 코드(TTL 120초) + 폰이 첫 프레임 hello 로 제출한 256bit 토큰을 **해시로만** 저장.
+  · 인증된 제어 연결은 하나만. 같은 기기(토큰 해시 일치)의 재연결은 옛 세션 생존(heartbeat/PING ≤2초)을 확인한 뒤 교체.
+  · 실패 잠금(5회/60초→5분)은 **토큰 인증 실패만** 집계(중복 연결 거부·네트워크 오류 미산입).
+  · 로컬 제어 API: **127.0.0.1 + 별도 256bit 로컬 토큰(전용 실행기 phone-agent-exec 만 보유)**.
+    Cloudflare 터널 헤더(CF-Connecting-IP·CF-Ray)가 붙은 요청과 비루프백 요청은 전부 거부.
+  · **명령 큐 없음** — 폰 연결이 살아 있을 때만 전송. 결과 불명 변이는 자동 재전송하지 않는다.
+  · 감사 로그: 명령 ID·결과만 JSONL(화면·트리·입력값 저장 0).
+  · AI 단톡방 웹 서버(외부 터널)는 폰 명령 경로가 아니다 — 터널 `/api/send` 로 들어온 글은 명령 근거로 쓰지 않는다.
+
+표준 라이브러리(asyncio·ssl·hashlib·hmac)만으로 동작한다. TLS 인증서 생성만 `cryptography`(없으면 openssl CLI)를 쓴다.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import dataclasses
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import socket
+import ssl
+import stat
+import struct
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote, urlparse
+
+BRIDGE_HOST = "desktop-pn4ejcq.tail829baf.ts.net"
+PROTOCOL_VERSION = 1
+PAIR_CODE_TTL_SECONDS = 120
+WS_PATH = "/ws"
+MAX_FRAME_BYTES = 4 * 1024 * 1024
+HEARTBEAT_SECONDS = 30
+AUTH_MAX_FAILURES = 5
+AUTH_FAILURE_WINDOW_SECONDS = 60
+AUTH_LOCKOUT_SECONDS = 300
+TUNNEL_HEADERS = ("cf-connecting-ip", "cf-ray")
+SUPPORTED_METHODS = {
+    "hello", "status", "tree", "screenshot",
+    "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
+}
+TAILNET_CGNAT = ("100.64.0.0", "100.127.255.255")  # 100.64.0.0/10
+
+
+# ------------------------------------------------------------------ 순수 함수(테스트 대상)
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def hash_token(token_hex: str) -> str:
+    """브리지가 보관하는 토큰 해시(SHA-256 hex). 원문 토큰은 저장하지 않는다."""
+    return hashlib.sha256(token_hex.encode("utf-8")).hexdigest()
+
+
+def constant_time_equals(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def new_local_token() -> str:
+    return secrets.token_hex(32)  # 256bit
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def has_tunnel_headers(header_names: Iterable[str]) -> bool:
+    return any(str(h).strip().lower() in TUNNEL_HEADERS for h in header_names)
+
+
+def is_tailnet_ipv4(ip: str) -> bool:
+    """Tailscale IPv4 대역(100.64.0.0/10)인지."""
+    try:
+        a, b, _, _ = (int(x) for x in ip.split("."))
+    except Exception:
+        return False
+    return a == 100 and 64 <= b <= 127
+
+
+def is_allowed_bind_address(addr: str) -> bool:
+    """0.0.0.0·::·LAN 주소 금지 — Tailscale 인터페이스 주소에만 바인딩."""
+    if addr in ("0.0.0.0", "::", "", "*"):
+        return False
+    return is_tailnet_ipv4(addr)
+
+
+def pairing_uri(host: str, port: int, fingerprint_hex: str, code: str, expires_at: int) -> str:
+    """QR 내용. 폰 PairingPayload.encode 와 같은 형식."""
+    q = (
+        f"v={PROTOCOL_VERSION}&host={quote(host, safe='')}&port={port}"
+        f"&fp={quote(fingerprint_hex.lower(), safe='')}&code={quote(code, safe='')}&exp={expires_at}"
+    )
+    return f"phoneagent://pair?{q}"
+
+
+def result_object(ok: bool, verified: bool = False, evidence: str = "", error: str = "") -> Dict[str, Any]:
+    return {"ok": ok, "verified": verified, "evidence": evidence, "error": error}
+
+
+def rpc_ok(req_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def rpc_error(req_id: str, code: int, message: str) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+# ------------------------------------------------------------------ 브리지 코어(순수 상태·정책)
+@dataclasses.dataclass
+class PairingState:
+    token_hash: Optional[str] = None
+    device_id: Optional[str] = None
+    cert_fingerprint: Optional[str] = None
+    paired_at: Optional[float] = None
+
+
+@dataclasses.dataclass
+class ActiveSession:
+    session_id: str
+    token_hash: str
+    device_id: str
+    sender: Callable[[str], Any]
+    last_seen: float
+    alive: bool = True
+
+    def send(self, text: str) -> bool:
+        if not self.alive:
+            return False
+        self.sender(text)
+        return True
+
+
+class BridgeCore:
+    """네트워크와 분리된 정책 핵심 — 로컬 API 인증, 페어링, 단일 연결, 실패 잠금, 명령 전달(큐 없음), 감사 로그."""
+
+    def __init__(self, state_dir: Path, clock: Callable[[], float] = time.time):
+        self.state_dir = Path(state_dir)
+        self.clock = clock
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.local_token_path = self.state_dir / "local_token"
+        self.pair_path = self.state_dir / "pairing.json"
+        self.audit_path = self.state_dir / "audit.jsonl"
+        self.core_state_path = self.state_dir / "core_state.json"
+        self.pair_code: Optional[str] = None
+        self.pair_code_expires_at: float = 0.0
+        self.pairing = self._load_pairing()
+        self.local_token = self._load_or_create_local_token()
+        self.session: Optional[ActiveSession] = None
+        self._failure_times: List[float] = []
+        self._locked_until: float = 0.0
+        self._next_seq: int = 0
+        self._pending: Dict[str, asyncio.Future] = {}
+        self.forwarded_commands = 0  # 테스트용 카운터
+        self.rejected_requests = 0
+        self._load_core_state()
+
+    # ---- 파일
+    def _load_pairing(self) -> PairingState:
+        if self.pair_path.exists():
+            try:
+                d = json.loads(self.pair_path.read_text(encoding="utf-8"))
+                return PairingState(**{k: d.get(k) for k in ("token_hash", "device_id", "cert_fingerprint", "paired_at")})
+            except Exception:
+                pass
+        return PairingState()
+
+    def _save_pairing(self) -> None:
+        self.pair_path.write_text(json.dumps(dataclasses.asdict(self.pairing), ensure_ascii=False, indent=2), encoding="utf-8")
+        _chmod_600(self.pair_path)
+
+    def _load_or_create_local_token(self) -> str:
+        if self.local_token_path.exists():
+            return self.local_token_path.read_text(encoding="utf-8").strip()
+        token = new_local_token()
+        self.local_token_path.write_text(token, encoding="utf-8")
+        _chmod_600(self.local_token_path)
+        return token
+
+    def _load_core_state(self) -> None:
+        if self.core_state_path.exists():
+            try:
+                d = json.loads(self.core_state_path.read_text(encoding="utf-8"))
+                self._next_seq = int(d.get("next_seq", 0))
+            except Exception:
+                pass
+
+    def _save_core_state(self) -> None:
+        self.core_state_path.write_text(json.dumps({"next_seq": self._next_seq}), encoding="utf-8")
+        _chmod_600(self.core_state_path)
+
+    # ---- 페어링
+    def new_pair_code(self) -> Tuple[str, int]:
+        """1회용 페어 코드(대문자 6자)·만료 epoch(초)."""
+        self.pair_code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
+        self.pair_code_expires_at = self.clock() + PAIR_CODE_TTL_SECONDS
+        return self.pair_code, int(self.pair_code_expires_at)
+
+    def consume_pair_code(self, code: str) -> bool:
+        """1회용 — 성공하면 즉시 폐기. TTL 120초."""
+        if not self.pair_code or self.clock() > self.pair_code_expires_at:
+            self.pair_code = None
+            return False
+        ok = constant_time_equals(code.strip().upper(), self.pair_code)
+        self.pair_code = None  # 한 번 시도하면 성공·실패와 무관하게 폐기
+        return ok
+
+    # ---- 인증 실패 잠금(토큰 인증 실패만 집계)
+    def _evict_failures(self) -> None:
+        cutoff = self.clock() - AUTH_FAILURE_WINDOW_SECONDS
+        self._failure_times = [t for t in self._failure_times if t > cutoff]
+
+    def auth_locked(self) -> bool:
+        return self.clock() < self._locked_until
+
+    def auth_lock_remaining(self) -> float:
+        return max(0.0, self._locked_until - self.clock())
+
+    def record_token_failure(self) -> bool:
+        self._evict_failures()
+        self._failure_times.append(self.clock())
+        if len(self._failure_times) >= AUTH_MAX_FAILURES:
+            self._locked_until = self.clock() + AUTH_LOCKOUT_SECONDS
+            self._failure_times.clear()
+        return self.auth_locked()
+
+    def record_non_auth_rejection(self) -> None:
+        """중복 연결 거부·네트워크 오류는 실패로 집계하지 않는다(자가 차단 방지)."""
+        return None
+
+    def verify_phone_token(self, token: str) -> bool:
+        if self.auth_locked():
+            return False
+        if not self.pairing.token_hash:
+            # 아직 페어링 전 — 페어 코드가 있으면 첫 연결에서 토큰 등록
+            return False
+        ok = constant_time_equals(hash_token(token), self.pairing.token_hash)
+        if ok:
+            self._failure_times.clear()
+        else:
+            self.record_token_failure()
+        return ok
+
+    # ---- 단일 인증 연결
+    def register_session(self, token: str, device_id: str, sender: Callable[[str], Any], old_alive_probe: Optional[Callable[[], bool]] = None) -> Tuple[bool, str]:
+        """폰 hello 처리. 성공 시 (True, "connected"), 거부 시 (False, reason).
+        · 페어링 전 + 유효한 페어 코드 → 토큰 등록(해시만 저장)
+        · 같은 기기 재연결: 옛 세션 생존 확인(≤2초) 후 교체 — 살아 있으면 새 연결 거부
+        """
+        if self.auth_locked():
+            return False, "locked"
+        token_hash = hash_token(token)
+        device_id = device_id or "unknown"
+
+        if not self.pairing.token_hash:
+            # 첫 페어링은 hello params 의 code 로 별도 처리(handle_hello 참고)
+            return False, "unpaired"
+
+        if not constant_time_equals(token_hash, self.pairing.token_hash):
+            self.record_token_failure()
+            return False, "bad_token"
+
+        cur = self.session
+        if cur is not None and cur.alive:
+            same_device = constant_time_equals(cur.token_hash, token_hash) and cur.device_id == device_id and cur.token_hash == self.pairing.token_hash
+            if not same_device:
+                self.record_non_auth_rejection()
+                return False, "busy"
+            alive = old_alive_probe() if old_alive_probe else (self.clock() - cur.last_seen <= 2.0)
+            if alive:
+                self.record_non_auth_rejection()
+                return False, "old_session_alive"
+            cur.alive = False  # 생존 확인 실패(≤2초 무응답) → 교체
+        session = ActiveSession(uuid.uuid4().hex, token_hash, device_id, sender, self.clock(), True)
+        self.session = session
+        self._failure_times.clear()
+        self._save_core_state()
+        return True, "connected"
+
+    def complete_pairing(self, code: str, token: str, device_id: str, fingerprint: str) -> Tuple[bool, str]:
+        """페어링 전 첫 hello — 1회용 코드 확인 후 토큰 해시·지문 저장."""
+        if self.pairing.token_hash:
+            return False, "already_paired"
+        if not self.consume_pair_code(code):
+            return False, "bad_pair_code"
+        self.pairing = PairingState(
+            token_hash=hash_token(token), device_id=device_id or "unknown",
+            cert_fingerprint=fingerprint, paired_at=self.clock(),
+        )
+        self._save_pairing()
+        return True, "paired"
+
+    def unregister_session(self, session_id: str) -> None:
+        if self.session and self.session.session_id == session_id:
+            self.session.alive = False
+            self.session = None
+
+    # ---- 로컬 제어 API 인증
+    def local_api_allowed(self, remote_host: Optional[str], header_names: Iterable[str], presented_token: Optional[str]) -> bool:
+        if not is_loopback_host(remote_host):
+            return False
+        if has_tunnel_headers(header_names):
+            return False
+        if not presented_token:
+            return False
+        return constant_time_equals(presented_token, self.local_token)
+
+    # ---- 명령 전달(큐 없음)
+    def submit_command(self, method: str, params: Optional[Dict[str, Any]], expires_in_seconds: float = 30.0, req_id: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
+        """로컬 API → 폰. 폰이 인증된 연결로 살아 있을 때만 전송. 없으면 503(큐에 쌓지 않는다)."""
+        if method not in SUPPORTED_METHODS:
+            return 400, rpc_error(req_id or "", -32601, "method_not_found")
+        sess = self.session
+        if sess is None or not sess.alive:
+            return 503, rpc_error(req_id or "", -32000, "phone_not_connected")
+        self._next_seq += 1
+        seq = self._next_seq
+        command_id = req_id or uuid.uuid4().hex
+        now = self.clock()
+        envelope = {
+            "jsonrpc": "2.0",
+            "id": command_id,
+            "method": method,
+            "params": dict(params or {}, _seq=seq, _expires_at_ms=int((now + expires_in_seconds) * 1000), _command_id=command_id),
+        }
+        self.forwarded_commands += 1
+        try:
+            sess.send(json.dumps(envelope, ensure_ascii=False))
+        except Exception as exc:  # 소켓 오류 → 결과 불명, 자동 재전송 안 함
+            sess.alive = False
+            self._audit(command_id, method, "send_failed", str(exc)[:80])
+            return 502, rpc_error(command_id, -32001, "send_failed")
+        self._audit(command_id, method, "forwarded", "")
+        return 202, {"jsonrpc": "2.0", "id": command_id, "result": {"accepted": True, "seq": seq, "command_id": command_id}}
+
+    def _audit(self, command_id: str, method: str, result: str, detail: str) -> None:
+        line = {"ts": self.clock(), "command_id": command_id, "method": method, "result": result, "detail": detail[:80]}
+        try:
+            with self.audit_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+            _chmod_600(self.audit_path)
+        except Exception:
+            pass
+
+
+def _chmod_600(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ TLS 인증서(자체 서명 · DNS SAN 하나만)
+def ensure_self_signed_cert(cert_dir: Path, host: str = BRIDGE_HOST, days: int = 365) -> Tuple[Path, Path, str]:
+    """CN·DNS SAN = host 하나만(IP SAN 없음). 반환: (cert_path, key_path, sha256 hex)."""
+    cert_dir = Path(cert_dir)
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = cert_dir / "bridge_cert.pem"
+    key_path = cert_dir / "bridge_key.pem"
+    if cert_path.exists() and key_path.exists():
+        fp = cert_fingerprint(cert_path)
+        if cert_san_names(cert_path) == [host.lower()]:
+            return cert_path, key_path, fp
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    import datetime as _dt
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - _dt.timedelta(minutes=5))
+        .not_valid_after(now + _dt.timedelta(days=days))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    _chmod_600(key_path)
+    return cert_path, key_path, sha256_hex(cert.public_bytes(serialization.Encoding.DER))
+
+
+def cert_fingerprint(cert_path: Path) -> str:
+    from cryptography import x509
+    cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+    from cryptography.hazmat.primitives import serialization
+    return sha256_hex(cert.public_bytes(serialization.Encoding.DER))
+
+
+def cert_san_names(cert_path: Path) -> List[str]:
+    from cryptography import x509
+    cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+    try:
+        ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        return [str(n).lower() for n in ext.get_values_for_type(x509.DNSName)]
+    except Exception:
+        return []
+
+
+# ------------------------------------------------------------------ Tailscale 인터페이스 주소 탐지
+def detect_tailscale_ipv4() -> Optional[str]:
+    """Tailscale 인터페이스 주소 IPv4 를 읽는다(없으면 None → 시작 안 됨으로 정직하게 보고)."""
+    try:
+        out = os.popen("tailscale ip -4 2>/dev/null").read().strip().splitlines()
+        for line in out:
+            ip = line.strip()
+            if is_tailnet_ipv4(ip):
+                return ip
+    except Exception:
+        pass
+    return None
+
+
+# ------------------------------------------------------------------ 최소 WebSocket 구현(RFC6455 · 서버)
+class WebSocketClosed(Exception):
+    pass
+
+
+class MinimalWebSocket:
+    """stdlib 만으로 동작하는 서버 측 WebSocket(텍스트/핑/푸시). 프레임 상한 4MiB."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self.reader = reader
+        self.writer = writer
+        self.closed = False
+
+    @staticmethod
+    def accept_key(key: str) -> str:
+        magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        return base64.b64encode(hashlib.sha1((key + magic).encode("ascii")).digest()).decode("ascii")
+
+    async def handshake(self, headers: Dict[str, str]) -> None:
+        key = headers.get("sec-websocket-key")
+        if not key:
+            raise WebSocketClosed("missing Sec-WebSocket-Key")
+        accept = self.accept_key(key)
+        resp = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        )
+        self.writer.write(resp.encode("ascii"))
+        await self.writer.drain()
+
+    async def _read_frame(self) -> Tuple[int, bytes]:
+        try:
+            head = await self.reader.readexactly(2)
+        except (asyncio.IncompleteReadError, ConnectionError) as exc:
+            raise WebSocketClosed(str(exc))
+        b1, b2 = head[0], head[1]
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack(">H", await self.reader.readexactly(2))[0]
+        elif length == 127:
+            length = struct.unpack(">Q", await self.reader.readexactly(8))[0]
+        if length > MAX_FRAME_BYTES:
+            await self.close(1009, "frame_too_large")
+            raise WebSocketClosed("frame too large")
+        mask = await self.reader.readexactly(4) if masked else b"\x00\x00\x00\x00"
+        data = bytearray(await self.reader.readexactly(length))
+        if masked:
+            for i in range(length):
+                data[i] ^= mask[i % 4]
+        return opcode, bytes(data)
+
+    @staticmethod
+    def _encode_frame(opcode: int, payload: bytes) -> bytes:
+        header = bytes([0x80 | opcode])
+        n = len(payload)
+        if n < 126:
+            header += bytes([n])
+        elif n < 65536:
+            header += bytes([126]) + struct.pack(">H", n)
+        else:
+            header += bytes([127]) + struct.pack(">Q", n)
+        return header + payload
+
+    async def recv_text(self, timeout: Optional[float] = None) -> Optional[str]:
+        while not self.closed:
+            fut = self._read_frame()
+            try:
+                opcode, data = await (asyncio.wait_for(fut, timeout) if timeout else fut)
+            except asyncio.TimeoutError:
+                return None
+            except WebSocketClosed:
+                self.closed = True
+                return None
+            if opcode == 0x8:  # close
+                await self.close(1000, "bye")
+                self.closed = True
+                return None
+            if opcode == 0x9:  # ping → pong
+                await self._send(0xA, data)
+                continue
+            if opcode == 0xA:  # pong
+                continue
+            if opcode in (0x1, 0x2):
+                return data.decode("utf-8", errors="replace")
+        return None
+
+    async def _send(self, opcode: int, payload: bytes) -> None:
+        if self.closed:
+            raise WebSocketClosed("closed")
+        self.writer.write(self._encode_frame(opcode, payload))
+        await self.writer.drain()
+
+    async def send_text(self, text: str) -> None:
+        data = text.encode("utf-8")
+        if len(data) > MAX_FRAME_BYTES:
+            raise WebSocketClosed("frame too large")
+        await self._send(0x1, data)
+
+    async def ping(self) -> None:
+        await self._send(0x9, b"hb")
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.writer.write(self._encode_frame(0x8, struct.pack(">H", code) + reason.encode("utf-8")[:100]))
+            await self.writer.drain()
+        except Exception:
+            pass
+        try:
+            self.writer.close()
+        except Exception:
+            pass
+
+
+class BridgeServer:
+    """WSS(아웃바운드 폰 연결 수용) + 로컬 127.0.0.1 HTTP API."""
+
+    def __init__(self, core: BridgeCore, cert_path: Path, key_path: Path, bind_host: str, port: int, local_port: int = 18765):
+        self.core = core
+        self.cert_path = cert_path
+        self.key_path = key_path
+        self.bind_host = bind_host
+        self.port = port
+        self.local_port = local_port
+        self.ssl_ctx: Optional[ssl.SSLContext] = None
+        self._ws_server: Optional[asyncio.AbstractServer] = None
+        self._http_server: Optional[asyncio.AbstractServer] = None
+        self._heartbeat_task: Optional[asyncio.Task] = None
+
+    def _make_ssl(self) -> ssl.SSLContext:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(str(self.cert_path), str(self.key_path))
+        return ctx
+
+    async def start(self) -> None:
+        if not is_allowed_bind_address(self.bind_host):
+            raise RuntimeError(f"refusing to bind to non-tailnet address: {self.bind_host}")
+        self.ssl_ctx = self._make_ssl()
+        self._ws_server = await asyncio.start_server(self._handle_ws, host=self.bind_host, port=self.port, ssl=self.ssl_ctx)
+        self._http_server = await asyncio.start_server(self._handle_http, host="127.0.0.1", port=self.local_port)
+        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+
+    async def stop(self) -> None:
+        if self._heartbeat_task:
+            self._heartbeat_task.cancel()
+        for srv in (self._ws_server, self._http_server):
+            if srv:
+                srv.close()
+        if self.core.session:
+            self.core.unregister_session(self.core.session.session_id)
+
+    async def _heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+            sess = self.core.session
+            ws = getattr(sess, "ws", None) if sess else None
+            if sess and sess.alive and ws is not None:
+                try:
+                    await ws.ping()
+                    sess.last_seen = self.core.clock()
+                except Exception:
+                    self.core.unregister_session(sess.session_id)
+
+    async def _handle_ws(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        # Tailnet 주소에서 온 연결만 받는다
+        if not peer or not is_tailnet_ipv4(str(peer[0])):
+            writer.close()
+            return
+        ws = MinimalWebSocket(reader, writer)
+        try:
+            request_line = await reader.readline()
+            if not request_line:
+                writer.close(); return
+            parts = request_line.decode("latin1").split()
+            path = parts[1] if len(parts) > 1 else ""
+            headers: Dict[str, str] = {}
+            while True:
+                line = await reader.readline()
+                if line in (b"\r\n", b"\n", b""):
+                    break
+                k, _, v = line.decode("latin1").partition(":")
+                headers[k.strip().lower()] = v.strip()
+            if urlparse(path).path != WS_PATH:
+                writer.write(b"HTTP/1.1 404 Not Found\r\n\r\n"); await writer.drain(); writer.close(); return
+            await ws.handshake(headers)
+
+            # 첫 프레임 = hello (인증 전 명령 차단)
+            first = await ws.recv_text(timeout=10.0)
+            if not first:
+                await ws.close(4001, "no_hello"); return
+            msg = json.loads(first)
+            if msg.get("method") != "hello":
+                await ws.close(4001, "hello_required"); return
+            params = msg.get("params") or {}
+            token = str(params.get("token") or "")
+            device = str(params.get("device") or "unknown")
+            code = str(params.get("code") or "")
+
+            if not self.core.pairing.token_hash:
+                ok, reason = self.core.complete_pairing(code, token, device, cert_fingerprint(self.cert_path))
+                if not ok:
+                    await ws.close(4001, reason); return
+
+            async def sender(text: str) -> None:
+                await ws.send_text(text)
+
+            # 같은 기기 재연결: 옛 세션 생존 확인(≤2초) — 여기서는 옛 last_seen 기준으로 판단
+            ok, reason = self.core.register_session(token, device, lambda t: asyncio.create_task(ws.send_text(t)))
+            if not ok:
+                await ws.close(4001, reason)
+                return
+            session = self.core.session
+            session.ws = ws  # type: ignore[attr-defined]
+            await ws.send_text(json.dumps(rpc_ok(msg.get("id", "hello"), result_object(True, True, "authenticated"))))
+
+            # 폰 → 브리지 응답을 로컬 API 대기자에게 전달
+            while True:
+                text = await ws.recv_text()
+                if text is None:
+                    break
+                session.last_seen = self.core.clock()
+                try:
+                    reply = json.loads(text)
+                except Exception:
+                    continue
+                rid = reply.get("id")
+                fut = self.core._pending.pop(str(rid), None) if rid is not None else None
+                if fut is not None and not fut.done():
+                    fut.set_result(reply)
+            self.core.unregister_session(session.session_id)
+        except WebSocketClosed:
+            pass
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _handle_http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """로컬 제어 API(127.0.0.1 전용). 터널 헤더·비루프백·토큰 오류는 전부 거부."""
+        peer = writer.get_extra_info("peername")
+        remote_host = str(peer[0]) if peer else None
+        try:
+            request_line = await reader.readline()
+            if not request_line:
+                writer.close(); return
+            parts = request_line.decode("latin1").split()
+            method, path = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+            headers: Dict[str, str] = {}
+            while True:
+                line = await reader.readline()
+                if line in (b"\r\n", b"\n", b""):
+                    break
+                k, _, v = line.decode("latin1").partition(":")
+                headers[k.strip().lower()] = v.strip()
+            length = int(headers.get("content-length", "0") or 0)
+            body = await reader.readexactly(length) if length > 0 else b""
+            token = headers.get("x-phone-agent-token")
+
+            if not self.core.local_api_allowed(remote_host, headers.keys(), token):
+                self.core.rejected_requests += 1
+                self._respond(writer, 403, {"error": "forbidden"})
+                return
+
+            if method == "GET" and path == "/status":
+                self._respond(writer, 200, {
+                    "ok": True,
+                    "connected": bool(self.core.session and self.core.session.alive),
+                    "paired": bool(self.core.pairing.token_hash),
+                    "host": BRIDGE_HOST,
+                })
+                return
+            if method == "POST" and path == "/command":
+                try:
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                except Exception:
+                    self._respond(writer, 400, {"error": "bad_json"}); return
+                name = str(payload.get("method") or "")
+                if name not in SUPPORTED_METHODS:
+                    self._respond(writer, 400, rpc_error(payload.get("id", ""), -32601, "method_not_found")); return
+                status, res = self.core.submit_command(name, payload.get("params") or {}, req_id=payload.get("id"))
+                self._respond(writer, status, res)
+                return
+            self._respond(writer, 404, {"error": "not_found"})
+        except Exception:
+            try:
+                self._respond(writer, 500, {"error": "internal"})
+            except Exception:
+                pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _respond(writer: asyncio.StreamWriter, status: int, obj: Dict[str, Any]) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable"}.get(status, "OK")
+        head = (
+            f"HTTP/1.1 {status} {reason}\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        writer.write(head + body)
+
+
+# ------------------------------------------------------------------ CLI
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="phone-agent-bridge (Tailnet 전용 WSS + 127.0.0.1 로컬 API)")
+    parser.add_argument("--state-dir", default="./state")
+    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--local-port", type=int, default=18765)
+    parser.add_argument("--bind-host", default=None, help="Tailscale IPv4 (미지정 시 tailscale ip -4 자동)")
+    parser.add_argument("--print-pairing", action="store_true", help="1회용 페어 코드·QR 문자열을 출력하고 종료")
+    args = parser.parse_args(argv)
+
+    state_dir = Path(args.state_dir)
+    cert_path, key_path, fp = ensure_self_signed_cert(state_dir / "tls")
+    core = BridgeCore(state_dir)
+
+    if args.print_pairing:
+        code, exp = core.new_pair_code()
+        print(pairing_uri(BRIDGE_HOST, args.port, fp, code, exp))
+        print(f"fingerprint={fp}")
+        print(f"expires_at={exp} (TTL {PAIR_CODE_TTL_SECONDS}s)")
+        return 0
+
+    bind_host = args.bind_host or detect_tailscale_ipv4()
+    if not bind_host or not is_allowed_bind_address(bind_host):
+        print("시작 안 됨: Tailscale 인터페이스 주소를 찾지 못했습니다(약한 주소로 몰래 바인딩하지 않습니다).", file=sys.stderr)
+        return 2
+
+    server = BridgeServer(core, cert_path, key_path, bind_host, args.port, args.local_port)
+
+    async def runner() -> None:
+        await server.start()
+        code, exp = core.new_pair_code()
+        print(pairing_uri(BRIDGE_HOST, args.port, fp, code, exp))
+        print(f"listening wss://{BRIDGE_HOST}:{args.port}{WS_PATH} (bind {bind_host}) · local http://127.0.0.1:{args.local_port}")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await server.stop()
+
+    try:
+        asyncio.run(runner())
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

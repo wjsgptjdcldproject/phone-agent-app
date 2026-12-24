@@ -1,0 +1,197 @@
+package com.chunbong.phoneagent.overlay.island
+
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * 카메라 홀 측정식(v1.1-final 원본 `IslandPlacement` 부분 이식) — 접근성 서비스 컨텍스트에서 얻은
+ * `displayCutout.boundingRectsTop`·`statusBars().top` 값을 그대로 넣어 쓴다.
+ * 실기기 값(펀치홀 중심·상태바 높이와의 일치)은 `[미확인 18]`.
+ *
+ * Ported from sampple-korea/dynamicisland (MIT) — island/IslandPlacement.java @ 4fbf47f (부분 이식)
+ */
+object IslandGeometry {
+    const val CUTOUT_CENTER_TOLERANCE_DP = 10f
+    const val CUTOUT_VISIBLE_RATIO = 0.78f
+    const val STATUS_BAR_CENTER_RATIO = 0.53f
+    const val FALLBACK_STATUS_BAR_DP = 30f
+
+    /** 카메라 홀 지름: 컷아웃 사각형이 있고 중심이 화면 중앙 ±10dp 이면 min(w,h)×0.78, 아니면 0. */
+    fun holeDiameter(
+        screenW: Int,
+        screenH: Int,
+        cutoutLeft: Float?,
+        cutoutTop: Float?,
+        cutoutRight: Float?,
+        cutoutBottom: Float?,
+        density: Float,
+    ): Float {
+        if (cutoutLeft == null || cutoutTop == null || cutoutRight == null || cutoutBottom == null) return 0f
+        if (cutoutRight <= cutoutLeft || cutoutBottom <= cutoutTop) return 0f
+        val cutoutCenterX = (cutoutLeft + cutoutRight) / 2f
+        val centerX = screenW / 2f
+        if (abs(cutoutCenterX - centerX) > CUTOUT_CENTER_TOLERANCE_DP * density) return 0f
+        return min(screenW, screenH) * CUTOUT_VISIBLE_RATIO
+    }
+
+    /** 상태바 중심 y = 0.53 × 상태바 높이(없으면 30dp 높이로 폴백). */
+    fun centerY(statusBarHeightPx: Float?, density: Float): Float {
+        val h = statusBarHeightPx?.takeIf { it > 0f } ?: (FALLBACK_STATUS_BAR_DP * density)
+        return STATUS_BAR_CENTER_RATIO * h
+    }
+
+    /** 카메라 홀 중심 x(중앙 ±10dp 안이면 컷아웃 중심, 아니면 화면 중앙). */
+    fun centerX(screenW: Int, cutoutCenterX: Float?, density: Float): Float {
+        val middle = screenW / 2f
+        if (cutoutCenterX == null) return middle
+        return if (abs(cutoutCenterX - middle) <= CUTOUT_CENTER_TOLERANCE_DP * density) cutoutCenterX else middle
+    }
+}
+
+/**
+ * 아일랜드 치수(px) + 카메라 홀 위치. 밀도에서 한 번 파생하고, 화면에 따라 달라지는 값은 `update` 로 갱신.
+ * 수치 정본: `DYNAMIC_ISLAND_DEEP_DIVE.md §4-1`.
+ *
+ * Ported from sampple-korea/dynamicisland (MIT) — island/view/Metrics.java @ 4fbf47f
+ */
+class IslandMetrics(val density: Float) {
+    var pillH: Float = dp(30f)
+        private set
+    val padding: Float = dp(9f)
+    val holeGap: Float = dp(6f)
+    val innerGap: Float = dp(8f)
+    var leadSize: Float = dp(20f)
+        private set
+    var ringSize: Float = dp(17f)
+        private set
+    var bubbleR: Float = dp(15f)
+        private set
+    val bubbleGap: Float = dp(6f)
+    var minPillW: Float = dp(64f)
+        private set
+    val outlineW: Float = maxOf(1.5f, dp(0.7f))
+    val cardRadius: Float = dp(28f)
+    val cardGap: Float = dp(8f)
+    val holeTextPadding: Float = dp(16f)
+    val windowMargin: Float = dp(WINDOW_MARGIN_DP)
+
+    var cardMargin: Float = dp(12f)
+        private set
+    var cardMaxW: Float = dp(420f)
+        private set
+    var maxPillW: Float = dp(232f)
+        private set
+    private var userMaxW: Float = 0f
+
+    var screenW: Int = 0
+        private set
+    var cx: Float = 0f
+        private set
+    var cy: Float = 0f
+        private set
+    var holeD: Float = 0f
+        private set
+    var tablet: Boolean = false
+        private set
+
+    fun dp(v: Float): Float = density * v
+
+    /**
+     * 디자인 탭 「알약 높이(85~115%)」·「최대 폭(자동/64~232dp)」. 바뀐 게 있으면 true.
+     */
+    fun applySize(heightPercent: Int, maxWidthDp: Int): Boolean {
+        val p = heightPercent.coerceIn(85, 115)
+        val scale = p / 100f
+        val newH = dp(30f) * scale
+        val newMax = if (maxWidthDp <= 0) 0f else dp(maxWidthDp.coerceIn(64, 232).toFloat())
+        if (abs(pillH - newH) < 0.5f && abs(userMaxW - newMax) < 0.5f) return false
+        pillH = newH
+        leadSize = dp(20f) * scale
+        ringSize = dp(17f) * scale
+        bubbleR = dp(15f) * scale
+        userMaxW = newMax
+        recomputeMaxWidth()
+        return true
+    }
+
+    /**
+     * 화면 기하 갱신. 같으면 false.
+     * @param holeDiameter [IslandGeometry.holeDiameter] 결과(없으면 0)
+     */
+    fun update(screenWidth: Int, centerX: Float, centerY: Float, holeDiameter: Float, isTablet: Boolean): Boolean {
+        val same = screenW == screenWidth && abs(cx - centerX) <= 1.5f && abs(cy - centerY) <= 1.5f &&
+            abs(holeD - holeDiameter) <= 1.5f && tablet == isTablet
+        if (same) return false
+        screenW = screenWidth
+        cx = centerX
+        cy = centerY
+        holeD = holeDiameter
+        tablet = isTablet
+        recomputeMaxWidth()
+        cardMargin = dp(if (isTablet) 16f else 12f)
+        cardMaxW = dp(if (isTablet) 380f else 420f)
+        return true
+    }
+
+    private fun recomputeMaxWidth() {
+        val automatic = if (tablet) {
+            min(screenW * AUTO_MAX_TABLET_SHARE, dp(AUTO_MAX_TABLET_DP))
+        } else {
+            min(screenW * AUTO_MAX_SCREEN_SHARE, dp(AUTO_MAX_PHONE_DP))
+        }
+        // 홀 중심 좌우 여유(가장자리 16dp) — 상태바 아이콘과의 실제 여유는 [미확인 17]
+        val room = 2f * min(cx, screenW - cx) - dp(16f)
+        val cap = if (room > 0f) room else automatic
+        val base = if (userMaxW > 0f) min(userMaxW, screenW * 0.96f) else automatic
+        maxPillW = maxOf(minPillW, min(base, cap))
+    }
+
+    /** 폭 상한 적용 후 다시 계산(자동 최대 폭 문구가 넘지 않게). */
+    fun applyMaxWidthCap(capPx: Float) {
+        if (capPx > 0f) maxPillW = maxOf(minPillW, min(maxPillW, capPx))
+    }
+
+    /** 쉬는(빈) 알약 폭: 카메라 홀 안에 쏙, 홀이 없으면 작은 방울. */
+    fun restWidth(): Float = if (holeD > 0f) holeD * 0.92f else pillH * 0.45f
+
+    /** 「항상 표시」 빈 알약 폭(우리 v1.2 는 동작 중에만 표시 — 참고). */
+    fun idleWidth(): Float = maxOf(minPillW, holeD + dp(IDLE_MARGIN_DP))
+
+    fun cardWidth(): Float = min(screenW - cardMargin * 2f, cardMaxW)
+
+    /** 첫 카드의 top. */
+    fun stackTop(): Float = cy + pillH / 2f + dp(8f)
+
+    /** 알약 + 바운스 여유를 담는 창 높이. */
+    fun compactWindowHeight(): Int = Math.round(cy + pillH / 2f + windowMargin)
+
+    /** bottom 까지 내용이 있을 때의 창 높이. */
+    fun windowHeightFor(bottom: Float): Int = Math.round(windowMargin + bottom)
+
+    /** 홀 아래 중앙 정렬 후 좌우 마진 안으로 클램프한 left. */
+    fun centredLeft(w: Float): Float {
+        var left = cx - w / 2f
+        if (w < screenW) {
+            left = maxOf(min(left, (screenW - cardMargin) - w), cardMargin)
+        }
+        return left
+    }
+
+    /** 넓은 팝업 폭(우리 v1.2 미사용 — 참고). */
+    fun fullPillW(): Float {
+        val wide = pillH * FULL_WIDTH_ASPECT
+        val room = 2f * min(cx, screenW - cx) - 2f * dp(FULL_WIDTH_MARGIN_DP)
+        return maxOf(maxPillW, min(wide, room))
+    }
+
+    companion object {
+        const val WINDOW_MARGIN_DP = 40f
+        const val IDLE_MARGIN_DP = 16f
+        const val AUTO_MAX_SCREEN_SHARE = 0.56f
+        const val AUTO_MAX_PHONE_DP = 232f
+        const val AUTO_MAX_TABLET_DP = 300f
+        const val AUTO_MAX_TABLET_SHARE = 0.40f
+        const val FULL_WIDTH_ASPECT = 8.8f
+        const val FULL_WIDTH_MARGIN_DP = 8f
+    }
+}

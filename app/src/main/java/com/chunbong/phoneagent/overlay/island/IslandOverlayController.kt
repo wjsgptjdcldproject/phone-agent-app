@@ -1,0 +1,340 @@
+package com.chunbong.phoneagent.overlay.island
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.PixelFormat
+import android.os.SystemClock
+import android.util.Log
+import android.view.Gravity
+import android.view.WindowManager
+import com.chunbong.phoneagent.core.ActionEvent
+import com.chunbong.phoneagent.core.ActionPhase
+import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.overlay.StopPosition
+import com.chunbong.phoneagent.overlay.StopSnapPlanner
+
+/**
+ * 실시간 아일랜드 오버레이 컨트롤러(v1.2 §13-4).
+ *
+ * **창 1개 · 동작 중에만**: `TYPE_ACCESSIBILITY_OVERLAY` (접근성 서비스 컨텍스트의 `WindowManager.addView`).
+ * 플래그 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_HARDWARE_ACCELERATED`,
+ * `layoutInDisplayCutoutMode = ALWAYS`, `PixelFormat.TRANSLUCENT`, gravity `TOP|START`, 폭 `MATCH_PARENT`,
+ * 높이 = compact(`round(cy + pillH/2 + 40dp)`) / 카드 펼침 시 `round(40dp + 카드 하단)`.
+ * `SYSTEM_ALERT_WINDOW` 는 여전히 쓰지 않는다.
+ *
+ * 수명: `ActionEvent` 수신 → 창 없으면 add → 알약 등장 → 결과 유지(1.5초) → 접힘 → `visibility 0` → `removeView` + 뷰·비트맵 참조 해제.
+ * OFF · ARMED(무동작) · 화면 꺼짐 · 잠금 → **창 0개 · 프레임 0**.
+ */
+class IslandOverlayController(
+    private val service: AccessibilityService,
+    private val configProvider: () -> IslandConfig,
+) {
+    private val windowManager: WindowManager = service.getSystemService(WindowManager::class.java)
+    private var view: IslandView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var attached = false
+    private var windowHeight = 0
+
+    val isShowing: Boolean get() = attached
+    val currentStage: IslandDirector.Stage get() = view?.director?.stage ?: IslandDirector.Stage.HIDDEN
+
+    /** 접근성 서비스의 화면 기하로 치수를 갱신한다(서비스 `onMetricsChanged` 에서 호출). */
+    fun updateScreenGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+        val v = view ?: return
+        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet)
+    }
+
+    private fun applyGeometry(v: IslandView, screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+        val changed = v.metrics.update(screenW, centerX, centerY, holeD, isTablet)
+        if (changed) {
+            v.director.configure(configProvider())
+            v.scene.needsWindowHeightUpdate = true
+            if (attached) v.director.step(SystemClock.uptimeMillis(), 0f)
+            v.scheduleFrame()
+        }
+    }
+
+    /** 화면 기하가 아직 없으면 여기서 계산한다(서비스에서 실제 WindowMetrics 를 읽어 넘긴다). */
+    fun ensureGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+        val v = ensureView()
+        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet)
+    }
+
+    private fun ensureView(): IslandView {
+        view?.let { return it }
+        val v = IslandView(service)
+        v.director.configure(configProvider())
+        v.director.onNeedsWindowAdd = { addWindow() }
+        v.director.onNeedsWindowRemove = { removeWindow() }
+        v.director.onNeedsWindowHeight = { h -> updateHeight(h) }
+        view = v
+        return v
+    }
+
+    private fun addWindow() {
+        if (attached) return
+        val v = view ?: return
+        val h = v.director.currentWindowHeight().coerceAtLeast(1)
+        val lp = buildLayoutParams(h)
+        windowManager.addView(v, lp)
+        layoutParams = lp
+        windowHeight = h
+        attached = true
+        v.scheduleFrame()
+    }
+
+    private fun updateHeight(newHeight: Int) {
+        val v = view ?: return
+        val h = newHeight.coerceAtLeast(1)
+        if (!attached) return
+        if (h == windowHeight) return
+        val lp = layoutParams ?: return
+        lp.height = h
+        windowManager.updateViewLayout(v, lp)
+        windowHeight = h
+        v.invalidate()
+    }
+
+    private fun removeWindow() {
+        val v = view ?: return
+        if (!attached) return
+        runCatching { windowManager.removeViewImmediate(v) }.onFailure { Log.w(TAG, "removeView failed", it) }
+        attached = false
+        windowHeight = 0
+        v.release()
+    }
+
+    private fun buildLayoutParams(heightPx: Int): WindowManager.LayoutParams {
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            heightPx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        lp.x = 0
+        lp.y = 0
+        return lp
+    }
+
+    // ------------------------------------------------------------ 액션 이벤트 → 문구
+    /**
+     * 엔진이 보낸 실시간 이벤트 하나를 아일랜드에 반영한다.
+     * 표시 전용 — 프로토콜·감사 로그·STOP 위치를 바꾸지 않는다.
+     */
+    fun onActionEvent(event: ActionEvent) {
+        val cfg = configProvider()
+        val phrase = ActionPhrases.forEvent(event, cfg.templates) ?: return
+        val avatar = AgentMember.DEFAULT
+        val v = ensureView()
+        v.director.configure(cfg)
+        val now = SystemClock.uptimeMillis()
+
+        when (event.phase) {
+            ActionPhase.STARTED, ActionPhase.ACTING, ActionPhase.VERIFYING -> {
+                v.director.showActionPhrase(phrase.text, avatar, now)
+                v.scheduleFrame()
+            }
+
+            ActionPhase.FINISHED_OK -> presentResult(
+                v, phrase, event, ResultGlyph.SUCCESS, IslandColors.CALL_GREEN, now,
+                forceCard = false, stopHoldMs = null,
+            )
+
+            ActionPhase.FINISHED_UNVERIFIED -> presentResult(
+                v, phrase, event, ResultGlyph.FAILED, IslandColors.DESTRUCTIVE_RED, now,
+                forceCard = true, stopHoldMs = null,
+            )
+
+            ActionPhase.NOT_ALLOWED -> presentResult(
+                v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
+                forceCard = true, stopHoldMs = null,
+            )
+
+            ActionPhase.BLOCKED_SECURITY -> presentResult(
+                v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
+                forceCard = true, stopHoldMs = null,
+            )
+
+            ActionPhase.CONFIRM_REQUIRED -> {
+                presentResult(
+                    v, phrase, event, ResultGlyph.STOPPED, IslandColors.CALL_GREEN, now,
+                    forceCard = true, stopHoldMs = CONFIRM_VISUAL_HOLD_MS,
+                )
+                v.director.extendHold(now + CONFIRM_VISUAL_HOLD_MS)
+                v.scheduleFrame()
+            }
+
+            ActionPhase.STOPPED -> presentResult(
+                v, phrase, event, ResultGlyph.STOPPED, IslandColors.WHITE, now,
+                forceCard = true, stopHoldMs = STOP_VISUAL_HOLD_MS,
+            )
+        }
+    }
+
+    /** CONFIRM 확인/만료 직후 — 남은 유지시간을 끝내고 접힌다. */
+    fun finishConfirm() {
+        val v = view ?: return
+        v.director.finishNow(SystemClock.uptimeMillis())
+        v.scheduleFrame()
+    }
+
+    private fun presentResult(
+        v: IslandView,
+        phrase: Phrase,
+        event: ActionEvent,
+        glyph: ResultGlyph,
+        ringColor: Int,
+        now: Long,
+        forceCard: Boolean,
+        stopHoldMs: Long?,
+    ) {
+        val cfg = configProvider()
+        val auto = forceCard || v.director.shouldAutoExpand(
+            elapsedMs = event.elapsedMs,
+            chainLength = if (event.kind == null) 1 else 1,
+            isConfirm = event.phase == ActionPhase.CONFIRM_REQUIRED,
+            isBlocked = event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED,
+            isStopOrFail = event.phase == ActionPhase.STOPPED || event.phase == ActionPhase.FINISHED_UNVERIFIED,
+        )
+        val cardData = if (auto) buildCardData(phrase, event, glyph) else null
+        v.director.showResult(
+            text = phrase.text,
+            avatar = AgentMember.DEFAULT,
+            glyph = glyph,
+            ringColor = ringColor,
+            now = now,
+            autoExpandCard = auto,
+            cardData = cardData,
+            resultHoldMs = cfg.resultHoldMs.toLong(),
+            stopHoldMs = stopHoldMs,
+        )
+        v.scheduleFrame()
+    }
+
+    /** 카드 내용 — 고정 문구 + 허용 목록 앱 라벨뿐(화면 내용 0). */
+    private fun buildCardData(phrase: Phrase, event: ActionEvent, glyph: ResultGlyph): IslandCardData {
+        val label = ActionPhrases.sanitizeAppLabel(event.appLabel)
+        val target = if (label.isEmpty()) "대상 앱" else label
+        val rows: List<IslandCardRow> = when (event.phase) {
+            ActionPhase.FINISHED_OK -> listOf(
+                IslandCardRow(RowGlyph.DONE, "커서 옮김"),
+                IslandCardRow(RowGlyph.DONE, "$target 동작 실행"),
+                IslandCardRow(RowGlyph.DONE, "동작 확인"),
+            )
+
+            ActionPhase.FINISHED_UNVERIFIED -> listOf(
+                IslandCardRow(RowGlyph.DONE, "커서 옮김"),
+                IslandCardRow(RowGlyph.ACTIVE, "$target 동작 실행"),
+                IslandCardRow(RowGlyph.PENDING, "확인하지 못함"),
+            )
+
+            ActionPhase.BLOCKED_SECURITY -> listOf(
+                IslandCardRow(RowGlyph.ACTIVE, "보안 화면 감지"),
+                IslandCardRow(RowGlyph.PENDING, "동작 취소"),
+            )
+
+            ActionPhase.CONFIRM_REQUIRED -> listOf(
+                IslandCardRow(RowGlyph.DONE, "민감 동작 감지"),
+                IslandCardRow(RowGlyph.ACTIVE, "폰에서 확인 대기"),
+            )
+
+            ActionPhase.STOPPED -> listOf(
+                IslandCardRow(RowGlyph.ACTIVE, "STOP 누름"),
+                IslandCardRow(RowGlyph.PENDING, "새 동작 없음"),
+            )
+
+            ActionPhase.NOT_ALLOWED -> listOf(
+                IslandCardRow(RowGlyph.ACTIVE, "안전 검사에서 거부"),
+                IslandCardRow(RowGlyph.PENDING, "동작 실행 안 함"),
+            )
+
+            else -> listOf(IslandCardRow(RowGlyph.ACTIVE, phrase.title))
+        }
+        val footer = when (event.phase) {
+            ActionPhase.CONFIRM_REQUIRED -> IslandCardData.FOOTER_CONFIRM
+            ActionPhase.BLOCKED_SECURITY, ActionPhase.NOT_ALLOWED -> IslandCardData.FOOTER_BLOCKED
+            ActionPhase.STOPPED -> IslandCardData.FOOTER_STOPPED
+            else -> IslandCardData.FOOTER_NORMAL
+        }
+        return IslandCardData(
+            actor = AgentMember.DEFAULT,
+            actorName = AgentMember.DEFAULT.cardName(),
+            title = phrase.title,
+            subtitle = phrase.subtitle,
+            rows = rows.take(3),
+            footer = footer,
+        )
+    }
+
+    // ------------------------------------------------------------ STOP 무충돌 지원
+    /** 다음 동작 직전: 대상 원과 아일랜드 점유 영역을 피해 STOP 위치를 정한다(§13-5 규칙 1). */
+    fun planStopForTarget(
+        planner: StopSnapPlanner,
+        current: StopPosition,
+        targetX: Float,
+        targetY: Float,
+        touchRadiusPx: Float,
+        rippleRadiusPx: Float,
+        bufferPx: Float,
+    ): SnapDecision = StopSnapIsland.forTarget(
+        planner = planner,
+        current = current,
+        targetX = targetX,
+        targetY = targetY,
+        touchRadiusPx = touchRadiusPx,
+        rippleRadiusPx = rippleRadiusPx,
+        bufferPx = bufferPx,
+        footprint = view?.footprint(),
+    )
+
+    /** 카드 펼침 직전: STOP 이 우상단이고 카드(+8dp)와 겹칠 예정이면 그 전에 옮긴다(§13-5 규칙 2). */
+    fun planStopForCardExpansion(
+        planner: StopSnapPlanner,
+        current: StopPosition,
+        rows: Int,
+        bufferPx: Float,
+        targetX: Float? = null,
+        targetY: Float? = null,
+        touchRadiusPx: Float = 0f,
+        rippleRadiusPx: Float = 0f,
+    ): SnapDecision {
+        val v = view ?: return SnapDecision.Keep(current)
+        val cardRect: RectX = v.predictedCardRect(rows)
+        return StopSnapIsland.forCardExpansion(
+            planner = planner,
+            current = current,
+            cardRect = cardRect,
+            bufferPx = bufferPx,
+            targetX = targetX,
+            targetY = targetY,
+            touchRadiusPx = touchRadiusPx,
+            rippleRadiusPx = rippleRadiusPx,
+        )
+    }
+
+    /**
+     * 즉시 제거(OFF·화면 꺼짐·잠금·STOP 직후 강제 정리) — 창 0 · 프레임 0.
+     */
+    fun hideImmediately() {
+        view?.director?.hideImmediately()
+        removeWindow()
+    }
+
+    /** 유휴·OFF 전환 시 View 자체 참조까지 놓는다(뷰·비트맵 미생성). */
+    fun releaseAll() {
+        hideImmediately()
+        view = null
+        layoutParams = null
+    }
+
+    companion object {
+        private const val TAG = "IslandOverlay"
+        const val STOP_VISUAL_HOLD_MS = 2_000L
+        const val CONFIRM_VISUAL_HOLD_MS = 60_000L
+    }
+}

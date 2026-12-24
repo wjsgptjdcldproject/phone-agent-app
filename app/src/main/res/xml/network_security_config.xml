@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 평문 HTTP 금지. PC 브리지는 자체 서명 인증서 지문(SHA-256) 고정 + DNS SAN 검증을 코드에서 한다. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

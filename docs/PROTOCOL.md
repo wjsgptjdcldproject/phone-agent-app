@@ -1,0 +1,93 @@
+# PROTOCOL — 폰-에이전트-앱 v1 (초안 구현 기준)
+
+정본 설계: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` v1.2 §5.
+이 문서는 **구현된 코드**(`core/Protocol.kt`, `net/PcBridgeSpec.kt`, `net/AuthGate.kt`, `net/ReverseWssClient.kt`, `bridge/phone_agent_bridge.py`)와 설계의 대조표다.
+
+## 1. 연결 방향
+
+```
+폰(ReverseWssClient) ── 아웃바운드 WSS ──▶ 메인 PC 브리지 (Tailscale 인터페이스 주소에만 바인딩)
+폰 리스닝 소켓: 0개
+```
+
+- 주소: `wss://desktop-pn4ejcq.tail829baf.ts.net:<PORT>/ws` (MagicDNS 호스트명만. IP 직접 접속 금지)
+- TLS: 브리지 자체 서명 인증서. CN·DNS SAN = `desktop-pn4ejcq.tail829baf.ts.net` 하나만(IP SAN 없음)
+- 폰 검증(`TlsPin.verify`): **SHA-256 지문 고정(상수시간) + DNS SAN 완전 일치 + 호스트 화이트리스트**. TOFU 없음
+- heartbeat: 30초(OkHttp `pingInterval(30s)` / 브리지 ping)
+- 재연결: 폰 주도. 백오프 1→2→4→8→16→30초 상한 (`Guardrails.BACKOFF_SECONDS`)
+- 프레임 상한 4MiB (`Guardrails.MAX_FRAME_BYTES`) — 초과 시 close 1009
+- ON 세션(ARMED 계열) 동안만 연결. OFF·화면 꺼짐·잠금·STOP → 즉시 종료
+
+## 2. 첫 프레임 인증 (`hello`)
+
+```json
+{"jsonrpc":"2.0","id":"hello-1","method":"hello",
+ "params":{"version":1,"token":"<64 hex 256bit>","device":"Samsung ...","caps":"tap,long_press,swipe,type_text,key,open_app,screenshot,tree"}}
+```
+
+- 페어링 전 첫 연결: `params.code` 에 1회용 페어 코드(TTL 120초)를 함께 보내 브리지가 토큰 해시·지문을 저장한다
+  (`BridgeCore.complete_pairing`). 토큰 원문은 브리지에 저장하지 않는다(SHA-256 해시만).
+  *(폰 앱의 `hello` 프레임에 `code` 를 싣는 부분은 2차 보완 — 현재 `PairingPayload`·`pairManual` 이 지문·코드 유효성(TTL 120초)을 검증하고 토큰을 Keystore 에 저장한다.)*
+- 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체.
+- 실패 잠금: 5회/60초 → 5분. **토큰 인증 실패만** 집계(`AuthGate`). 중복 연결 거부·네트워크 오류는 미산입.
+
+## 3. 리플레이 가드
+
+- `ReplayGuard`: 세션 순번(엄격히 증가) · 명령 ID(최근 512개) · 만료시간(now > expiresAtMs 거부)
+- 브리지는 명령 큐가 없다 — 폰 연결이 없으면 503. 결과 불명 변이는 자동 재전송하지 않는다.
+
+## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 11개)
+
+| method | params | 응답 `result` | 비고 |
+|---|---|---|---|
+| `hello` | version, token, device, caps, (code) | accepted | 인증 |
+| `status` | — | state, link, version, protocol, allowlist_count, screen, paired | 상태 |
+| `tree` | — | nodes(요약 JSON 문자열), truncated | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 |
+| `screenshot` | — | mime, data(base64 JPEG ≤720px) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 |
+| `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
+| `tap_node` | text 또는 x,y | 같음 | text 일치 노드 중심 |
+| `long_press` | x, y, duration_ms | 같음 | |
+| `swipe` | x, y, x2, y2, duration_ms | 같음 | |
+| `type_text` | text | 같음 | 아일랜드 문구는 항상 `검색창에 입력 중…`(내용 미표시) |
+| `key` | key: back/home/recents | 같음 | |
+| `open_app` | package | 같음 | 대상 패키지로 판정 |
+| `stop` | — | stopped | STOP 하드 킬 |
+
+- `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 문구·위치·테마를 바꾸는 원격 필드 없음.
+- 모든 액션 응답: `{"ok":bool, "verified":bool, "evidence":str, "error":str}`. `verified:true` 는 후검증 통과 때만.
+
+## 5. 오류 코드 (`Protocol.Errors`)
+
+| 코드 | 의미 |
+|---|---|
+| -32700 / -32600 / -32601 / -32602 / -32603 | 표준 JSON-RPC |
+| 4001 | 인증 실패(unauthenticated) |
+| 4002 | 리플레이 거부 |
+| 4003 | CONFIRM 대기 중 원격 동작 |
+| 4004 | 허용 목록 밖·하드 차단 등 거부 |
+| 4005 | 보안 화면 정지(키워드·비밀번호·차단 앱·캡처 실패) |
+| 4006 / 4007 | 화면 꺼짐 / 잠금 |
+| 4008 | 레이트리밋(30회/분) 또는 동작 중 |
+| 4009 | 결과 불명(후검증 불일치) |
+| 4010 | STOP |
+| 4011 | 프레임 초과 |
+
+`StopReason → 코드` 매핑은 `Protocol.errorFor` (테스트로 전 항목 검증).
+
+## 6. 로컬 제어 API (메인 PC, `127.0.0.1:18765`)
+
+- 인증: 256bit 로컬 토큰 헤더 `X-Phone-Agent-Token` (파일 `state/local_token`, 0600 — **전용 실행기만 보유**)
+- 거부: 비루프백 · `CF-Connecting-IP`/`CF-Ray` 헤더가 하나라도 있음 · 토큰 불일치 → 403
+- `GET /status` · `POST /command` (`{method, params, id}`)
+- 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
+- 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만(좌표·화면 내용 없음).
+
+## 7. 시험 기준 대응
+
+| 기준 | 구현·테스트 |
+|---|---|
+| 터널 `/api/send` 지시 → 브리지 명령 0건 | `BridgeCore.local_api_allowed` 가 터널 헤더 거부 · `bridge/tests/test_bridge.py::test_local_api_rejects_tunnel_headers_and_non_loopback_and_wrong_token` · `exec/tests/test_exec.py::test_exec_sends_no_tunnel_headers_and_no_proxy` |
+| STOP 후 새 동작 0건 | `KillSwitch` (`SecurityModelsTest.killSwitchStopsNewActionsUntilPhoneRearm`) · `ActionExecutor` 세대 검사 |
+| 리드타임 우회 불가 | `DisplayScale.effectiveLeadTimeMs` 항상 250 · `ActionExecutor` 고정 대기 (`DisplayScaleTest`) |
+| 지문 불일치 연결 거부 | `TlsPin.verify` · `ReverseWssClient` 지문 형식 오류 시 연결 안 함 (`NetSecurityTest`) |
+| 화면 꺼짐 실행 거부 | `AgentStateMachine` (`AgentStateMachineTest`) · `AllowlistGuard` · `ScreenGuard` |

@@ -1,0 +1,82 @@
+# TESTING — 3단계 검증 현황과 절차
+
+## 1. 이번 1차 구현에서 실제 실행한 검증 (2026-12-24)
+
+도구: Linux 작업실 · Temurin JDK 17.0.21.1 · Gradle 8.11.1 · Android SDK platform 35 / build-tools 35.0.0 · Kotlin 2.0.21 · AGP 8.7.3.
+
+| 검증 | 명령 | 결과 |
+|---|---|---|
+| Kotlin 컴파일 | `./gradlew compileDebugKotlin` | BUILD SUCCESSFUL |
+| 단위 테스트 | `./gradlew testDebugUnitTest` | **120 tests, 0 failed** |
+| 디버그 APK | `./gradlew assembleDebug` | BUILD SUCCESSFUL · `app/build/outputs/apk/debug/app-debug.apk` (약 29.9MB) |
+| APK 권한 대조 | `aapt2 dump permissions app-debug.apk` | INTERNET · ACCESS_NETWORK_STATE · FOREGROUND_SERVICE · FOREGROUND_SERVICE_SPECIAL_USE · POST_NOTIFICATIONS · CAMERA · USE_BIOMETRIC (+FINGERPRINT) — **SYSTEM_ALERT_WINDOW 없음** |
+| 브리지 코어 | `python3 -m unittest discover -s bridge/tests` | **15 tests OK** |
+| 전용 실행기 | `python3 -m unittest discover -s exec/tests` | **7 tests OK** |
+
+### 단위 테스트 구성 (JUnit 4, JVM)
+
+| 테스트 | 대상 | 검증 내용 |
+|---|---|---|
+| `SpringTest` | `Spring` · `Motion` · `Easing` · `IslandSprings` | 닫힌 해 대조(부감쇠 해석해), 오버슈트/임계/과감쇠, dt 상한 64ms, 정지 판정, pace 클램프·paced(ms), 모션 16 프리셋 수치 |
+| `LiquidBridgeTest` | `LiquidBridge` | 겹침 시작 연결, `BROKE` → 스텁 → 420ms 소멸, `MERGED` 히스테리시스(merge < gap < break 유지), 간격↑ 허리↓, 상수 정본 |
+| `MetaballTest` | `Metaball` | 두 원 목(허리>0), spread 0/원 내부/반지름 0 → 0, `neckAlpha`(4dp→0, 10dp→1), `neckSpread` |
+| `ActionPhrasesTest` | `ActionPhrases` | 10개 동작 전부 문구 비지 않음 · 정본 예시(커서 옮기는 중…, 카카오톡 누르는 중…, 검색창에 입력 중…, 완료! · 2.1초, 잠깐 멈춤…) · `{앱}` 누락 처리 · 0.1초 반올림 · 라벨 정리 · 템플릿 검증(`{앱}`만) · 금지 문자열·입력 내용 미노출 · 이벤트 매핑 |
+| `StopSnapIslandTest` | `StopSnapIsland` · `StopSnapPlanner` | 고정 3위치 좌표 · 3위치 × 아일랜드 점유 영역 매트릭스(유지/우하단→좌하단/→우상단/3곳 다 → 동작 취소) · 카드 펼침 시 우상단 STOP → 우하단 → 좌하단 → `PillOnly` |
+| `AllowlistGuardTest` | `AllowlistGuard` · `BlockedConfigLoader` · `KeywordGuard` | 실제 JSON 35+8+키워드 14 · 설정 실패 fail-closed · default-deny(허용 0) · 차단/하드 차단 > 허용 목록 · 분할 화면 창 검사 · open_app 대상 판정 · 자기 앱·런처 예외 · 노드 패키지 · 상태 가드 · 키워드 · tree/screenshot 동일 검사 |
+| `SecurityModelsTest` | `RateLimiter` · `KillSwitch` · `ApprovalGate` · `ScreenGuard` | 30회/분 · STOP 후 새 동작 0·폰 스위치 재무장 · 일회성·60초·화면 지문·생체 결과 · fail-closed 판정 |
+| `AgentStateMachineTest` | `AgentStateMachine` | 전체 전이(ARMED→PREVIEW→ACTING→VERIFYING→ARMED, STOPPED 고정, 화면 꺼짐·잠금·직전 ARMED 계열만 복귀, CONFIRM, 15분 idle) |
+| `ProtocolTest` | `Protocol` · `AuditLog` · `Guardrails` | 요청/응답/봉투 · 메서드 11개(shell 없음) · 오류 코드 매핑 전 항목 · 4MiB · 상수 정본 · 감사 로그 화이트리스트·7일 로테이션 |
+| `NetSecurityTest` | `PcBridgeSpec` · `PairingPayload` · `TlsPin` · `AuthGate` · `ReplayGuard` | MagicDNS 호스트만 · 터널 헤더·비루프백·토큰 거부 · QR 왕복·TTL 120초·형식 거부 · 지문 정규화·SHA-256 · 5회/60초→5분(토큰 실패만) · 순번/중복/만료 거부 |
+| `ThemeModelTest` | `ThemeModel` · `ThemePresets` · `ThemeCodec` · `AgentMember` · `StopSnapPlanner` | 프리셋 4·6색·아바타 7종/8명 링 색 · 클램프 범위 · 코덱 왕복 · STOP 기하 |
+| `DisplayScaleTest` | `DisplayScale` · `Guardrails` | 원격이 리드타임을 줄일 수 없음(항상 250) · 스크린샷 720px 상한 · 좌표 클램프 |
+| `IslandLayoutTest` | `IslandMetrics` · `IslandGeometry` · `IslandCompactContent` · `IslandShapes` · `IslandLayer` · `IslandContentHandoff` · `IslandCardBridge` · `IslandDirector` | 홀 측정식 · 치수 정본 · applySize · 대칭 폭 공식 · squash&stretch·버블·expansion · 레이어 크로스페이드 타이밍 · 카드 브리지 배치 · 자동 펼침 조건 · 등장→결과→숨김 수명(창 add/remove 1회) · 카드 1장 자동 펼침→접힘 · `hideImmediately()` |
+
+### Python 테스트
+
+- `bridge/tests/test_bridge.py` (15): 로컬 토큰 256bit·0600, 로컬 API 터널 헤더/비루프백/토큰 거부, **미연결 시 명령 큐 없음(503)**, `shell` 거부, 페어 코드 1회용·TTL 120초, 토큰 해시만 저장, 단일 인증 연결·같은 기기 재연결(생존 확인 후 교체), 실패 잠금(토큰 실패만), 전송 예외 시 자동 재전송 0, 감사 로그 화이트리스트, Tailnet 바인딩만, 자체 서명 인증서 DNS SAN 하나, RFC6455 accept key.
+- `exec/tests/test_exec.py` (7): 호출 주체(대화 세션만·단톡방 웹 서버/터널 부모 거부), 토큰 파일 0600 강제, 봉투(commandId·seq·만료·shell 거부), 터널 헤더 없음·환경 프록시 무시, 결과 불명 재전송 0, 금지 메서드 네트워크 미도달.
+
+## 2. 다시 돌리는 법
+
+```bash
+export JAVA_HOME=<JDK 17>; export ANDROID_HOME=<Android SDK 35>
+./gradlew testDebugUnitTest assembleDebug
+python3 -m unittest discover -s bridge/tests -v
+python3 -m unittest discover -s exec/tests -v
+```
+
+메모리 제한 환경(4GB)에서는 `gradle.properties` 의 `org.gradle.jvmargs=-Xmx1536m`, `kotlin.daemon.jvmargs=-Xmx1024m`, `org.gradle.workers.max=2` 로 돌린다.
+(CI 는 7GB 러너에서 그대로 동작한다.)
+
+## 3. GitHub Actions (4단계 투입 전 체크)
+
+`.github/workflows/android-build.yml` — JDK 17 Temurin · Android SDK 35 · Gradle 캐시 →
+`testDebugUnitTest` → PR/push: `assembleDebug` + 아티팩트 / `v*` 태그: 서명된 `assembleRelease` + SHA-256 + Release 자산(`phone-agent-vX.Y.Z.apk`, `SHA256SUMS.txt`).
+액션은 커밋 SHA 로 고정했다. 릴리스 서명은 GitHub Secrets(`PHONE_AGENT_KEYSTORE`, `PHONE_AGENT_KEYSTORE_PASSWORD`, `PHONE_AGENT_KEY_ALIAS`, `PHONE_AGENT_KEY_PASSWORD`)로 주입한다 — **「피클과 아이들」의 디버그 서명 키·비밀을 재사용하지 않는다.**
+
+### 4단계 전 남은 체크리스트
+
+- [ ] 저장소 `wjsgptjdcldproject/phone-agent-app` 생성(춘봉/사용자) · 첫 커밋 푸시 · Actions 1회 통과 확인
+- [ ] 새 릴리스 서명 키 생성·보관(사용자) · Secrets 4개 등록 · 서명 검증(`apksigner verify`)
+- [ ] 릴리스 빌드 `assembleRelease` 는 R8(minify) 규칙 확인 필요(현재 rules 초안만 있음 — debug 만 실빌드 확인)
+- [ ] 다운로드 페이지 `public/phone-agent/index.html` + `public/phone-agent/version.json` + 루트 `_headers` `/phone-agent/*` 1규칙(기존 파일 diff 0)
+- [ ] `public/` 전체 배포 + 루트 `/version.json` 전후 SHA-256 대조(공개는 혜성 님 승인 후)
+
+## 4. `[미확인]` 실기기 검증 항목 (3단계 완료 기준 중 남은 것)
+
+| # | 항목 | 확인 단계 |
+|---|---|---|
+| 1 | 접근성 오버레이(`TYPE_ACCESSIBILITY_OVERLAY`)의 One UI 상태바 대비 z-order — 아이콘·시계가 위에 그려지는지 → 겹치면 「행잉 아일랜드」 폴백 | 5 |
+| 2 | 접근성 서비스 컨텍스트의 `WindowMetrics`·`displayCutout`·`statusBars()` 값이 펀치홀 중심·상태바 높이와 일치하는지 | 3·5 |
+| 3 | 오버레이 add/remove 1회 지연 · 동작 중 PSS · 배터리 | 7 |
+| 4 | `FLAG_NOT_TOUCHABLE` 접근성 오버레이가 일반 터치·`dispatchGesture`·STOP 터치를 방해하지 않는지 | 3·5 |
+| 5 | 접근성 오버레이 View 하드웨어 가속·60fps 실현(API 30~34) | 5·7 |
+| 6 | 비대칭 펀치홀·폴더블·가로 모드 배치(가로는 숨김 기본) | 5 |
+| 7 | 차단 목록 35+8 패키지명 실기기 대조(`adb shell pm list packages`) | 5 |
+| 8 | API 30~33 보안 창 오류 코드 동작(검은 화면 "성공" 반환 여부 포함) | 3·5 |
+| 9 | 메인 PC ↔ 폰 tailnet 실연결 지연·MagicDNS 해석·TLS DNS SAN 검증 · 페어링 QR→hello 왕복 | 5 |
+| 10 | 화면 꺼짐(Doze) 중 연결 유지율·화면 켜짐 후 재연결 지연 | 5·7 |
+| 11 | 250ms 리드타임 체감·제스처 1회 소요(≤600~850ms) | 5 |
+| 12 | One UI 버전별 배터리 메뉴명·「제한된 설정 허용」 경로·Play Protect/Auto Blocker 문구 | 5 |
+| 13 | 오버레이 창 `FLAG_KEEP_SCREEN_ON` 적용·해제 동작 | 3 |
+| 14 | `adb install` 대체 경로(USB 디버깅 허용 절차) | 5 |

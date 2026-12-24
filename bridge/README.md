@@ -1,0 +1,29 @@
+# phone-agent-bridge — 메인 PC 브리지 (초안)
+
+```bash
+# 1) QR 페어링 문자열만 출력(폰 수동 페어링에 입력할 값)
+python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --print-pairing
+#   → phoneagent://pair?v=1&host=desktop-pn4ejcq.tail829baf.ts.net&port=8443&fp=<sha256 64>&code=<6자>&exp=<epoch>
+#   → fingerprint=...  expires_at=... (TTL 120초)
+
+# 2) 서버 시작 — Tailscale 인터페이스 주소(100.64.0.0/10)에만 바인딩. 없으면 '시작 안 됨'으로 종료(코드 2)
+python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --port 8443 --local-port 18765
+
+# 3) 로컬 API 상태 확인(로컬 토큰은 state/local_token, 0600)
+curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
+
+# 4) 테스트
+python3 -m unittest discover -s bridge/tests -v   # 15 tests OK
+```
+
+## 보안 동작 요약
+
+- 리스닝: `wss://desktop-pn4ejcq.tail829baf.ts.net:8443/ws` (Tailnet 주소만) · 로컬 API `127.0.0.1:18765`
+- 인증서: `state/tls/bridge_cert.pem` — 자체 서명, DNS SAN 은 `desktop-pn4ejcq.tail829baf.ts.net` 하나만, 키 0600
+- 페어링: 1회용 코드(TTL 120초 · 한 번 시도하면 폐기) → 폰이 보낸 256bit 토큰을 **SHA-256 해시로만** 저장(`state/pairing.json`)
+- 단일 인증 연결: 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체. 다른 기기·살아 있는 옛 세션은 `busy`/`old_session_alive` 거부
+- 실패 잠금: 5회/60초 → 5분(토큰 인증 실패만 집계)
+- 로컬 API: 루프백 + 로컬 토큰 + **`CF-Connecting-IP`/`CF-Ray` 헤더가 하나라도 있으면 403** (터널 경유 요청 전부 거부)
+- 명령: 폰 연결이 살아 있을 때만 전달(202), 없으면 503 — **큐 없음**. 전송 실패는 502, 자동 재전송 없음
+- 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만
+- 알려진 한계: WebSocket 구현은 최소 RFC6455(핑/텍스트/클로즈)만, 대용량 스트리밍 없음. 첫 hello 의 `code` 제출은 폰 앱 쪽 2차 보완 예정(브리지·코어 테스트는 완비). Windows 서비스 설치 스크립트·자동 재바인드(Tailscale IP 변경 감시)는 4단계에서 추가.

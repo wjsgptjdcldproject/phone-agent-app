@@ -1,0 +1,141 @@
+package com.chunbong.phoneagent.security
+
+import com.chunbong.phoneagent.core.StopReason
+
+/** 검사 대상 동작(계획 §6 `covers`). `tree`·`screenshot` 도 동작과 같은 검사를 통과해야 한다. */
+enum class GuardedAction { TAP, LONG_PRESS, SWIPE, TYPE_TEXT, KEY, OPEN_APP, SCREENSHOT, TREE }
+
+data class GuardContext(
+    val action: GuardedAction,
+    /** 전경(활성) 앱 패키지. 불명이면 null. */
+    val foregroundPackage: String?,
+    /** 모든 애플리케이션 창(분할 화면 포함)의 패키지. 비어 있으면 거부. */
+    val appWindowPackages: List<String>,
+    /** 대상 노드와 그 조상들의 패키지. */
+    val targetNodePackages: List<String> = emptyList(),
+    /** `open_app` 의 대상 패키지 — 판정은 대상 패키지로 한다. */
+    val openAppTargetPackage: String? = null,
+    val isKeyguard: Boolean = false,
+    val screenInteractive: Boolean = true,
+    /** CONFIRM 대기 중이면 원격 동작(탭·입력·key 포함) 전부 거부. */
+    val confirmActive: Boolean = false,
+    val rateLimited: Boolean = false,
+    /** 노드 text·contentDescription·hint 를 합친 검사용 문자열(로그·표시 금지). */
+    val nodeTextForKeywordCheck: String? = null,
+    val passwordField: Boolean = false,
+)
+
+sealed interface GuardDecision {
+    data object Allowed : GuardDecision
+    data class Denied(val reason: StopReason, val packageName: String? = null) : GuardDecision
+}
+
+/**
+ * 허용 목록 우선(default-deny) 안전 검사 — 순수 Kotlin.
+ *
+ * 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드 → 키워드
+ * → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록**.
+ * 허용 목록 밖은 키워드·캡처와 무관하게 거부한다. 차단 목록·하드 차단은 승인·원격 요청으로 해제되지 않는다.
+ */
+class AllowlistGuard(
+    private val config: BlockedConfigFile?,
+    private val allowlist: Set<String>,
+    private val launcherPackages: Set<String> = emptySet(),
+    private val keywordGuard: KeywordGuard = KeywordGuard.from(config),
+) {
+    val hardBlocked: Set<String> = config?.hardBlockedPackages ?: emptySet()
+    val blocked: Set<String> = config?.blockedPackages ?: emptySet()
+
+    fun decide(ctx: GuardContext): GuardDecision {
+        val cfg = config ?: return deny(StopReason.CONFIG_LOAD_ERROR)
+        if (!ctx.screenInteractive) return deny(StopReason.SCREEN_OFF)
+        if (ctx.isKeyguard) return deny(StopReason.LOCKED)
+        if (ctx.confirmActive) return deny(StopReason.CONFIRM_ACTIVE)
+        if (ctx.rateLimited) return deny(StopReason.RATE_LIMITED)
+        if (ctx.passwordField) return deny(StopReason.PASSWORD_FIELD)
+
+        if (keywordGuard.match(ctx.nodeTextForKeywordCheck) != null) return deny(StopReason.KEYWORD_GUARD)
+
+        val fg = ctx.foregroundPackage?.takeIf { it.isNotBlank() } ?: return deny(StopReason.UNKNOWN_PACKAGE)
+        if (ctx.appWindowPackages.isEmpty()) return deny(StopReason.EMPTY_WINDOWS)
+
+        val isOpenApp = ctx.action == GuardedAction.OPEN_APP
+        val windows = ctx.appWindowPackages.distinct()
+
+        // 1) 모든 앱 창(분할 화면 포함) 검사 — 하나라도 걸리면 거부
+        for (pkg in windows) {
+            if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
+            val verdict = checkOriginWindow(pkg, isOpenApp)
+            if (verdict != null) return verdict
+        }
+        // 2) 전경 패키지도 창 목록과 같은 규칙으로 검사
+        checkOriginWindow(fg, isOpenApp)?.let { return it }
+
+        if (isOpenApp) {
+            val target = ctx.openAppTargetPackage?.takeIf { it.isNotBlank() }
+                ?: return deny(StopReason.UNKNOWN_PACKAGE)
+            if (target in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, target)
+            if (target in blocked) return deny(StopReason.BLOCKED_APP, target)
+            if (target !in allowlist) return deny(StopReason.TARGET_NOT_ALLOWED, target)
+            return GuardDecision.Allowed
+        }
+
+        // 3) 대상 노드 소속 패키지 검사
+        for (pkg in ctx.targetNodePackages) {
+            if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
+            if (pkg in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, pkg)
+            if (pkg in blocked) return deny(StopReason.BLOCKED_APP, pkg)
+            if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
+        }
+
+        // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
+        if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
+
+        return GuardDecision.Allowed
+    }
+
+    fun isAllowed(ctx: GuardContext): Boolean = decide(ctx) == GuardDecision.Allowed
+
+    /**
+     * 원점(전경·창) 패키지 판정.
+     * · 하드 차단은 언제나 거부. 단 `open_app` 의 출처로 자기 앱·런처는 허용(그 화면에서 `open_app` 만 허용).
+     * · 런처는 어느 경우든 `open_app` 외 동작 하드 차단.
+     * · 차단 목록은 언제나 거부.
+     * · 허용 목록 밖은 거부.
+     */
+    private fun checkOriginWindow(pkg: String, isOpenApp: Boolean): GuardDecision.Denied? {
+        val cfg = config ?: return GuardDecision.Denied(StopReason.CONFIG_LOAD_ERROR)
+        val isOwnApp = pkg == OWN_APP_PACKAGE
+        val isLauncher = pkg in launcherPackages
+
+        if (pkg in cfg.hardBlockedPackages) {
+            if (isOpenApp && (isOwnApp || isLauncher)) {
+                // 자기 앱·런처의 출처에서는 open_app 만 허용
+            } else {
+                return GuardDecision.Denied(StopReason.HARD_BLOCKED, pkg)
+            }
+        } else if (isLauncher && !isOpenApp) {
+            return GuardDecision.Denied(StopReason.HARD_BLOCKED, pkg)
+        }
+        if (pkg in blocked) return GuardDecision.Denied(StopReason.BLOCKED_APP, pkg)
+        if (pkg !in allowlist) {
+            if (isOpenApp && (isOwnApp || isLauncher)) {
+                // open_app 출처 예외
+            } else {
+                return GuardDecision.Denied(StopReason.NOT_ALLOWLISTED, pkg)
+            }
+        }
+        return null
+    }
+
+    private fun deny(reason: StopReason, pkg: String? = null): GuardDecision.Denied =
+        GuardDecision.Denied(reason, pkg)
+
+    companion object {
+        const val OWN_APP_PACKAGE = "com.chunbong.phoneagent"
+
+        /** JSON 텍스트에서 바로 만든다(실패하면 config=null → 전부 거부). */
+        fun fromJson(jsonText: String, allowlist: Set<String>, launcherPackages: Set<String> = emptySet()): AllowlistGuard =
+            AllowlistGuard(BlockedConfigLoader.parse(jsonText).getOrNull(), allowlist, launcherPackages)
+    }
+}

@@ -1,0 +1,363 @@
+package com.chunbong.phoneagent.overlay.island
+
+import com.chunbong.phoneagent.core.RectX
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.min
+
+/** IslandMetrics · IslandGeometry · IslandCompactContent · IslandShapes · IslandLayer · IslandContentHandoff · Director 검증. */
+class IslandLayoutTest {
+
+    private val density = 2.625f // 1080px / 411dp 급
+
+    @Test
+    fun holeDiameterMatchesPlacementFormula() {
+        // 중앙 컷아웃: 중심이 화면 중앙 ±10dp → min(w,h)×0.78
+        val hole = IslandGeometry.holeDiameter(1080, 2400, 490f, 30f, 590f, 130f, density)
+        assertEquals(1080f * 0.78f, hole, 0.01f)
+        // 비대칭 컷아웃(중심 490 → 50px 벗어남 > 10dp=26.25px) → 0
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, 450f, 30f, 530f, 110f, density), 0f)
+        // 컷아웃 없음 → 0
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, null, null, null, null, density), 0f)
+        assertEquals(0f, IslandGeometry.holeDiameter(1080, 2400, 500f, 30f, 500f, 30f, density), 0f)
+    }
+
+    @Test
+    fun centerYAndCenterXFormulas() {
+        assertEquals(0.53f * 120f, IslandGeometry.centerY(120f, density), 0.001f)
+        assertEquals(0.53f * 30f * density, IslandGeometry.centerY(null, density), 0.001f)
+        assertEquals(0.53f * 30f * density, IslandGeometry.centerY(0f, density), 0.001f)
+        assertEquals(540f, IslandGeometry.centerX(1080, 540f, density), 0f)
+        assertEquals(520f, IslandGeometry.centerX(1080, 520f, density), 0f) // ±10dp(26.25px) 안이면 컷아웃 중심
+        assertEquals(540f, IslandGeometry.centerX(1080, 400f, density), 0f) // 벗어나면 화면 중앙
+        assertEquals(540f, IslandGeometry.centerX(1080, null, density), 0f)
+    }
+
+    @Test
+    fun metricsDimensionsMatchDeepDiveDefaults() {
+        val m = IslandMetrics(density)
+        assertEquals(30f * density, m.pillH, 0.001f)
+        assertEquals(9f * density, m.padding, 0.001f)
+        assertEquals(6f * density, m.holeGap, 0.001f)
+        assertEquals(8f * density, m.innerGap, 0.001f)
+        assertEquals(20f * density, m.leadSize, 0.001f)
+        assertEquals(15f * density, m.bubbleR, 0.001f)
+        assertEquals(64f * density, m.minPillW, 0.001f)
+        assertEquals(maxOf(1.5f, 0.7f * density), m.outlineW, 0.001f)
+        assertEquals(28f * density, m.cardRadius, 0.001f)
+        assertEquals(8f * density, m.cardGap, 0.001f)
+        assertEquals(12f * density, m.cardMargin, 0.001f)
+        assertEquals(420f * density, m.cardMaxW, 0.001f)
+    }
+
+    @Test
+    fun metricsScreenGeometryAndDerivedWidths() {
+        val m = IslandMetrics(density)
+        val hole = IslandGeometry.holeDiameter(1080, 2400, 490f, 30f, 590f, 130f, density)
+        val cy = IslandGeometry.centerY(80f, density)
+        assertTrue(m.update(1080, 540f, cy, hole, false))
+        assertFalse(m.update(1080, 540f, cy, hole, false)) // 같은 값은 변경 없음
+        assertEquals(hole * 0.92f, m.restWidth(), 0.01f)
+        assertEquals(maxOf(64f * density, hole + 16f * density), m.idleWidth(), 0.01f)
+        assertEquals(min(1080f - 24f * density, 420f * density), m.cardWidth(), 0.01f)
+        assertEquals(cy + 15f * density + 8f * density, m.stackTop(), 0.01f)
+        assertEquals(Math.round(cy + 15f * density + 40f * density), m.compactWindowHeight())
+        assertEquals(Math.round(40f * density + 500f), m.windowHeightFor(500f))
+        // 자동 최대 폭 = min(0.56·화면폭, 232dp) 와 홀 중심 좌우 여유 중 작은 값
+        val expectedCap = minOf(1080f * 0.56f, 232f * density, 2f * min(540f, 540f) - 16f * density)
+        assertEquals(expectedCap, m.maxPillW, 0.5f)
+        // centredLeft 는 마진 안으로 클램프(단, w < screenW 일 때만)
+        assertEquals(12f * density, m.centredLeft(1050f), 0.01f)
+        assertEquals(540f - 100f, m.centredLeft(200f), 0.01f)
+        assertEquals(40f, m.centredLeft(1000f), 0.01f)
+    }
+
+    @Test
+    fun applySizeScalesPillAvatarAndBubble() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 300f, false)
+        assertTrue(m.applySize(110, 0))
+        assertEquals(33f * density, m.pillH, 0.001f)
+        assertEquals(22f * density, m.leadSize, 0.001f)
+        assertEquals(16.5f * density, m.bubbleR, 0.001f)
+        assertFalse(m.applySize(110, 0))
+        assertTrue(m.applySize(100, 120))
+        assertEquals(120f * density, m.maxPillW, 0.5f)
+        // 최대 폭은 64~232dp 로 클램프
+        assertTrue(m.applySize(100, 999))
+        assertTrue(m.maxPillW <= 232f * density + 0.5f)
+    }
+
+    @Test
+    fun compactContentSymmetricAroundHole() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val c = IslandCompactContent(m)
+        val lead = m.leadSize
+        // 문구가 짧으면: holeD + (holeGap + extra + max(lead, trail) + padding) × 2
+        val trailShort = 30f
+        val w = c.desiredWidth(lead, trailShort)
+        val clearance = c.holeClearance(lead)
+        val expected = m.holeD + (m.holeGap + clearance + lead + m.padding) * 2f
+        assertEquals(expected.coerceIn(m.minPillW, m.maxPillW), w, 0.01f)
+        // 문구가 길면 maxPillW 상한
+        assertEquals(m.maxPillW, c.desiredWidth(lead, 10_000f), 0.01f)
+        // 문구 0이면 홀 대칭 최소 폭(holeD + (holeGap + lead + padding)×2)
+        val noTrail = (m.holeD + (m.holeGap + lead + m.padding) * 2f).coerceIn(m.minPillW, m.maxPillW)
+        assertEquals(noTrail, c.desiredWidth(lead, 0f), 0.01f)
+        assertTrue(c.desiredWidth(lead, 0f) >= m.holeD)
+        // 홀 없음: padding×2 + leading + innerGap + trail
+        val noHole = IslandMetrics(density)
+        noHole.update(1080, 540f, 16f, 0f, false)
+        val c2 = IslandCompactContent(noHole)
+        val w2 = c2.desiredWidth(lead, 100f)
+        assertEquals((m.padding * 2f + lead + m.innerGap + 100f).coerceIn(m.minPillW, m.maxPillW), w2, 0.01f)
+        assertEquals(0f, c2.holeClearance(lead), 0f)
+    }
+
+    @Test
+    fun shapesPillSquashAndStretchAndBubble() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 0f, false)
+        val shapes = IslandShapes(m)
+        val springs = IslandSprings()
+        springs.width.snapTo(300f)
+        springs.height.snapTo(60f)
+        val rest = shapes.pill(springs)
+        assertEquals(300f, rest.width, 0.01f)
+        assertEquals(60f, rest.height, 0.01f)
+        assertEquals(540f, rest.centerX, 0.01f)
+        assertEquals(16f, rest.centerY, 0.01f)
+
+        // 빠르게 넓어지면 납작해진다(squash ≤ 12%)
+        springs.width.animateTo(600f)
+        springs.width.impulse(900f * density * 2f)
+        springs.step(0.016f)
+        val squashed = shapes.pill(springs)
+        assertTrue(squashed.height < 60f)
+        assertTrue(squashed.height >= 60f * (1f - 0.12f) - 1f)
+
+        // 버블: split 0 → 합쳐짐(0.72×반지름), split 1 → bubbleR, 알약 오른쪽 끝에서
+        val main = RectX(440f, 0f, 640f, 60f)
+        val merged = shapes.bubble(main, 0f)
+        assertEquals(2f * 0.72f * 30f, merged.width, 0.01f)
+        assertEquals(main.right - 30f, merged.centerX, 0.01f)
+        val split = shapes.bubble(main, 1f)
+        assertEquals(2f * m.bubbleR, split.width, 0.01f)
+        assertEquals(main.right - 30f + (m.bubbleGap + 30f + m.bubbleR), split.centerX, 0.01f)
+    }
+
+    @Test
+    fun shapesCardAndExpansionAndTopmost() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 0f, false)
+        val shapes = IslandShapes(m)
+        val springs = IslandSprings()
+        val data = IslandCardData(AgentMember.CHUNBONG, "춘봉", "t", "s", emptyList(), "f")
+        val card = IslandCard(data, m.cardWidth(), 400f * density, m.cardRadius)
+        card.cy.snapTo(m.stackTop() + 200f * density)
+        card.w.snapTo(m.cardWidth())
+        card.h.snapTo(400f * density)
+        val rect = shapes.card(card, springs)
+        assertEquals(m.cardWidth(), rect.width, 0.01f)
+        assertEquals(400f * density, rect.height, 0.01f)
+        assertEquals(1f, shapes.expansion(card), 0.001f)
+        card.h.snapTo(m.pillH)
+        assertEquals(0f, shapes.expansion(card), 0.001f)
+        // 카드 여럿이면 cy 최소가 맨 위
+        val top = IslandCard(data, m.cardWidth(), 200f, m.cardRadius).apply { cy.snapTo(100f); h.snapTo(100f); w.snapTo(100f) }
+        val bottom = IslandCard(data, m.cardWidth(), 200f, m.cardRadius).apply { cy.snapTo(300f); h.snapTo(100f); w.snapTo(100f) }
+        assertEquals(top, shapes.topmostCard(listOf(bottom, top)))
+        assertEquals(null, shapes.topmostCard(emptyList()))
+    }
+
+    @Test
+    fun layerCrossfadeSlideAndScaleTiming() {
+        Spring.resetPace()
+        val layer = IslandLayer("커서 옮기는 중…", start = 1_000L, delay = 0L, outgoing = false).slide(+1)
+        assertEquals(0f, layer.alpha(1_000L), 0.0001f)
+        assertEquals(0.8f, layer.scale(1_000L), 0.001f)
+        assertEquals(1f, layer.offset(1_000L), 0.0001f) // +1 방향에서 아직 멀리
+        assertEquals(1f, layer.alpha(1_260L), 0.001f)
+        assertEquals(1f, layer.scale(1_260L), 0.05f)
+        assertEquals(0f, layer.offset(1_260L), 0.001f)
+        assertTrue(layer.settled(1_350L))
+        assertFalse(layer.finished(1_350L))
+
+        val outgoing = layer.toOutgoing(1_200L, 0)
+        assertTrue(outgoing.outgoing)
+        assertEquals(outgoing.fromAlpha * (1f - 0f), outgoing.alpha(1_200L), 0.001f)
+        assertEquals(0f, outgoing.alpha(1_200L + 110L), 0.001f)
+        assertTrue(outgoing.finished(1_200L + 110L))
+    }
+
+    @Test
+    fun contentHandoffIsComplementaryAndFinishes() {
+        Spring.resetPace()
+        val handoff = IslandContentHandoff(null, expanding = true, now = 0L)
+        assertEquals(0f, handoff.expanded(0L), 0.001f)
+        assertEquals(1f, handoff.compact(0L), 0.001f)
+        val mid = handoff.expanded(110L)
+        assertTrue(mid > 0f && mid < 1f)
+        assertEquals(1f, handoff.compact(110L) + handoff.expanded(110L), 0.0001f)
+        assertEquals(1f, handoff.expanded(220L), 0.001f)
+        assertEquals(0f, handoff.compact(220L), 0.001f)
+        assertFalse(handoff.finished(219L))
+        assertTrue(handoff.finished(220L))
+        // 역방향
+        val back = IslandContentHandoff(handoff, expanding = false, now = 300L)
+        assertEquals(1f, back.expanded(300L), 0.001f)
+        assertEquals(0f, back.expanded(520L), 0.001f)
+        assertTrue(back.finished(300L + 380L))
+    }
+
+    @Test
+    fun cardBridgeGeometryFollowsTuckAndSpreadConstants() {
+        val pill = RectX(440f, 0f, 640f, 60f)
+        val card = RectX(44f, 100f, 1036f, 700f)
+        val g = IslandCardBridge.geometry(pill, card, density, 28f * density)
+        assertEquals(540f, g.topX, 0.01f)
+        val pillRadius = 30f
+        val flatHalf = 100f - pillRadius
+        val expectedTopHalf = flatHalf + pillRadius * IslandCardBridge.ROUND_END
+        assertEquals(expectedTopHalf, g.topHalf, 0.01f)
+        val inset = expectedTopHalf - flatHalf
+        val expectedTopY = pill.centerY + kotlin.math.sqrt(pillRadius * pillRadius - inset * inset) - 0.75f * density
+        assertEquals(expectedTopY, g.topY, 0.01f)
+        assertEquals(card.centerX, g.bottomX, 0.01f)
+        assertEquals(card.top + 0.75f * density, g.bottomY, 0.01f)
+        assertEquals(6.5f * density, g.breakDistance, 0.01f)
+        assertEquals(2.0f * density, g.mergeDistance, 0.01f)
+        assertTrue(g.bottomHalf >= 14f * density)
+        val maxBottomHalf = (card.width / 2f) - 28f * density
+        assertTrue(g.bottomHalf <= maxBottomHalf + 0.01f)
+    }
+
+    @Test
+    fun directorAutoExpandConditionsMatchSpec() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val scene = IslandScene()
+        val director = IslandDirector(scene, m, density, { it.length * 10f }, { 100f * density })
+        director.configure(IslandConfig())
+        // 1.5초 초과 · 다단계(2개 이상) · CONFIRM · 차단 · STOP/실패
+        assertFalse(director.shouldAutoExpand(elapsedMs = 400))
+        assertTrue(director.shouldAutoExpand(elapsedMs = 1600))
+        assertTrue(director.shouldAutoExpand(elapsedMs = 400, chainLength = 2))
+        assertTrue(director.shouldAutoExpand(elapsedMs = 400, isConfirm = true))
+        assertTrue(director.shouldAutoExpand(elapsedMs = 400, isBlocked = true))
+        assertTrue(director.shouldAutoExpand(elapsedMs = 400, isStopOrFail = true))
+    }
+
+    @Test
+    fun directorAppearResultAndHideLifecycle() {
+        Spring.resetPace()
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val scene = IslandScene()
+        var added = 0
+        var removed = 0
+        var height = 0
+        val director = IslandDirector(scene, m, density, { it.length * 5f }, { 120f * density })
+        director.onNeedsWindowAdd = { added++ }
+        director.onNeedsWindowRemove = { removed++ }
+        director.onNeedsWindowHeight = { height = it }
+        director.configure(IslandConfig(resultHoldMs = 1500, cardAutoExpandMs = 1500))
+
+        // 동작 시작 → 창 add 1회 · 알약 등장
+        director.showActionPhrase("커서 옮기는 중…", AgentMember.CHUNBONG, now = 0L)
+        assertEquals(1, added)
+        assertEquals(IslandDirector.Stage.SHOWING, director.stage)
+        assertEquals(IslandMode.COMPACT, scene.mode)
+        assertTrue(scene.springs.width.target() >= m.minPillW)
+
+        var now = 0L
+        var guard = 0
+        while (director.isActive(now) && guard++ < 400) {
+            now += 16
+            director.step(now, 0.016f)
+        }
+
+        // 문구 교체 → pulse 킥
+        director.showActionPhrase("카카오톡 누르는 중…", AgentMember.CHUNBONG, now = now)
+        assertEquals("카카오톡 누르는 중…", scene.content.text)
+        assertFalse(scene.springs.pulse.isAtRest)
+
+        // 결과(단발, 0.6초) → 카드 자동 펼침 없음(알약+버블만)
+        director.showResult(
+            "완료! · 0.6초", AgentMember.CHUNBONG, ResultGlyph.SUCCESS, IslandColors.CALL_GREEN,
+            now = now, autoExpandCard = false, cardData = null, resultHoldMs = 1500,
+        )
+        assertEquals(IslandDirector.Stage.RESULT, director.stage)
+        guard = 0
+        while (director.step(now, 0.016f) && guard++ < 800) {
+            now += 16
+        }
+        assertEquals(IslandDirector.Stage.HIDDEN, director.stage)
+        assertEquals(1, removed)
+        assertEquals(0, scene.cards.size)
+        assertEquals(IslandMode.HIDDEN, scene.mode)
+        // 숨김 뒤에는 프레임이 없고 창 높이 예약도 더 이상 없다
+        assertTrue(height > 0)
+        assertFalse(director.isActive(now))
+    }
+
+    @Test
+    fun directorAutoExpandsSingleCardAndCollapses() {
+        Spring.resetPace()
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val scene = IslandScene()
+        var added = 0
+        var removed = 0
+        val director = IslandDirector(scene, m, density, { it.length * 5f }, { 180f * density })
+        director.onNeedsWindowAdd = { added++ }
+        director.onNeedsWindowRemove = { removed++ }
+        director.configure(IslandConfig(resultHoldMs = 1500, cardAutoExpandMs = 1500))
+        val data = IslandCardData(
+            AgentMember.CHUNBONG, "춘봉", "카카오톡을(를) 누르는 중", "대상 · 카카오톡",
+            listOf(IslandCardRow(RowGlyph.DONE, "커서 옮김"), IslandCardRow(RowGlyph.DONE, "카카오톡 동작 실행")),
+            IslandCardData.FOOTER_NORMAL,
+        )
+        director.showResult(
+            "완료! · 2.1초", AgentMember.CHUNBONG, ResultGlyph.SUCCESS, IslandColors.CALL_GREEN,
+            now = 0L, autoExpandCard = true, cardData = data, resultHoldMs = 1500,
+        )
+        assertEquals(IslandDirector.Stage.CARD, director.stage)
+        var now = 0L
+        var guard = 0
+        var maxCards = 0
+        while (director.step(now, 0.016f) && guard++ < 1500) {
+            now += 16
+            maxCards = maxOf(maxCards, scene.cards.size)
+        }
+        assertEquals("최대 1장만", 1, maxCards)
+        assertEquals(IslandDirector.Stage.HIDDEN, director.stage)
+        assertEquals(1, added)
+        assertEquals(1, removed)
+        assertEquals(0, scene.cards.size)
+        assertTrue("card should have been expanded at some point", guard > 50)
+    }
+
+    @Test
+    fun directorHideImmediatelyRemovesWindowWithZeroFrames() {
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val scene = IslandScene()
+        var removed = 0
+        val director = IslandDirector(scene, m, density, { 10f }, { 100f })
+        director.onNeedsWindowRemove = { removed++ }
+        director.configure(IslandConfig())
+        director.showActionPhrase("커서 옮기는 중…", AgentMember.CHUNBONG, 0L)
+        assertTrue(director.isActive(0L))
+        director.hideImmediately()
+        assertEquals(1, removed)
+        assertEquals(IslandDirector.Stage.HIDDEN, director.stage)
+        assertFalse(director.isActive(0L))
+        assertFalse(director.step(16L, 0.016f))
+        assertEquals(0f, scene.visibleAlpha, 0f)
+    }
+}

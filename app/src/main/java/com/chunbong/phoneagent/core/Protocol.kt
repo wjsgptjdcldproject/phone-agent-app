@@ -1,0 +1,157 @@
+package com.chunbong.phoneagent.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.encodeToString
+
+/** JSON-RPC 2.0 요청 프레임. `params` 는 메서드별 객체. */
+@Serializable
+data class RpcRequest(
+    val jsonrpc: String = "2.0",
+    val id: String,
+    val method: String,
+    val params: JsonObject? = null,
+)
+
+@Serializable
+data class RpcError(
+    val code: Int,
+    val message: String,
+)
+
+@Serializable
+data class RpcResponse(
+    val jsonrpc: String = "2.0",
+    val id: String,
+    val result: JsonObject? = null,
+    val error: RpcError? = null,
+)
+
+/** 메인 PC(전용 실행기)가 브리지 127.0.0.1 API 로 보내는 명령 봉투 — seq·id·만료로 리플레이를 막는다. */
+@Serializable
+data class CommandEnvelope(
+    val commandId: String,
+    val seq: Long,
+    val expiresAtMs: Long,
+    val method: String,
+    val params: JsonObject = JsonObject(emptyMap()),
+)
+
+object Protocol {
+    const val VERSION = 1
+    const val JSONRPC = "2.0"
+
+    /** v1 메서드 최소 집합 — `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 필드·원격 UI 조작 필드 없음. */
+    val METHODS: Set<String> = setOf(
+        "hello", "status", "tree", "screenshot",
+        "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
+    )
+
+    object Errors {
+        const val PARSE_ERROR = -32700
+        const val INVALID_REQUEST = -32600
+        const val METHOD_NOT_FOUND = -32601
+        const val INVALID_PARAMS = -32602
+        const val INTERNAL_ERROR = -32603
+
+        // 앱 고유(애플리케이션 오류 대역)
+        const val UNAUTHENTICATED = 4001
+        const val REPLAY_REJECTED = 4002
+        const val CONFIRM_ACTIVE = 4003
+        const val NOT_ALLOWED = 4004
+        const val BLOCKED_SECURITY = 4005
+        const val SCREEN_OFF = 4006
+        const val LOCKED = 4007
+        const val RATE_LIMITED = 4008
+        const val RESULT_UNKNOWN = 4009
+        const val STOPPED = 4010
+        const val FRAME_TOO_LARGE = 4011
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        explicitNulls = false
+        isLenient = false
+    }
+
+    fun fitsFrame(utf8ByteCount: Int): Boolean = utf8ByteCount in 1..Guardrails.MAX_FRAME_BYTES
+
+    fun parseRequest(text: String): Result<RpcRequest> = runCatching {
+        val req = json.decodeFromString<RpcRequest>(text)
+        require(req.jsonrpc == JSONRPC) { "invalid jsonrpc" }
+        require(req.id.isNotBlank() && req.id.length <= 128) { "invalid id" }
+        require(req.method in METHODS) { "unknown method: ${req.method}" }
+        req
+    }
+
+    fun encodeRequest(req: RpcRequest): String = json.encodeToString(req)
+
+    fun parseResponse(text: String): Result<RpcResponse> = runCatching {
+        val resp = json.decodeFromString<RpcResponse>(text)
+        require(resp.jsonrpc == JSONRPC) { "invalid jsonrpc" }
+        require(resp.result != null || resp.error != null) { "empty response" }
+        resp
+    }
+
+    fun encodeResponse(resp: RpcResponse): String = json.encodeToString(resp)
+
+    fun ok(id: String, result: JsonObject = JsonObject(emptyMap())): RpcResponse =
+        RpcResponse(id = id, result = result)
+
+    fun error(id: String, code: Int, message: String): RpcResponse =
+        RpcResponse(id = id, error = RpcError(code, message))
+
+    /** StopReason → JSON-RPC 오류 코드(응답 표준). */
+    fun errorFor(reason: StopReason, id: String): RpcResponse = when (reason) {
+        StopReason.CONFIRM_ACTIVE -> error(id, Errors.CONFIRM_ACTIVE, reason.key)
+        StopReason.SCREEN_OFF -> error(id, Errors.SCREEN_OFF, reason.key)
+        StopReason.LOCKED -> error(id, Errors.LOCKED, reason.key)
+        StopReason.RATE_LIMITED -> error(id, Errors.RATE_LIMITED, reason.key)
+        StopReason.BLOCKED_APP, StopReason.HARD_BLOCKED, StopReason.KEYWORD_GUARD,
+        StopReason.PASSWORD_FIELD, StopReason.CAPTURE_SECURE -> error(id, Errors.BLOCKED_SECURITY, reason.key)
+
+        StopReason.STOPPED_BY_USER -> error(id, Errors.STOPPED, reason.key)
+        StopReason.NOT_ALLOWLISTED, StopReason.TARGET_NOT_ALLOWED, StopReason.UNKNOWN_PACKAGE,
+        StopReason.EMPTY_WINDOWS, StopReason.CONFIG_LOAD_ERROR -> error(id, Errors.NOT_ALLOWED, reason.key)
+
+        StopReason.FAILED_UNVERIFIED -> error(id, Errors.RESULT_UNKNOWN, reason.key)
+        StopReason.CONFIRM_NEEDED -> error(id, Errors.CONFIRM_ACTIVE, reason.key)
+        StopReason.UNKNOWN -> error(id, Errors.INTERNAL_ERROR, reason.key)
+    }
+
+    // ---- params 안전 접근자 (타입 불일치·누락이면 null) ----
+    fun JsonObject?.str(key: String): String? =
+        (this?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    fun JsonObject?.num(key: String): Double? =
+        (this?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+
+    fun JsonObject?.int(key: String): Int? = num(key)?.toInt()
+
+    fun JsonObject?.long(key: String): Long? = num(key)?.toLong()
+
+    fun JsonObject?.bool(key: String): Boolean? =
+        (this?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+
+    /** 결과 객체 생성 도우미: `{ok, verified, evidence, error}` 규격. */
+    fun result(ok: Boolean, verified: Boolean = false, evidence: String = "", error: String? = null): JsonObject =
+        buildJsonObject {
+            put("ok", JsonPrimitive(ok))
+            put("verified", JsonPrimitive(verified))
+            put("evidence", JsonPrimitive(evidence))
+            if (error != null) put("error", JsonPrimitive(error)) else put("error", JsonPrimitive(""))
+        }
+
+    fun encodeEnvelope(envelope: CommandEnvelope): String = json.encodeToString(envelope)
+
+    fun parseEnvelope(text: String): Result<CommandEnvelope> = runCatching {
+        json.decodeFromString<CommandEnvelope>(text)
+    }
+
+    fun encodeJsonObject(obj: JsonObject): String = json.encodeToString<JsonObject>(obj)
+}

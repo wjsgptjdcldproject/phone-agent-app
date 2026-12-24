@@ -1,0 +1,233 @@
+package com.chunbong.phoneagent.overlay
+
+import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
+import kotlin.math.min
+
+/**
+ * STOP 버튼(항상 터치 가능 · ON 세션 동안 유지 · OFF 시 0).
+ * 고정 3위치(우하단 기본 → 좌하단 → 우상단)만 쓰며 자유 이동·드래그는 없다.
+ * 아일랜드·유리판보다 **나중에 add** 되어 z 순서가 위다.
+ */
+class StopButtonView(context: Context) : View(context) {
+    private val density: Float = context.resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textAlign = Paint.Align.CENTER
+        typeface = phoneAgentTypeface(700)
+        textSize = 12.5f * density
+    }
+
+    var onStopPressed: () -> Unit = {}
+
+    init {
+        isClickable = true
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = "STOP — 즉시 중단"
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = min(width, height) / 2f - 2f * density
+        // 붉은 원 · 흰 테두리 · STOP 글자
+        fill.color = 0xE6FF3B30.toInt()
+        canvas.drawCircle(cx, cy, r, fill)
+        stroke.color = 0x66FFFFFF
+        stroke.strokeWidth = 1.5f * density
+        canvas.drawCircle(cx, cy, r - stroke.strokeWidth / 2f, stroke)
+        val fm = label.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText("STOP", cx, baseline, label)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                alpha = 0.85f
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                alpha = 1f
+                performClick()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                alpha = 1f
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        onStopPressed()
+        return true
+    }
+}
+
+/**
+ * STOP 창 컨트롤러 — 단일 경로(STOP 하드 킬)로 `onStop` 을 부른다.
+ * · 스냅 이동 ≤120ms(이동 중 alpha 0.6 → 도착 후 1, 이동 중에도 터치 가능)
+ * · 동작 종료 후 1.5초 무동작이면 기본 위치(우하단)로 복귀
+ * · 원격 요청은 STOP 위치를 바꾸거나 숨길 수 없다.
+ */
+class StopWindowController(
+    private val service: AccessibilityService,
+    private val plannerProvider: () -> StopSnapPlanner?,
+    private val onStop: () -> Unit,
+) {
+    private val windowManager: WindowManager = service.getSystemService(WindowManager::class.java)
+    private var view: StopButtonView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var attached = false
+    private var animator: ValueAnimator? = null
+    private val returnRunnable = Runnable {
+        if (attached && position != StopPosition.DEFAULT) {
+            moveTo(StopPosition.DEFAULT, Guardrails.STOP_SNAP_ANIM_MS.toInt())
+        }
+    }
+
+    var position: StopPosition = StopPosition.DEFAULT
+        private set
+
+    val isShowing: Boolean get() = attached
+
+    fun show() {
+        if (attached) return
+        val planner = plannerProvider() ?: return
+        val rect = planner.rectFor(position)
+        val v = view ?: StopButtonView(service).also {
+            it.onStopPressed = {
+                cancelReturnToDefault()
+                onStop()
+            }
+            view = it
+        }
+        val lp = WindowManager.LayoutParams(
+            rect.width.toInt().coerceAtLeast(1),
+            rect.height.toInt().coerceAtLeast(1),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        lp.x = rect.left.toInt()
+        lp.y = rect.top.toInt()
+        windowManager.addView(v, lp)
+        layoutParams = lp
+        attached = true
+    }
+
+    fun hide() {
+        cancelReturnToDefault()
+        animator?.cancel()
+        animator = null
+        val v = view
+        if (attached && v != null) {
+            runCatching { windowManager.removeViewImmediate(v) }.onFailure { Log.w(TAG, "removeView failed", it) }
+        }
+        attached = false
+        layoutParams = null
+        position = StopPosition.DEFAULT
+    }
+
+    /** 화면 회전 등 기하 변경 시 현재 위치의 좌표를 다시 잡는다. */
+    fun refreshGeometry() {
+        if (!attached) return
+        val lp = layoutParams ?: return
+        val v = view ?: return
+        val rect = plannerProvider()?.rectFor(position) ?: return
+        lp.x = rect.left.toInt()
+        lp.y = rect.top.toInt()
+        lp.width = rect.width.toInt()
+        lp.height = rect.height.toInt()
+        windowManager.updateViewLayout(v, lp)
+    }
+
+    /** 스냅 이동(≤120ms). 도착 후 [onEnd]. */
+    fun moveTo(pos: StopPosition, animateMs: Int = Guardrails.STOP_SNAP_ANIM_MS.toInt(), onEnd: (() -> Unit)? = null) {
+        if (pos == position) {
+            onEnd?.invoke()
+            return
+        }
+        position = pos
+        val planner = plannerProvider()
+        val v = view
+        val lp = layoutParams
+        if (planner == null || v == null || lp == null || !attached) {
+            if (attached && planner != null && lp != null && v != null) {
+                val rect = planner.rectFor(pos)
+                lp.x = rect.left.toInt()
+                lp.y = rect.top.toInt()
+                windowManager.updateViewLayout(v, lp)
+            }
+            onEnd?.invoke()
+            return
+        }
+        val rect = planner.rectFor(pos)
+        val fromX = lp.x
+        val fromY = lp.y
+        val toX = rect.left.toInt()
+        val toY = rect.top.toInt()
+        animator?.cancel()
+        v.alpha = 0.6f
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = animateMs.toLong().coerceAtLeast(1L)
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                lp.x = fromX + ((toX - fromX) * t).toInt()
+                lp.y = fromY + ((toY - fromY) * t).toInt()
+                v.alpha = 0.6f + 0.4f * t
+                windowManager.updateViewLayout(v, lp)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    v.alpha = 1f
+                    onEnd?.invoke()
+                }
+            })
+            start()
+        }
+    }
+
+    fun scheduleReturnToDefault() {
+        val v = view ?: return
+        v.removeCallbacks(returnRunnable)
+        v.postDelayed(returnRunnable, Guardrails.STOP_RETURN_DEFAULT_MS)
+    }
+
+    fun cancelReturnToDefault() {
+        view?.removeCallbacks(returnRunnable)
+    }
+
+    companion object {
+        private const val TAG = "StopWindow"
+    }
+}
