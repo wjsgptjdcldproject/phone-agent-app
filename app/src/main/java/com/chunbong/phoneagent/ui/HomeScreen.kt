@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -265,14 +266,22 @@ fun HomeScreen(
 private fun StatusRow(label: String, value: String, valueColor: Color = Color.Unspecified) {
     val look = LocalAurora.current
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, fontSize = 13.5.sp, color = look.ink2Color)
+        // 라벨은 항상 한 줄(예: "페어링") — 오른쪽 값이 길어도 라벨이 줄바꿈되지 않게 폭을 먼저 확보한다.
+        Text(
+            label,
+            fontSize = 13.5.sp,
+            color = look.ink2Color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 56.dp).padding(end = 8.dp),
+        )
         Text(
             value,
             fontSize = 13.5.sp,
             color = if (valueColor == Color.Unspecified) look.inkColor else valueColor,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f).padding(start = 12.dp),
+            modifier = Modifier.weight(1f).padding(start = 4.dp),
         )
     }
 }

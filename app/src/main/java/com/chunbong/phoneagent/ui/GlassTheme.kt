@@ -85,6 +85,12 @@ data class AuroraLook(
     val accent4Color: Color get() = Color(accent4)
     val upColor: Color get() = Color(up)
     val downColor: Color get() = Color(down)
+
+    /**
+     * 테마 선택 원형 칩 스와치 — 그 테마 자신의 `base` · `lights(1~3)` · `accent` 5색.
+     * (칩 5개가 현재 테마 색을 돌려쓰지 않고 각 테마 고유 색으로 구분되게 한다)
+     */
+    fun chipSwatchColors(): List<Long> = listOf(base, light1, light2, light3, accent)
 }
 
 object AuroraLooks {
@@ -325,16 +331,25 @@ fun LookChipRow(
                     .clickable(enabled = !selected) { onPick(l) }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
+                // 각 테마 자신의 base → lights 3색 → accent 그라데이션(칩마다 자기 색).
+                val swatch = l.chipSwatchColors()
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .shadow(if (selected) 12.dp else 0.dp, androidx.compose.foundation.shape.CircleShape, ambientColor = l.light1Color, spotColor = l.light1Color)
                         .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(
-                            Brush.linearGradient(listOf(l.light1Color, l.light2Color, l.light3Color)),
+                            Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color(swatch[0]),
+                                    0.18f to Color(swatch[1]),
+                                    0.46f to Color(swatch[2]),
+                                    0.72f to Color(swatch[3]),
+                                    1.00f to Color(swatch[4]),
+                                ),
+                            ),
                             androidx.compose.foundation.shape.CircleShape,
                         )
-                        .background(l.baseColor.copy(alpha = 0.28f), androidx.compose.foundation.shape.CircleShape)
                         .border(
                             width = if (selected) 2.5.dp else 1.dp,
                             color = if (selected) look.inkColor else look.rimColor,

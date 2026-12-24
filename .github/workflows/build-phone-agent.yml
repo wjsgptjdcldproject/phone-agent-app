@@ -1,10 +1,13 @@
 name: build-phone-agent
 
-# 📱 [폰-에이전트-앱] (com.chunbong.phoneagent) — 4단계 릴리스 빌드 초안
+# 📱 [폰-에이전트-앱] (com.chunbong.phoneagent) — 4단계 릴리스 빌드 정본
 #  · 독립 저장소 wjsgptjdcldproject/phone-agent-app 전용 · 「피클과 아이들」 (com.chunbong.aichatroom) 과 절대 공유하지 않는다
-#  · verify: 단위 테스트(앱 147) + 브리지/실행기(15+7) + 차단 목록·워크플로 검증 + debug APK
-#  · release(v* 태그): 전용 키로 서명한 릴리스 APK → SHA-256 → apksigner 검증 → GitHub Release
-#                     → /phone-agent/version.json 생성 → 사이트 번들 아티팩트(수동 배포용)
+#  · verify: 단위 테스트(앱 148) + 브리지/실행기(15+7) + 차단 목록·워크플로 검증 + debug APK
+#  · release(v* 태그):
+#      - 서명 Secrets 4개가 있으면: 전용 키로 서명한 릴리스 APK → SHA-256 → apksigner 검증 → GitHub Release
+#                     → /phone-agent/version.json(released) 생성 → 사이트 번들 아티팩트(수동 배포용)
+#      - 서명 Secrets 가 없으면: 임시/가짜 키를 만들지 않고 **미서명 release APK + version.json(prepared)** 를 아티팩트로 남기고
+#                     "서명 대기" 로 성공 종료(사용자가 Secrets 등록 후 Re-run 하면 서명 릴리스가 생성된다)
 #  · NEVER_DEPLOY_LIVE — 이 워크플로는 ai-chatroom-download.pages.dev 를 자동 배포하지 않는다.
 #    공개 반영은 혜성 님 승인 후 수동(wrangler pages deploy, public/ 전체 업로드 · 루트 /version.json 해시 전후 대조).
 
@@ -14,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '릴리스 버전 X.Y.Z (태그가 아닌 수동 실행 시 필수)'
+        description: '릴리스 버전 X.Y.Z (태그가 아닌 수동 실행 시 참고용)'
         required: false
         default: ''
       build_release:
@@ -57,7 +60,7 @@ jobs:
           python3 scripts/verify_blocked_config.py --repo-dir .
           python3 scripts/validate_workflows.py --dir .github/workflows
 
-      - name: Unit tests (Kotlin · 147)
+      - name: Unit tests (Kotlin · 148)
         run: ./gradlew testDebugUnitTest --console=plain
 
       - name: Bridge / exec unit tests (Python · 15 + 7)
@@ -107,24 +110,59 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
+          NAME="$(grep -E '^[[:space:]]*versionName[[:space:]]*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' | head -n 1)"
+          if [ "$VERSION" != "$NAME" ]; then
+            echo "::error::태그 v${VERSION} 와 app/build.gradle.kts versionName '${NAME}' 이 다릅니다"
+            exit 1
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "릴리스 $VERSION (${GITHUB_REF_NAME})"
+          echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "릴리스 ${VERSION} (${GITHUB_REF_NAME}) · versionCode ${CODE}"
 
+      - name: Check release signing secrets (서명 대기 감지)
+        id: signing
+        env:
+          PHONE_AGENT_KEYSTORE_BASE64: ${{ secrets.PHONE_AGENT_KEYSTORE_BASE64 }}
+          PHONE_AGENT_KEYSTORE_PASSWORD: ${{ secrets.PHONE_AGENT_KEYSTORE_PASSWORD }}
+          PHONE_AGENT_KEY_ALIAS: ${{ secrets.PHONE_AGENT_KEY_ALIAS }}
+          PHONE_AGENT_KEY_PASSWORD: ${{ secrets.PHONE_AGENT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "$PHONE_AGENT_KEYSTORE_BASE64" ] && missing="$missing PHONE_AGENT_KEYSTORE_BASE64"
+          [ -z "$PHONE_AGENT_KEYSTORE_PASSWORD" ] && missing="$missing PHONE_AGENT_KEYSTORE_PASSWORD"
+          [ -z "$PHONE_AGENT_KEY_ALIAS" ] && missing="$missing PHONE_AGENT_KEY_ALIAS"
+          [ -z "$PHONE_AGENT_KEY_PASSWORD" ] && missing="$missing PHONE_AGENT_KEY_PASSWORD"
+          if [ -z "$missing" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "서명 Secrets 4개 확인 — 서명 릴리스 빌드 진행"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::서명 대기 — 누락 Secrets:${missing} (미서명 release APK + version.json prepared 로 진행)"
+            {
+              echo "### ⏳ 서명 대기 — 릴리스 서명 키 Secrets 미등록"
+              echo ""
+              echo "- 누락:${missing}"
+              echo "- 이번 실행은 **디버그 APK + 미서명 release APK + \`/phone-agent/version.json\`(prepared)** 만 만들었습니다. 임시·가짜 키스토어는 생성하지 않았습니다."
+              echo "- 전용 키를 만들고 Secrets 4개를 등록한 뒤 **Re-run all jobs** 하면 서명된 Release APK · GitHub Release · \`version.json\`(released) 가 생성됩니다."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # ---------- 서명 릴리스 경로 (Secrets 4개 등록 시) ----------
       - name: Decode release keystore (전용 키 — 피클과 아이들 키 재사용 금지)
+        if: steps.signing.outputs.ready == 'true'
         env:
           PHONE_AGENT_KEYSTORE_BASE64: ${{ secrets.PHONE_AGENT_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "$PHONE_AGENT_KEYSTORE_BASE64" ]; then
-            echo "::error::PHONE_AGENT_KEYSTORE_BASE64 secret is missing"; exit 1
-          fi
           echo "$PHONE_AGENT_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/phone-agent-release.jks"
           chmod 600 "$RUNNER_TEMP/phone-agent-release.jks"
           echo "PHONE_AGENT_KEYSTORE=$RUNNER_TEMP/phone-agent-release.jks" >> "$GITHUB_ENV"
 
       - name: Assemble signed release APK (R8 + resource shrink)
+        if: steps.signing.outputs.ready == 'true'
         env:
           PHONE_AGENT_KEYSTORE_PASSWORD: ${{ secrets.PHONE_AGENT_KEYSTORE_PASSWORD }}
           PHONE_AGENT_KEY_ALIAS: ${{ secrets.PHONE_AGENT_KEY_ALIAS }}
@@ -132,6 +170,7 @@ jobs:
         run: ./gradlew assembleRelease --console=plain
 
       - name: Rename release APK, write SHA-256, verify signature
+        if: steps.signing.outputs.ready == 'true'
         id: apk
         run: |
           set -euo pipefail
@@ -144,6 +183,7 @@ jobs:
           echo "apk=dist/phone-agent-v${VERSION}.apk" >> "$GITHUB_OUTPUT"
 
       - name: Generate /phone-agent/version.json (isolated from root version.json)
+        if: steps.signing.outputs.ready == 'true'
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
@@ -158,6 +198,7 @@ jobs:
           python3 scripts/validate_phone_agent_site.py --manifest-only site-bundle/phone-agent/version.json --require-released
 
       - name: Create GitHub Release (tag only)
+        if: steps.signing.outputs.ready == 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
@@ -166,10 +207,50 @@ jobs:
           generate_release_notes: true
 
       - name: Upload /phone-agent/ site bundle for MANUAL deploy (NEVER_DEPLOY_LIVE)
+        if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phone-agent-site-bundle
           path: site-bundle/phone-agent/version.json
+          if-no-files-found: error
+
+      # ---------- 서명 대기 경로 (Secrets 미등록 시): 가짜 키 없이 미서명 결과만 정직하게 남긴다 ----------
+      - name: Assemble UNSIGNED release APK (서명 대기 — signingConfig 없음)
+        if: steps.signing.outputs.ready != 'true'
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Rename unsigned release APK + SHA-256 (서명 대기)
+        if: steps.signing.outputs.ready != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          SRC="$(ls app/build/outputs/apk/release/*.apk | grep -i unsigned | head -n 1)"
+          mkdir -p dist
+          cp "$SRC" "dist/phone-agent-v${VERSION}-unsigned.apk"
+          (cd dist && sha256sum "phone-agent-v${VERSION}-unsigned.apk" > SHA256SUMS-unsigned.txt && cat SHA256SUMS-unsigned.txt)
+
+      - name: Generate /phone-agent/version.json — prepared (서명 대기)
+        if: steps.signing.outputs.ready != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          python3 scripts/generate_version_json.py \
+            --version "$VERSION" \
+            --version-code "${{ steps.ver.outputs.version_code }}" \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --status prepared \
+            --out site-bundle/phone-agent/version.json
+          python3 scripts/validate_phone_agent_site.py --manifest-only site-bundle/phone-agent/version.json
+
+      - name: Upload UNSIGNED release APK + prepared site bundle (서명 대기)
+        if: steps.signing.outputs.ready != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phone-agent-signing-pending
+          path: |
+            dist/phone-agent-v*-unsigned.apk
+            dist/SHA256SUMS-unsigned.txt
+            site-bundle/phone-agent/version.json
           if-no-files-found: error
 
       # NEVER_DEPLOY_LIVE: 아래 배포는 자동화하지 않는다.

@@ -39,7 +39,7 @@ main { flex: 1; overflow: hidden; padding: 4px 16px 0; display: flex; flex-direc
 .btn.g { color: var(--ink); border: 1px solid var(--rim); background: var(--well); }
 .glass { width: 100%; border-radius: 22px; padding: 14px 16px; background: var(--glass); background-image: linear-gradient(var(--glass), var(--glass)), linear-gradient(var(--edge), var(--rim)); background-origin: border-box; background-clip: padding-box, border-box; border: 1px solid transparent; box-shadow: inset 0 1px 0 0 var(--edge), 0 24px 48px -24px var(--shadow); }
 .srow { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 4px 0; }
-.srow span:first-child { color: var(--ink2); }
+.srow span:first-child { color: var(--ink2); white-space: nowrap; flex-shrink: 0; }
 .srow span:last-child { font-weight: 600; text-align: right; }
 .up { color: var(--up); } .cyan { color: var(--accent2); } .amber { color: var(--accent4); }
 .stop { width: 100%; height: 60px; border-radius: 22px; display: grid; place-items: center; color: #fff; font-size: 20px; font-weight: 800; background: var(--down); box-shadow: 0 0 34px -6px color-mix(in srgb, var(--down) 80%, transparent); }
@@ -52,9 +52,9 @@ main { flex: 1; overflow: hidden; padding: 4px 16px 0; display: flex; flex-direc
 .tab i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); margin-bottom: 3px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent2) 22%, transparent); }
 .chips { display: flex; gap: 8px; width: 100%; justify-content: space-between; }
 .chip { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--ink2); }
-.chip b { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--rim); background: linear-gradient(135deg, var(--l1), var(--l2), var(--l3)); }
+.chip b { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--rim); }
 .chip.on { color: var(--ink); font-weight: 800; }
-.chip.on b { border: 2.5px solid var(--ink); box-shadow: 0 0 18px -2px var(--l1); }
+.chip.on b { border: 2.5px solid var(--ink); box-shadow: 0 0 18px -2px var(--glow, var(--l1)); }
 .sect { width: 100%; font-size: 15px; font-weight: 800; margin-top: 2px; }
 .tag { font-size: 10.5px; color: var(--ink3); text-align: center; margin-top: -4px; }
 </style>
@@ -122,10 +122,20 @@ main { flex: 1; overflow: hidden; padding: 4px 16px 0; display: flex; flex-direc
     document.getElementById("t3").classList.add("on");
   }
   var chips = document.getElementById("chips");
+  // 각 칩은 그 테마 자신의 base + lights 3색 + accent (다른 테마의 CSS 변수를 돌려쓰지 않는다).
+  var THEMES = {
+    aurora:   { ko: "오로라", base: "#070A18", l1: "#5B4BFF", l2: "#13B8D6", l3: "#D9468F", accent: "#8C7DFF" },
+    daylight: { ko: "데이라이트", base: "#E9EEF9", l1: "#9FB4FF", l2: "#FFC2DD", l3: "#9BE3F2", accent: "#4F46E5" },
+    sunset:   { ko: "선셋", base: "#130A0F", l1: "#FF6A3D", l2: "#C2337A", l3: "#6D3CE0", accent: "#FF8A4C" },
+    lagoon:   { ko: "라군", base: "#E4F2F1", l1: "#7EE3D0", l2: "#9CC9FF", l3: "#E7F59A", accent: "#0E8F82" },
+    graphite: { ko: "그래파이트", base: "#0A0B0D", l1: "#2B3A55", l2: "#1F4FA8", l3: "#3A3F48", accent: "#0A84FF" }
+  };
   ["aurora","daylight","sunset","lagoon","graphite"].forEach(function(id){
+    var t = THEMES[id];
     var d = document.createElement("div");
     d.className = "chip" + (id === look ? " on" : "");
-    d.innerHTML = "<b style=\"background:linear-gradient(135deg,var(--l1),var(--l2),var(--l3))\"></b>" + ko[id];
+    var grad = "linear-gradient(135deg," + t.base + " 0%," + t.l1 + " 18%," + t.l2 + " 46%," + t.l3 + " 72%," + t.accent + " 100%)";
+    d.innerHTML = "<b style=\"background:" + grad + ";--glow:" + t.l1 + "\"></b>" + t.ko;
     chips.appendChild(d);
   });
 })();

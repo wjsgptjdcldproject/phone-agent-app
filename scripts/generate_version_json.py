@@ -29,6 +29,7 @@ SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
     "3단계 2차 보완 — QR 카메라 스캔(CameraX+ZXing) · hello 1회용 페어 코드 · tap_node 번호(index) · STOP 3위치 스냅(터치·리플 반경 수정) · 리버스 WSS 자동 재연결/네트워크 복귀 즉시 재연결 · 공식 AI 아바타 7종 R.drawable 직접 참조(R8 리소스 축소 안전) · 차단 목록 로드 상태 표시 · 삼성 Play Protect 2단 안내",
     "Aurora Glass UI — 대시보드와 같은 5개 테마(오로라·데이라이트·선셋·라군·그래파이트) · 아일랜드·커서·STOP 오버레이 토큰 연동 · 하단 플로팅 탭 바",
+    "UI 보완 — 홈 상태 카드 '페어링' 한 줄 고정(maxLines=1) · 테마 원형 칩 5개가 각 테마 자신의 base+lights+accent 색으로 구분",
     "릴리스 서명은 전용 키(「피클과 아이들」 키와 공유 금지) · 패키지 com.chunbong.phoneagent",
 ]
 

@@ -64,6 +64,19 @@ class AuroraLooksTest {
     }
 
     @Test
+    fun lookChipSwatchesUseEachThemesOwnBaseLightsAndAccent() {
+        // 테마 탭 원형 칩 5개 — 각 테마 자신의 base + lights(1~3) + accent 순서여야 한다.
+        AuroraLooks.ALL.forEach { l ->
+            assertEquals(listOf(l.base, l.light1, l.light2, l.light3, l.accent), l.chipSwatchColors())
+        }
+        val swatches = AuroraLooks.ALL.map { it.chipSwatchColors() }
+        // 칩 5개가 같은 그라데이션을 돌려쓰지 않는다(서로 구분).
+        assertEquals(5, swatches.toSet().size)
+        assertEquals(5, swatches.map { it.first() }.toSet().size) // base
+        assertEquals(5, swatches.map { it.last() }.toSet().size)  // accent
+    }
+
+    @Test
     fun themeLookIdDefaultsToAuroraAndClampsUnknown() {
         assertEquals("aurora", ThemePresets.DEFAULT_LOOK_ID)
         assertEquals(setOf("aurora", "daylight", "sunset", "lagoon", "graphite"), ThemePresets.LOOK_IDS)
