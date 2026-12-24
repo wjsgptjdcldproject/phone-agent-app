@@ -183,14 +183,18 @@ class BridgeCoreTest(unittest.TestCase):
     def test_audit_log_records_command_id_and_result_only(self):
         core = self._paired_core()
         core.register_session("t" * 64, "Galaxy", lambda _: None)
-        core.submit_command("tap", {"x": 540, "y": 1200})
+        # 무작위 uuid command_id 가 우연히 "540" 을 포함하면 간헐 실패하므로 고정 req_id 를 쓴다(v0.1.3 CI 안정화).
+        core.submit_command("tap", {"x": 540, "y": 1200}, req_id="auditreq0001")
         lines = core.audit_path.read_text(encoding="utf-8").strip().splitlines()
         self.assertEqual(1, len(lines))
         entry = json.loads(lines[0])
-        self.assertIn("command_id", entry)
+        self.assertEqual({"ts", "command_id", "method", "result", "detail"}, set(entry.keys()))
+        self.assertEqual("auditreq0001", entry["command_id"])
         self.assertEqual("tap", entry["method"])
         self.assertEqual("forwarded", entry["result"])
+        self.assertEqual("", entry["detail"])
         self.assertNotIn("540", json.dumps(entry))  # 좌표·화면 내용 미저장
+        self.assertNotIn("1200", json.dumps(entry))
 
 
 class BridgePureFunctionsTest(unittest.TestCase):
