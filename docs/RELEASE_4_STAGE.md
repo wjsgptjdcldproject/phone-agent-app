@@ -99,6 +99,7 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - [x] `/phone-agent/` 공개 · 라이브 루트 `/version.json` 무변동 확인 (2026-12-25 00:40 — §7)
 - [ ] 실기기(One UI) 체크리스트 — `docs/TESTING.md §4` (QR 실스캔 · hello 페어 코드 왕복 · z-order · 60fps 포함)
 - [x] **v0.1.2 서명 릴리스·공개** (2026-12-25 01:36~01:42 — §8) · SM_S928N 설치·접근성·카메라 홀 실측까지 완료, 화면 캡처 검수만 기기 패턴 잠금으로 대기
+- [x] **v0.1.3 서명 릴리스·/phone-agent/ 공개** (2026-12-25 07:24~07:31 — §9) · 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7(42)
 
 ## 7. v0.1.1 서명 릴리스 · `/phone-agent/` 공개 전환 (2026-12-25 00:33~00:41 KST)
 
@@ -132,3 +133,15 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
   - 루트 `/version.json` sha256 `ea2cd704…01ee8` **배포 전·후 동일** · `/phone-agent/` 200
 - **참고(다음 릴리스 시 개선)**: `scripts/generate_version_json.py` 의 `DEFAULT_NOTES` 가 v0.1.1 문구 그대로다 — 다음 태그 전에 갱신하거나 `--notes` 를 워크플로에 넣는다(이번에는 공개 시 version.json release_notes 만 수동 보정).
 - **실기기 화면 캡처(홈 인셋·5테마·STOP·아일랜드 미리보기)**: 01:20경 기기 패턴 잠금으로 보류 — 잠금 해제 후 `work/phone-agent-s24u-qa-2026-12-25/run_device_qa.py` 실행 (docs/TESTING.md 상단 v0.1.2 절).
+
+## 9. v0.1.3 릴리스 — 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7 (2026-12-25 07:24~07:31 KST)
+
+- **지시**: 혜성 님 07:04·07:09 — 설치 후 첫 로딩 시 모든 권한 자동 순차 요청(접근성 설정 화면 직접 이동 포함) + 실기기 금융·인증 차단목록 `+7` → 서명 Release → `/phone-agent/` 배포.
+- **커밋 `3b8d02a` (기능) → `0e02827` (`v0.1.3` 태그·브리지 테스트 안정화)** — 로컬 작업실 셸에서 HTTPS 지행(WIN11-VM `gui.lock` 미사용).
+  - 온보딩: `core/PermissionOnboarding.kt`(순서·문구 정본) · `ui/PermissionChecks.kt`(4단계 승인 판정) · `ui/AutoOnboardingScreen.kt`(자동 순차 요청·복귀 감지) · `MainActivity.onResume()→resumeTick` · `HomeScreen` 상단 미설정 배너 1탭 재실행.
+  - 차단목록 35 → **42**(+7: 삼성패스 · 삼성패스 자동완성 · 삼성 계정 인증 · Microsoft Authenticator · PayPal · 한국조폐공사 kpay · SKT USIM 스마트카드).
+  - `versionCode 4` · `versionName 0.1.3` · 매니페스트 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 1건 추가(`SYSTEM_ALERT_WINDOW` 없음 유지) · `generate_version_json.py` DEFAULT_NOTES v0.1.3.
+- **첫 CI(run `51677935779`) 실패 원인 = 기존 플레이키 테스트**: `test_audit_log_records_command_id_and_result_only` — 무작위 uuid command_id 에 `540` 우연 포함. `req_id="auditreq0001"` 고정으로 수정 → `build-phone-agent` run `51678202489` **success** (verify 155 tests · release 서명 빌드) · `android-build` `51678202480`(v0.1.3)·`51678199286`(main) success.
+- **Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.3 — `phone-agent-v0.1.3.apk` **4,354,945 B** · sha256 **`19f61a39062b598b4e0b90483d10aa6414a0859036619fd24a2cc57b04854c27`** · `apksigner` Verifies(v2 · 인증서 `4055d388…6fa8`) · versionCode 4 / 0.1.3.
+- **`/phone-agent/` 공개**: deployment `https://efe6d4f2.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.3 · code 4 · released · sha256 19f61a39…4c27 · size 4,354,945` · 루트 `/version.json`(피클과 아이들 v1.0.6) sha256 `e6e713c9…febaeb0` **무변동** · `validate_phone_agent_site.py --require-released` OK.
+- **실기기 설치는 다음 재연결 때**: 07:03 SM_S928N Wi‑Fi 끊김으로 adb offline → 실기기 설치·첫 실행 자동 권한 순서 확인은 미실시(코드·CI·서명·라이브만 확인).

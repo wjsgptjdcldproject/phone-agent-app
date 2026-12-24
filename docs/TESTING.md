@@ -23,6 +23,23 @@
 
 > 릴리스·실기기 검증은 아래 「v0.1.3 릴리스 결과」 절에 이어서 기록.
 
+### v0.1.3 릴리스 결과 (2026-12-25 07:24~07:31 KST)
+
+- **커밋 `3b8d02a` (기능) → `0e02827` (브리지 테스트 안정화·태그 `v0.1.3`)** → 푸시 `origin main` + `v0.1.3` (로컬 작업실 셸에서 HTTPS 지행 — WIN11-VM `gui.lock` 미사용).
+- **첫 CI 시도(run `51677935779`) verify 실패 — 내 변경과 무관한 플레이키 테스트**: `bridge/tests/test_bridge.py::test_audit_log_records_command_id_and_result_only` 가 무작위 `uuid4().hex` command_id 안에 우연히 `540` 이 들어간 경우를 잡은 것(`b95402978a234bce86189c608fbfa7b8`). → `req_id="auditreq0001"` 고정 + 키 집합·상세값 정확 검증으로 수정(`0e02827`), 태그 `v0.1.3` 재지정 푸시.
+- **Actions 재실행 결과**:
+  - `build-phone-agent` run `51678202489` **success** — verify(155 tests · Python 15+7 · blocked 42 · debug APK) / release(서명 경로 전 스텔 success)
+  - `android-build` run `51678202480`(v0.1.3) · `51678199286`(main) success
+- **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.3
+  - `phone-agent-v0.1.3.apk` **4,354,945 B** · sha256 **`19f61a39062b598b4e0b90483d10aa6414a0859036619fd24a2cc57b04854c27`** (`SHA256SUMS.txt` 일치) · versionCode `4` / versionName `0.1.3`
+  - `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme v2 · Signer #1 cert SHA-256 **`4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8`**(v0.1.1/v0.1.2 와 동일 전용 키)
+  - `aapt2 dump permissions` → REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 포함 · **SYSTEM_ALERT_WINDOW 없음**
+  - CI 아티팩트 `phone-agent-site-bundle/version.json` → `build_status=released` · `latest_version=0.1.3` · `version_code=4` · `apk.sha256=19f61a39…4c27` · `size_bytes=4354945` · `release_notes` v0.1.3 → `work/phone-agent-app-v1/ci-artifacts/v0.1.3-release/`
+- **`/phone-agent/` 공개 갱신**: `resync_staging.py` → 번들 `version.json` 반영 → `deploy_phone_agent_site.py --confirm-public` → deployment `https://efe6d4f2.ai-chatroom-download.pages.dev`
+  - 라이브 `https://ai-chatroom-download.pages.dev/phone-agent/version.json` → `0.1.3` · code `4` · `build_status=released` · `tag v0.1.3` · sha256 `19f61a39…` · size 4,354,945 · `/phone-agent/` 200(새 자동 권한 안내·배터리 예외 권한 문구 반영)
+  - 루트 `/version.json`(피클과 아이들 **v1.0.6**) sha256 `e6e713c9e91b98062c96b4da5c2f1457e1017a0221d4e7b8800f49303febaeb0` **배포 전·후 동일** · `validate_phone_agent_site.py --require-released` OK(라이브 30파일 바이트 동일 · `_headers` 규칙 1건)
+- **실기기 검증(선택)**: 미실시 — 07:03 SM_S928N Wi‑Fi 끊김(사용자 확인)으로 adb offline 상태. 기기 재연결 시 `adb install -r phone-agent-v0.1.3.apk` 후 첫 실행 자동 권한 순서·홈 배너를 `run_device_qa.py` 로 확인.
+
 ## v0.1.2 — SM_S928N 실기기 설치·권한·아일랜드 위치 보정 (2026-12-25 새벽)
 
 실기기: **SM_S928N (Galaxy S24 Ultra · Android 17 / API 37 / One UI 9.0 · 1440×3120 · density 3.75 · 600dpi)** · `adb -s 100.90.131.121:46105`(PC 메인 경유).
