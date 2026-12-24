@@ -53,6 +53,21 @@ class AllowlistGuardTest {
     }
 
     @Test
+    fun configEntriesAreWellFormedUniqueAndStreamLoadMatchesAsset() {
+        val all = config.packages.map { it.packageName } + config.systemHardBlock.map { it.packageName }
+        assertTrue(all.all { it.isNotBlank() && it.contains('.') })
+        assertEquals("패키지명 중복 0", all.size, all.toSet().size)
+        assertTrue(config.sensitiveKeywords.all { it.isNotBlank() })
+        assertTrue(config.packages.none { it.packageName in config.hardBlockedPackages })
+        // InputStream 로더 경로(앱 시작시 assets.open)도 같은 결과를 낸다
+        val viaStream = javaClass.classLoader!!.getResourceAsStream("blocked_packages_kr.json")!!
+            .use { BlockedConfigLoader.load(it).getOrThrow() }
+        assertEquals(config.packages.size, viaStream.packages.size)
+        assertEquals(config.blockedPackages, viaStream.blockedPackages)
+        assertEquals(config.hardBlockedPackages, viaStream.hardBlockedPackages)
+    }
+
+    @Test
     fun brokenOrMissingConfigFailsClosed() {
         assertTrue(BlockedConfigLoader.parse("{ not json").isFailure)
         assertTrue(BlockedConfigLoader.parse("{}").isFailure)

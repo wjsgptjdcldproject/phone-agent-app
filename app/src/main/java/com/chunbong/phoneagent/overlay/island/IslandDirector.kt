@@ -43,6 +43,14 @@ class IslandDirector(
 
     fun configure(config: IslandConfig) {
         this.config = config.clamped()
+        IslandColors.applyLook(
+            glassStrong = this.config.glassStrong,
+            accent = this.config.accent,
+            accent2 = this.config.accent2,
+            down = this.config.down,
+            up = this.config.up,
+            ink = this.config.ink,
+        )
         Spring.setPace(this.config.motionSpeedPercent / 100f)
         metrics.applySize(this.config.heightPercent, this.config.maxWidthDp)
         scene.avatarRing = this.config.avatarRing

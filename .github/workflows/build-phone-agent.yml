@@ -1,0 +1,179 @@
+name: build-phone-agent
+
+# 📱 [폰-에이전트-앱] (com.chunbong.phoneagent) — 4단계 릴리스 빌드 초안
+#  · 독립 저장소 wjsgptjdcldproject/phone-agent-app 전용 · 「피클과 아이들」 (com.chunbong.aichatroom) 과 절대 공유하지 않는다
+#  · verify: 단위 테스트(앱 147) + 브리지/실행기(15+7) + 차단 목록·워크플로 검증 + debug APK
+#  · release(v* 태그): 전용 키로 서명한 릴리스 APK → SHA-256 → apksigner 검증 → GitHub Release
+#                     → /phone-agent/version.json 생성 → 사이트 번들 아티팩트(수동 배포용)
+#  · NEVER_DEPLOY_LIVE — 이 워크플로는 ai-chatroom-download.pages.dev 를 자동 배포하지 않는다.
+#    공개 반영은 혜성 님 승인 후 수동(wrangler pages deploy, public/ 전체 업로드 · 루트 /version.json 해시 전후 대조).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '릴리스 버전 X.Y.Z (태그가 아닌 수동 실행 시 필수)'
+        required: false
+        default: ''
+      build_release:
+        description: '수동 실행에서도 서명 릴리스 빌드까지 수행'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Verify blocked config + workflow drafts (Python)
+        run: |
+          python3 scripts/verify_blocked_config.py --repo-dir .
+          python3 scripts/validate_workflows.py --dir .github/workflows
+
+      - name: Unit tests (Kotlin · 147)
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: Bridge / exec unit tests (Python · 15 + 7)
+        run: |
+          python3 -m unittest discover -s bridge/tests -v
+          python3 -m unittest discover -s exec/tests -v
+
+      - name: Assemble debug APK
+        run: ./gradlew assembleDebug --console=plain
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phone-agent-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Resolve release version from tag
+        id: ver
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "릴리스 $VERSION (${GITHUB_REF_NAME})"
+
+      - name: Decode release keystore (전용 키 — 피클과 아이들 키 재사용 금지)
+        env:
+          PHONE_AGENT_KEYSTORE_BASE64: ${{ secrets.PHONE_AGENT_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PHONE_AGENT_KEYSTORE_BASE64" ]; then
+            echo "::error::PHONE_AGENT_KEYSTORE_BASE64 secret is missing"; exit 1
+          fi
+          echo "$PHONE_AGENT_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/phone-agent-release.jks"
+          chmod 600 "$RUNNER_TEMP/phone-agent-release.jks"
+          echo "PHONE_AGENT_KEYSTORE=$RUNNER_TEMP/phone-agent-release.jks" >> "$GITHUB_ENV"
+
+      - name: Assemble signed release APK (R8 + resource shrink)
+        env:
+          PHONE_AGENT_KEYSTORE_PASSWORD: ${{ secrets.PHONE_AGENT_KEYSTORE_PASSWORD }}
+          PHONE_AGENT_KEY_ALIAS: ${{ secrets.PHONE_AGENT_KEY_ALIAS }}
+          PHONE_AGENT_KEY_PASSWORD: ${{ secrets.PHONE_AGENT_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Rename release APK, write SHA-256, verify signature
+        id: apk
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          SRC="$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)"
+          mkdir -p dist
+          cp "$SRC" "dist/phone-agent-v${VERSION}.apk"
+          (cd dist && sha256sum "phone-agent-v${VERSION}.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "dist/phone-agent-v${VERSION}.apk"
+          echo "apk=dist/phone-agent-v${VERSION}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Generate /phone-agent/version.json (isolated from root version.json)
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          python3 scripts/generate_version_json.py \
+            --version "$VERSION" \
+            --version-code "${{ steps.ver.outputs.version_code }}" \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --apk "dist/phone-agent-v${VERSION}.apk" \
+            --released-at "$(date -u +%Y-%m-%d)" \
+            --status released \
+            --out site-bundle/phone-agent/version.json
+          python3 scripts/validate_phone_agent_site.py --manifest-only site-bundle/phone-agent/version.json --require-released
+
+      - name: Create GitHub Release (tag only)
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            dist/phone-agent-v*.apk
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+
+      - name: Upload /phone-agent/ site bundle for MANUAL deploy (NEVER_DEPLOY_LIVE)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phone-agent-site-bundle
+          path: site-bundle/phone-agent/version.json
+          if-no-files-found: error
+
+      # NEVER_DEPLOY_LIVE: 아래 배포는 자동화하지 않는다.
+      # 공개 순서(혜성 님 승인 후 수동):
+      #  1) ai-chatroom-download-site/public/phone-agent/** 와 _headers 1규칙 반영
+      #  2) python3 scripts/validate_phone_agent_site.py --site-dir ... --live-public ... --require-released
+      #  3) wrangler pages deploy (public/ 전체) → 루트 /version.json sha256 전후 동일 확인

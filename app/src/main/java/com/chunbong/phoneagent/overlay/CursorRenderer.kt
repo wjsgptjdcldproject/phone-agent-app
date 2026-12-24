@@ -29,11 +29,16 @@ class CursorRenderer(private val context: Context) {
         if (!style.startsWith("avatar:")) return null
         if (cache.containsKey(style)) return cache[style]
         val member = runCatching { AgentMember.valueOf(style.removePrefix("avatar:")) }.getOrNull()
-        val resName = member?.avatarResName ?: return null
-        val id = context.resources.getIdentifier(resName, "drawable", context.packageName)
-        val bmp = if (id != 0) runCatching { BitmapFactory.decodeResource(context.resources, id) }.getOrNull() else null
+        // R.drawable 직접 참조 — 릴리스 리소스 축소에서도 공식 아바타 7종이 남는다.
+        val bmp = member?.let { runCatching { BitmapFactory.decodeResource(context.resources, it.avatarResId) }.getOrNull() }
         cache[style] = bmp
         return bmp
+    }
+
+    /** 공식 아바타 멤버 컬러 링(8명 체제 · 클로드 1호·2호는 같은 테라코타). */
+    private fun memberRing(style: String): Int {
+        val member = runCatching { AgentMember.valueOf(style.removePrefix("avatar:")) }.getOrNull() ?: return AgentMember.DEFAULT.ringColor.toInt()
+        return member.ringColor.toInt()
     }
 
     fun drawCursor(canvas: Canvas, style: String, sizePx: Float, cx: Float, cy: Float, alpha: Float) {
@@ -47,8 +52,11 @@ class CursorRenderer(private val context: Context) {
             avatarPaint.alpha = (a * 255f).toInt()
             canvas.drawBitmap(bmp, null, RectF(cx - r, cy - r, cx + r, cy + r), avatarPaint)
             canvas.restoreToCount(save)
-            // 춘봉 초록 링
-            stroke.color = withAlpha(0xFF4ADE80.toInt(), a)
+            // 멤버 컬러 링 + Aurora 발광 헤일로
+            val ringColor = memberRing(style)
+            fill.color = withAlpha(ringColor, a * 0.22f)
+            canvas.drawCircle(cx, cy, r + 2.5f * density, fill)
+            stroke.color = withAlpha(ringColor, a)
             stroke.strokeWidth = 2f * density
             canvas.drawCircle(cx, cy, r - density, stroke)
             return

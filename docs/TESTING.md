@@ -1,5 +1,32 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## 0. 3단계 2차 보완 + Aurora Glass + 4단계 배포 준비 (2026-12-24 밤)
+
+| 검증 | 명령 | 결과 |
+|---|---|---|
+| 단위 테스트 | `./gradlew testDebugUnitTest` | **147 tests, 0 failed** (1차 120 + 신규 27: QrDecoderTest 5 · HelloPayloadTest 3 · NodeTargetTest 5 · AvatarResourcesTest 2 · StopSnapIslandTest +1 · AllowlistGuardTest +1 · AuroraLooksTest 4 · GlassThemeSpecTest 6) |
+| 디버그 APK | `./gradlew assembleDebug` | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-debug.apk` (**31,177,335B** · 31.2MB) · versionCode 2 / 0.1.1 |
+| 릴리스(난독화 R8·리소스 축소) | `./gradlew assembleRelease` (로컬은 lintVital 제외) | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-release-unsigned.apk` (**4,292,153B** · 4.3MB) · `aapt2 dump resources` 에서 공식 아바타 7종 잔존 확인 |
+| lint | `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 74 (1차 82 → 감소: Deprecated/Lint 경고 정리) |
+| APK 권한 | `aapt2 dump permissions app-debug.apk` | INTERNET · ACCESS_NETWORK_STATE · FOREGROUND_SERVICE · FOREGROUND_SERVICE_SPECIAL_USE · POST_NOTIFICATIONS · CAMERA · USE_BIOMETRIC(+FINGERPRINT) — **SYSTEM_ALERT_WINDOW 없음** |
+| 브리지/실행기 | `python3 -m unittest discover -s bridge/tests` · `-s exec/tests` | **15 OK · 7 OK** |
+| 차단 목록 | `python3 scripts/verify_blocked_config.py` | OK · 35/8/14 · asset == 테스트 사본 · sha256 `24d95c0f…` |
+| 워크플로 초안 | `python3 scripts/validate_workflows.py` | OK · 2개 · 액션 전부 커밋 SHA 고정 · 라이브 자동 배포 0 |
+| 사이트 분리 | `python3 scripts/validate_phone_agent_site.py` | OK · 라이브 24파일 바이트 동일 · 추가 4파일 전부 `phone-agent/` · `_headers` 1규칙 · 루트 version.json sha256 동일 |
+| 프리뷰 캡처 | `work/phone-agent-download-site/scripts/shoot_preview.py` | 4장(desktop/mobile × aurora/daylight) · 콘솔 에러 0 · 가로 넘침 0 |
+| 토큰 렌더 프리뷰 | `scripts/shoot_ui_preview.py` | `shots/app_home_aurora_390x844.png` · `app_home_daylight_390x844.png` · `app_theme_aurora_390x844.png` (에뮬레이터 없음 — 실제 Compose 렌더 아님) |
+
+### 2차 보완 내역(코드)
+- **QR 카메라 스캔**: `ui/QrDecoder.kt`(ZXing core · 0/90/180/270 회전 왕복 테스트) + `ui/QrScannerScreen.kt`(CameraX Preview + ImageAnalysis · 권한 거부 시 수동/붙여넣기 대체).
+- **hello 1회용 페어 코드**: `net/HelloPayload.kt` · `ReverseWssClient.pairCodeProvider` · `AgentController.savePendingPairCode/loadPendingPairCode`(Keystore 암호화 · TTL 120초 · AUTHENTICATED 후 삭제).
+- **리버스 WSS 자동 재연결/Doze**: `connect()` 중복 소켓 정리 · `reconnectNow()` · 옛 소켓 콜백 무시(소켓 동일성 검사) · `ConnectivityManager.NetworkCallback`(네트워크 복귀 시 즉시 재연결) · 설정 변경(재페어링) 시 클라이언트 재생성.
+- **tap_node 번호(index)**: `engine/NodeTarget.kt` — index 우선 → text/contentDescription 정확→부분 → 좌표(하위 호환).
+- **STOP 3위치 스냅**: `touchRadiusPx` 연산자 우선순위 버그(`density ?: 0f * 24f`) 수정 → `Guardrails.STOP_TOUCH_RADIUS_DP(24dp)`·`STOP_RIPPLE_RADIUS_DP(44dp)` × density · 카드 펼침 전 규칙 2(`planStopForCardExpansion`) 를 `AgentController.onActionEvent` 에 연결(우상단 STOP → 우하단→좌하단 이동, 둘 다 막히면 카드만 접음).
+- **공식 AI 아바타 7종**: `AgentMember.avatarResId`(R.drawable 직접 참조) + `res/raw/keep.xml` → R8 리소스 축소에서도 7종 보존(릴리스 APK 실확인). 커서 링은 멤버별 컬러 링 + 발광 헤일로.
+- **차단 목록 로드 검증**: `status` 응답에 `blocked_loaded/blocked_count/hard_blocked_count/keyword_count` · 설정 탭·권한 탭에 로드 상태 표시 · `scripts/verify_blocked_config.py` · 테스트 1건 추가.
+- **삼성 Play Protect 2단 온보딩 UI**: 권한 탭 맨 위 2단계 카드(`자세히 → 그래도 설치 → 설치` / `보안 위험 자동 차단 잠시 OFF → 설치 → 다시 ON` + `adb install` 대체) · 보안 설정 열기 버튼 · 다운로드 페이지 동일 안내.
+- **Aurora Glass 디자인**(혜성 님 20:57·21:01 지시): `ui/GlassTheme.kt` 5 Look 토큰 · `AuroraBackground` · `GlassCard` · `LookChipRow` · 하단 플로팅 탭 바(60.dp · 4탭 `홈·제어/보안·아일랜드/커서·테마/설정`) · 아일랜드/커서/STOP 오버레이 토큰 연동(`IslandColors.applyLook` · `StopWindow colorProvider`) · WCAG 대비 테스트.
+
 ## 1. 이번 1차 구현에서 실제 실행한 검증 (2026-12-24)
 
 도구: Linux 작업실 · Temurin JDK 17.0.21.1 · Gradle 8.11.1 · Android SDK platform 35 / build-tools 35.0.0 · Kotlin 2.0.21 · AGP 8.7.3.

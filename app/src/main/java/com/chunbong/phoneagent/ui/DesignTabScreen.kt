@@ -1,6 +1,9 @@
 package com.chunbong.phoneagent.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.overlay.ThemeModel
 import com.chunbong.phoneagent.overlay.ThemePresets
+import com.chunbong.phoneagent.overlay.withLook
 import com.chunbong.phoneagent.overlay.island.ActionPhrases
 import com.chunbong.phoneagent.overlay.island.AgentMember
 import com.chunbong.phoneagent.service.AgentController
@@ -72,15 +78,15 @@ fun DesignTabScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 미리보기 캔버스(간단 버전)
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0B0C)), shape = RoundedCornerShape(28.dp)) {
+        GlassCard(strong = true, shape = RoundedCornerShape(28.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("미리보기", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                Text("미리보기", color = LocalAurora.current.ink3Color, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    modifier = Modifier.background(Color(0xFF141416), RoundedCornerShape(15.dp)).padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.background(Color(0xE6141730), RoundedCornerShape(15.dp)).padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("●", color = Color(0xFF4ADE80), fontSize = 14.sp)
+                    Text("●", color = LocalAurora.current.upColor, fontSize = 14.sp)
                     Spacer(Modifier.padding(start = 6.dp))
                     Text(previewText, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -89,7 +95,15 @@ fun DesignTabScreen(
             }
         }
 
-        SectionTitle("테마 프리셋")
+        SectionTitle("화면 테마 — Aurora Glass Look (대시보드와 동일 5종)")
+        LookChipRow(
+            currentId = theme.lookId,
+            onPick = { l -> onThemeChanged(theme.withLook(l.id)) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("오로라 · 데이라이트 · 선셋 · 라군 · 그래파이트 (선택 즉시 전체 화면·아일랜드·STOP 에 적용)", fontSize = 11.sp, color = LocalAurora.current.ink3Color)
+
+        SectionTitle("테마 프리셋 · 오버레이 강조색")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             val labels = listOf(
                 ThemePresets.PICKLE_FRIENDS to "피클과 아이들",
@@ -100,9 +114,9 @@ fun DesignTabScreen(
             labels.forEach { (preset, name) ->
                 val selected = theme.presetId == preset.presetId
                 if (selected) {
-                    Button(onClick = { onThemeChanged(preset.copy(island = theme.island)) }, shape = RoundedCornerShape(14.dp)) { Text(name, fontSize = 12.sp) }
+                    Button(onClick = { onThemeChanged(preset.copy(island = theme.island).withLook(theme.lookId)) }, shape = RoundedCornerShape(14.dp)) { Text(name, fontSize = 12.sp) }
                 } else {
-                    OutlinedButton(onClick = { onThemeChanged(preset.copy(island = theme.island)) }, shape = RoundedCornerShape(14.dp)) { Text(name, fontSize = 12.sp) }
+                    OutlinedButton(onClick = { onThemeChanged(preset.copy(island = theme.island).withLook(theme.lookId)) }, shape = RoundedCornerShape(14.dp)) { Text(name, fontSize = 12.sp) }
                 }
             }
         }
@@ -113,14 +127,14 @@ fun DesignTabScreen(
         }
 
         SectionTitle("커서 아이콘 (공식 AI 아바타 7종 · 8명)")
-        Text("점 · 링 · 십자 · 업로드 + AI 아바타", fontSize = 12.sp, color = PickleColors.InkMuted)
+        Text("점 · 링 · 십자 · 업로드 + AI 아바타", fontSize = 12.sp, color = LocalAurora.current.ink2Color)
         AgentMember.values().forEach { member ->
             val style = "avatar:${member.name}"
             val selected = theme.cursorStyle == style
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column {
                     Text("${member.displayName}  (${style})", fontSize = 14.sp)
-                    Text("링 #${"%06X".format(member.ringColor and 0xFFFFFF)}", fontSize = 11.sp, color = PickleColors.InkMuted)
+                    Text("링 #${"%06X".format(member.ringColor and 0xFFFFFF)}", fontSize = 11.sp, color = LocalAurora.current.ink2Color)
                 }
                 if (selected) Button(onClick = {}) { Text("선택됨") } else OutlinedButton(onClick = { onThemeChanged(theme.copy(cursorStyle = style)) }) { Text("고르기") }
             }
@@ -204,7 +218,7 @@ fun DesignTabScreen(
             singleLine = true,
             isError = !ActionPhrases.validateTemplate(currentTapTemplate),
         )
-        Text("기본 문구: " + ActionPhrases.DEFAULT_TEMPLATES.entries.joinToString(" / ") { "${it.key}=${it.value}" }, fontSize = 11.sp, color = PickleColors.InkMuted)
+        Text("기본 문구: " + ActionPhrases.DEFAULT_TEMPLATES.entries.joinToString(" / ") { "${it.key}=${it.value}" }, fontSize = 11.sp, color = LocalAurora.current.ink2Color)
 
         Spacer(Modifier.height(24.dp))
     }
@@ -212,15 +226,15 @@ fun DesignTabScreen(
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PickleColors.Ink)
+    Text(text, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
 }
 
 @Composable
 private fun LabeledSlider(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, fontSize = 13.sp, color = PickleColors.InkMuted)
-            Text(valueText, fontSize = 13.sp, color = PickleColors.Ink, fontWeight = FontWeight.Medium)
+            Text(label, fontSize = 13.sp, color = LocalAurora.current.ink2Color)
+            Text(valueText, fontSize = 13.sp, color = LocalAurora.current.inkColor, fontWeight = FontWeight.Medium)
         }
         Slider(value = value, onValueChange = onChange, valueRange = range)
     }

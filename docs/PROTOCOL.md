@@ -27,7 +27,7 @@
 
 - 페어링 전 첫 연결: `params.code` 에 1회용 페어 코드(TTL 120초)를 함께 보내 브리지가 토큰 해시·지문을 저장한다
   (`BridgeCore.complete_pairing`). 토큰 원문은 브리지에 저장하지 않는다(SHA-256 해시만).
-  *(폰 앱의 `hello` 프레임에 `code` 를 싣는 부분은 2차 보완 — 현재 `PairingPayload`·`pairManual` 이 지문·코드 유효성(TTL 120초)을 검증하고 토큰을 Keystore 에 저장한다.)*
+  **구현(3단계 2차)**: `ReverseWssClient` → `HelloPayload.params(token, device, caps, pairCode)` 가 `PairingPayload`/`pairManual` 로 저장한 1회용 코드(Keystore 암호화 · 만료 시각 검사)를 `code`(대문자)로 싣는다. 브리지가 AUTHENTICATED 를 돌려주면 폰은 저장된 코드를 지운다. 이미 페어링된 뒤에는 `code` 키를 보내지 않는다(토큰 해시로만 인증).
 - 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체.
 - 실패 잠금: 5회/60초 → 5분. **토큰 인증 실패만** 집계(`AuthGate`). 중복 연결 거부·네트워크 오류는 미산입.
 
@@ -41,11 +41,11 @@
 | method | params | 응답 `result` | 비고 |
 |---|---|---|---|
 | `hello` | version, token, device, caps, (code) | accepted | 인증 |
-| `status` | — | state, link, version, protocol, allowlist_count, screen, paired | 상태 |
+| `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count | 상태 |
 | `tree` | — | nodes(요약 JSON 문자열), truncated | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 |
 | `screenshot` | — | mime, data(base64 JPEG ≤720px) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
-| `tap_node` | text 또는 x,y | 같음 | text 일치 노드 중심 |
+| `tap_node` | index (번호 · `tree` 응답의 `i`) 또는 text 또는 x,y | 같음 | **index 우선** → 텍스트(정확→부분 · text/contentDescription) → 좌표(하위 호환). 경계 0 노드·범위 밖 index 는 `node_not_found` (`NodeTarget`) |
 | `long_press` | x, y, duration_ms | 같음 | |
 | `swipe` | x, y, x2, y2, duration_ms | 같음 | |
 | `type_text` | text | 같음 | 아일랜드 문구는 항상 `검색창에 입력 중…`(내용 미표시) |

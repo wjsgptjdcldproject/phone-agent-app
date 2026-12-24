@@ -24,7 +24,10 @@ import kotlin.math.min
  * 고정 3위치(우하단 기본 → 좌하단 → 우상단)만 쓰며 자유 이동·드래그는 없다.
  * 아일랜드·유리판보다 **나중에 add** 되어 z 순서가 위다.
  */
-class StopButtonView(context: Context) : View(context) {
+class StopButtonView(
+    context: Context,
+    private val colorProvider: () -> Int = { 0xFFFF5A6E.toInt() },
+) : View(context) {
     private val density: Float = context.resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -49,10 +52,15 @@ class StopButtonView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = height / 2f
         val r = min(width, height) / 2f - 2f * density
-        // 붉은 원 · 흰 테두리 · STOP 글자
-        fill.color = 0xE6FF3B30.toInt()
+        // Aurora Glass STOP — 선택 테마 down 색 발광 할로 + 반투명 링 + 흰 테두리 + STOP 글자
+        val c = colorProvider()
+        fill.color = (0x40 shl 24) or (c and 0x00FFFFFF)
+        canvas.drawCircle(cx, cy, r + 3.5f * density, fill)
+        fill.color = (0x66 shl 24) or (c and 0x00FFFFFF)
+        canvas.drawCircle(cx, cy, r + 1.5f * density, fill)
+        fill.color = (0xF2 shl 24) or (c and 0x00FFFFFF)
         canvas.drawCircle(cx, cy, r, fill)
-        stroke.color = 0x66FFFFFF
+        stroke.color = 0x8CFFFFFF.toInt()
         stroke.strokeWidth = 1.5f * density
         canvas.drawCircle(cx, cy, r - stroke.strokeWidth / 2f, stroke)
         val fm = label.fontMetrics
@@ -98,6 +106,7 @@ class StopWindowController(
     private val service: AccessibilityService,
     private val plannerProvider: () -> StopSnapPlanner?,
     private val onStop: () -> Unit,
+    private val colorProvider: () -> Int = { 0xFFFF5A6E.toInt() },
 ) {
     private val windowManager: WindowManager = service.getSystemService(WindowManager::class.java)
     private var view: StopButtonView? = null
@@ -119,7 +128,9 @@ class StopWindowController(
         if (attached) return
         val planner = plannerProvider() ?: return
         val rect = planner.rectFor(position)
-        val v = view ?: StopButtonView(service).also {
+        val v = view ?: StopButtonView(service) {
+            colorProvider()
+        }.also {
             it.onStopPressed = {
                 cancelReturnToDefault()
                 onStop()

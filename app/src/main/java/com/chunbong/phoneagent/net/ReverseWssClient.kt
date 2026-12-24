@@ -4,8 +4,6 @@ import android.os.Build
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RpcRequest
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -36,6 +34,8 @@ class ReverseWssClient(
     private val port: Int = PcBridgeSpec.DEFAULT_PORT,
     private val pinnedSha256: String,
     private val tokenProvider: () -> String?,
+    /** 최초 페어링의 1회용 페어 코드(TTL 120초) — 있으면 hello 의 `code` 로 보낸다. */
+    private val pairCodeProvider: () -> String? = { null },
     private val onFrame: (String) -> Unit,
     private val onState: (LinkState) -> Unit = {},
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -50,6 +50,7 @@ class ReverseWssClient(
 
     private var ws: WebSocket? = null
     private var attempt: Int = 0
+    @Volatile
     private var stopped: Boolean = true
     private var retryTask: ScheduledFuture<*>? = null
     private var authSentAt: Long = 0L
@@ -75,8 +76,32 @@ class ReverseWssClient(
         }
         stopped = false
         attempt = 0
+        retryTask?.cancel(false)
+        retryTask = null
+        // 이전 소켓이 남아 있으면 정리한 뒤 새로 연다(중복 소켓 0).
+        val previous = ws
+        ws = null
+        runCatching { previous?.cancel() }
         openSocket()
     }
+
+    /**
+     * 즉시 재연결(네트워크 복귀·화면 켜짐·잠금 해제) — 백오프 대기를 건너뛰고 새 소켓을 연다.
+     * Doze 로 끊긴 세션을 화면이 켜지는 순간 되살리는 용도. stopped(OFF)면 아무것도 하지 않는다.
+     */
+    fun reconnectNow() {
+        if (stopped) return
+        retryTask?.cancel(false)
+        retryTask = null
+        attempt = 0
+        val previous = ws
+        ws = null
+        runCatching { previous?.cancel() }
+        openSocket()
+    }
+
+    /** 지금 재연결 대기 중인가(진단·UI 용). */
+    fun isWaitingReconnect(): Boolean = state == LinkState.RECONNECT_WAIT
 
     /** 인증된 연결로 프레임을 보낸다(응답 전용 — 명령 큐 없음). */
     fun send(text: String): Boolean {
@@ -114,12 +139,12 @@ class ReverseWssClient(
                 webSocket.close(4001, "no_token")
                 return
             }
-            val params = buildJsonObject {
-                put("version", JsonPrimitive(PcBridgeSpec.PROTOCOL_VERSION))
-                put("token", JsonPrimitive(token))
-                put("device", JsonPrimitive("${Build.MANUFACTURER} ${Build.MODEL}".trim()))
-                put("caps", JsonPrimitive("tap,long_press,swipe,type_text,key,open_app,screenshot,tree"))
-            }
+            val params = HelloPayload.params(
+                token = token,
+                device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                caps = "tap,long_press,swipe,type_text,key,open_app,screenshot,tree",
+                pairCode = pairCodeProvider(),
+            )
             val hello = RpcRequest(id = HELLO_ID, method = "hello", params = params)
             authSentAt = System.currentTimeMillis()
             webSocket.send(Protocol.encodeRequest(hello))
@@ -155,12 +180,14 @@ class ReverseWssClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (ws === webSocket) ws = null
+            if (ws !== webSocket) return // 이미 교체·정리된 옛 소켓의 콜백은 무시
+            ws = null
             scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (ws === webSocket) ws = null
+            if (ws !== webSocket) return
+            ws = null
             scheduleReconnect()
         }
     }

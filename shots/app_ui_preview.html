@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>폰-에이전트-앱 Compose 토큰 렌더 프리뷰 (에뮬레이터 없음)</title>
+<style>
+:root, html[data-look="aurora"] { --base:#070A18; --l1:#5B4BFF; --l2:#13B8D6; --l3:#D9468F; --glass:rgba(22,26,52,.42); --glassStrong:rgba(16,19,40,.58); --rim:rgba(255,255,255,.12); --edge:rgba(255,255,255,.22); --shadow:rgba(2,3,14,.55); --ink:#F4F5FF; --ink2:rgba(228,231,255,.66); --ink3:rgba(228,231,255,.40); --line:rgba(255,255,255,.08); --well:rgba(255,255,255,.06); --accent:#8C7DFF; --accent2:#3DD6F0; --accent3:#FF6FB1; --accent4:#FFC25C; --up:#34D399; --down:#FF5A6E; }
+html[data-look="daylight"] { --base:#E9EEF9; --l1:#9FB4FF; --l2:#FFC2DD; --l3:#9BE3F2; --glass:rgba(255,255,255,.52); --glassStrong:rgba(255,255,255,.68); --rim:rgba(255,255,255,.85); --edge:#FFFFFF; --shadow:rgba(40,52,110,.16); --ink:#0D1226; --ink2:rgba(13,18,38,.62); --ink3:rgba(13,18,38,.40); --line:rgba(13,18,38,.07); --well:rgba(13,18,38,.05); --accent:#4F46E5; --accent2:#0EA5E9; --accent3:#EC4899; --accent4:#F59E0B; --up:#16A34A; --down:#E11D48; }
+html[data-look="sunset"] { --base:#130A0F; --l1:#FF6A3D; --l2:#C2337A; --l3:#6D3CE0; --glass:rgba(44,20,30,.42); --glassStrong:rgba(34,15,24,.60); --rim:rgba(255,228,214,.13); --edge:rgba(255,228,214,.24); --shadow:rgba(10,2,6,.55); --ink:#FFF4EE; --ink2:rgba(255,236,226,.66); --ink3:rgba(255,236,226,.40); --line:rgba(255,236,226,.08); --well:rgba(255,236,226,.06); --accent:#FF8A4C; --accent2:#FFC163; --accent3:#FF5C9A; --accent4:#B48CFF; --up:#4ADE80; --down:#FF4D5E; }
+html[data-look="lagoon"] { --base:#E4F2F1; --l1:#7EE3D0; --l2:#9CC9FF; --l3:#E7F59A; --glass:rgba(255,255,255,.50); --glassStrong:rgba(255,255,255,.66); --rim:rgba(255,255,255,.85); --edge:#FFFFFF; --shadow:rgba(18,74,70,.15); --ink:#08201E; --ink2:rgba(8,32,30,.62); --ink3:rgba(8,32,30,.40); --line:rgba(8,32,30,.07); --well:rgba(8,32,30,.05); --accent:#0E8F82; --accent2:#2F7CF6; --accent3:#E2683C; --accent4:#9A62F0; --up:#15A34A; --down:#DC2F45; }
+html[data-look="graphite"] { --base:#0A0B0D; --l1:#2B3A55; --l2:#1F4FA8; --l3:#3A3F48; --glass:rgba(38,40,46,.42); --glassStrong:rgba(28,30,35,.62); --rim:rgba(255,255,255,.10); --edge:rgba(255,255,255,.20); --shadow:rgba(0,0,0,.60); --ink:#F5F5F7; --ink2:rgba(235,235,245,.62); --ink3:rgba(235,235,245,.38); --line:rgba(255,255,255,.07); --well:rgba(255,255,255,.06); --accent:#0A84FF; --accent2:#64D2FF; --accent3:#BF5AF2; --accent4:#FFD60A; --up:#30D158; --down:#FF453A; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--base); color: var(--ink); font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; overflow: hidden; }
+.bg { position: fixed; inset: 0; pointer-events: none; }
+.bg i { position: absolute; border-radius: 50%; }
+.bg .a { width: 95vmax; height: 95vmax; left: -18vmax; top: -30vmax; background: radial-gradient(closest-side, var(--l1), transparent); opacity: .42; }
+.bg .b { width: 85vmax; height: 85vmax; right: -26vmax; top: -20vmax; background: radial-gradient(closest-side, var(--l2), transparent); opacity: .34; }
+.bg .c { width: 90vmax; height: 90vmax; left: -20vmax; bottom: -30vmax; background: radial-gradient(closest-side, var(--l3), transparent); opacity: .30; }
+.app { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; gap: 9px; padding: 14px 16px 6px 18px; }
+.tile { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: #fff; font-weight: 800; background: linear-gradient(135deg, var(--accent), var(--accent2), var(--accent3)); }
+.title { font-size: 20px; font-weight: 800; line-height: 1.15; }
+.sub { font-size: 10.5px; color: var(--ink3); }
+.spacer { flex: 1; }
+.pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 8px; font-size: 11px; font-weight: 700; color: var(--up); background: color-mix(in srgb, var(--up) 18%, transparent); border: 1px solid color-mix(in srgb, var(--up) 35%, transparent); }
+main { flex: 1; overflow: hidden; padding: 4px 16px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.ring { width: 168px; height: 168px; border-radius: 50%; display: grid; place-items: center; margin-top: 2px;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--up) 30%, transparent), var(--glassStrong));
+  border: 2px solid color-mix(in srgb, var(--up) 85%, transparent);
+  box-shadow: 0 0 42px -8px color-mix(in srgb, var(--up) 70%, transparent); }
+.ring .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--up); box-shadow: 0 0 0 4px color-mix(in srgb, var(--up) 24%, transparent); margin: 0 auto 8px; }
+.ring .big { font-size: 30px; font-weight: 800; text-align: center; line-height: 1.1; }
+.ring .lbl { font-size: 13px; color: var(--ink2); text-align: center; margin-top: 2px; }
+.row { display: flex; gap: 10px; }
+.btn { height: 44px; padding: 0 16px; border-radius: 16px; font-weight: 700; font-size: 13.5px; display: inline-flex; align-items: center; }
+.btn.p { color: #fff; background: var(--accent2); }
+.btn.g { color: var(--ink); border: 1px solid var(--rim); background: var(--well); }
+.glass { width: 100%; border-radius: 22px; padding: 14px 16px; background: var(--glass); background-image: linear-gradient(var(--glass), var(--glass)), linear-gradient(var(--edge), var(--rim)); background-origin: border-box; background-clip: padding-box, border-box; border: 1px solid transparent; box-shadow: inset 0 1px 0 0 var(--edge), 0 24px 48px -24px var(--shadow); }
+.srow { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 4px 0; }
+.srow span:first-child { color: var(--ink2); }
+.srow span:last-child { font-weight: 600; text-align: right; }
+.up { color: var(--up); } .cyan { color: var(--accent2); } .amber { color: var(--accent4); }
+.stop { width: 100%; height: 60px; border-radius: 22px; display: grid; place-items: center; color: #fff; font-size: 20px; font-weight: 800; background: var(--down); box-shadow: 0 0 34px -6px color-mix(in srgb, var(--down) 80%, transparent); }
+.hint { font-size: 11.5px; color: var(--ink3); text-align: center; }
+.isle { display: flex; align-items: center; gap: 8px; background: var(--glassStrong); border: 1px solid transparent; background-image: linear-gradient(var(--glassStrong), var(--glassStrong)), linear-gradient(var(--accent), var(--accent2)); background-origin: border-box; background-clip: padding-box, border-box; border-radius: 15px; padding: 6px 12px; font-size: 13px; font-weight: 600; color: #fff; }
+.isle .d { width: 12px; height: 12px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent2) 25%, transparent); }
+.tabbar { height: 60px; margin: 8px 16px 12px; border-radius: 22px; background: linear-gradient(rgba(255,255,255,.10), transparent), var(--glassStrong); border: 1px solid transparent; background-origin: border-box; background-clip: padding-box, border-box; box-shadow: inset 0 1px 0 var(--edge), 0 18px 36px -18px var(--shadow); display: flex; align-items: center; padding: 4px; gap: 4px; }
+.tab { flex: 1; height: 52px; border-radius: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; color: var(--ink2); }
+.tab.on { background: var(--well); border: 1px solid var(--edge); color: var(--ink); font-weight: 800; }
+.tab i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); margin-bottom: 3px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent2) 22%, transparent); }
+.chips { display: flex; gap: 8px; width: 100%; justify-content: space-between; }
+.chip { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--ink2); }
+.chip b { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--rim); background: linear-gradient(135deg, var(--l1), var(--l2), var(--l3)); }
+.chip.on { color: var(--ink); font-weight: 800; }
+.chip.on b { border: 2.5px solid var(--ink); box-shadow: 0 0 18px -2px var(--l1); }
+.sect { width: 100%; font-size: 15px; font-weight: 800; margin-top: 2px; }
+.tag { font-size: 10.5px; color: var(--ink3); text-align: center; margin-top: -4px; }
+</style>
+</head>
+<body>
+<div class="bg"><i class="a"></i><i class="b"></i><i class="c"></i></div>
+<div class="app">
+  <div class="top">
+    <div class="tile">✳</div>
+    <div><div class="title">폰-에이전트</div><div class="sub" id="sub">Aurora Glass · 오로라 · com.chunbong.phoneagent</div></div>
+    <div class="spacer"></div>
+    <div class="pill">대기 (켜짐)</div>
+  </div>
+  <main id="home">
+    <div class="ring"><div><div class="dot"></div><div class="big">켜짐</div><div class="lbl">대기 (ARMED)</div></div></div>
+    <div class="row"><span class="btn p">에이전트 끄기</span><span class="btn g">제어·페어링</span><span class="btn g">테마</span></div>
+    <div class="glass">
+      <div class="srow"><span>접근성 서비스</span><span class="up">켜짐</span></div>
+      <div class="srow"><span>PC 브리지 연결</span><span class="cyan">연결됨 (아웃바운드 WSS)</span></div>
+      <div class="srow"><span>페어링</span><span class="up">지문 고정 완료 · desktop-pn4ejcq.tail829baf.ts.net</span></div>
+      <div class="srow"><span>자동 OFF</span><span>15분 무동작</span></div>
+      <div class="srow"><span>허용 앱</span><span>3개 (기본 0개 = 전부 거부)</span></div>
+    </div>
+    <div class="stop">STOP — 즉시 중단</div>
+    <div class="hint">OFF · STOP 뒤에는 원격으로 켤 수 없어요. 폰의 이 스위치로만 다시 켜집니다.</div>
+    <div class="isle"><span class="d"></span>완료! · 2.1초  |  커서 옮기는 중…</div>
+  </main>
+  <main id="theme" style="display:none">
+    <div class="sect">테마 — Aurora Glass</div>
+    <div class="tag">대시보드와 같은 5개 테마 · 선택 즉시 화면·아일랜드·STOP 색이 함께 바뀌고 저장됩니다</div>
+    <div class="chips" id="chips"></div>
+    <div class="glass">
+      <div style="font-size:15px;font-weight:800;margin-bottom:4px">항상 켜짐 (끌 수 없음)</div>
+      <div class="srow"><span>시각화(리플·커서·배너·빛 테두리)</span><span class="up">항상</span></div>
+      <div class="srow"><span>STOP 버튼 표시(3위치 스냅)</span><span class="up">항상</span></div>
+      <div class="srow"><span>민감 화면 자동 정지</span><span class="up">항상</span></div>
+      <div class="srow"><span>선행 리드타임 250ms</span><span class="up">항상</span></div>
+      <div class="srow"><span>화면 꺼짐 시 실행 거부</span><span class="up">항상</span></div>
+    </div>
+    <div class="glass">
+      <div style="font-size:15px;font-weight:800;margin-bottom:4px">보안 · 차단 정책</div>
+      <div class="srow"><span>차단 목록 로드</span><span class="up">금융·결제·인증 35 · 하드 8 · 키워드 14</span></div>
+      <div class="srow"><span>기본 정책</span><span>default-deny · 허용 앱만 제어</span></div>
+    </div>
+  </main>
+  <div class="tabbar">
+    <div class="tab on" id="t0"><i></i>홈</div>
+    <div class="tab" id="t1">제어/보안</div>
+    <div class="tab" id="t2">아일랜드/커서</div>
+    <div class="tab" id="t3">테마/설정</div>
+  </div>
+</div>
+<script>
+(function(){
+  var q = location.search || "";
+  var lm = /look=([a-z]+)/.exec(q); var look = lm && ["aurora","daylight","sunset","lagoon","graphite"].indexOf(lm[1])>=0 ? lm[1] : "aurora";
+  var ko = {aurora:"오로라",daylight:"데이라이트",sunset:"선셋",lagoon:"라군",graphite:"그래파이트"};
+  document.documentElement.setAttribute("data-look", look);
+  document.getElementById("sub").textContent = "Aurora Glass · " + ko[look] + " · com.chunbong.phoneagent";
+  var screen = /screen=theme/.test(q) ? "theme" : "home";
+  if (screen === "theme") {
+    document.getElementById("home").style.display = "none";
+    document.getElementById("theme").style.display = "flex";
+    document.getElementById("t0").classList.remove("on");
+    document.getElementById("t3").classList.add("on");
+  }
+  var chips = document.getElementById("chips");
+  ["aurora","daylight","sunset","lagoon","graphite"].forEach(function(id){
+    var d = document.createElement("div");
+    d.className = "chip" + (id === look ? " on" : "");
+    d.innerHTML = "<b style=\"background:linear-gradient(135deg,var(--l1),var(--l2),var(--l3))\"></b>" + ko[id];
+    chips.appendChild(d);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,8 +1,22 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.0 · 3단계 1차 구현
+# 폰-에이전트-앱 (Phone Agent) — v0.1.1 · 3단계 2차 보완 + 4단계 배포 준비 + Aurora Glass
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
-설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`.
-기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다.
+설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
+디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
+기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## 3단계 2차 보완 + Aurora Glass (2026-12-24 밤) — 이번 변경
+
+- **QR 카메라 스캔(CameraX + ZXing)**: `ui/QrDecoder.kt` · `ui/QrScannerScreen.kt` (권한 거부 시 QR 문자열 붙여넣기·수동 코드 대체)
+- **hello 1회용 페어 코드**: `net/HelloPayload.kt` · 1회성 코드 Keystore 암호화 저장(TTL 120초) → 첫 hello `code` → 인증 후 삭제
+- **리버스 WSS 자동 재연결/Doze**: 중복 소켓 정리 · `reconnectNow()` · 네트워크 복귀 `NetworkCallback` 즉시 재연결 · 재페어링 시 클라이언트 재생성
+- **`tap_node` index**: `engine/NodeTarget.kt` — `tree` 응답의 `i` 번호 우선, 텍스트·좌표 하위 호환
+- **STOP 3위치 스냅**: 터치/리플 반경 density 버그 수정(`24dp`/`44dp`) · 카드 펼침 전 규칙 2 연결
+- **공식 AI 아바타 7종**: `AgentMember.avatarResId` R.drawable 직접 참조 + `res/raw/keep.xml` → R8 리소스 축소에서도 보존
+- **차단 목록 로드 검증**: `status` 필드 + 설정·권한 탭 표시 + `scripts/verify_blocked_config.py`
+- **삼성 Play Protect 2단 온보딩 UI**: 권한 탭 2단계 카드 + 다운로드 페이지 동일 안내
+- **Aurora Glass UI**: `ui/GlassTheme.kt` · `AuroraBackground` · `GlassCard` · `LookChipRow`(5개 원형 컬러 칩) · 하단 플로팅 탭 바(60.dp) · 아일랜드/커서/STOP 오버레이 토큰 연동
+- **4단계 배포 준비**: `.github/workflows/build-phone-agent.yml` · `scripts/generate_version_json.py` · `scripts/validate_phone_agent_site.py` · `scripts/validate_workflows.py` · `docs/RELEASE_4_STAGE.md` · 스테이징 사이트 `work/phone-agent-download-site/`
 
 > 한 줄: 「AI 단톡방(춘봉)이 명령하면 내 안드로이드 폰을 실제로 조작하되, 누르기 0.25초 전에 어디를 누를지 화면에 보여 주고(접근성 오버레이 + 실시간 아일랜드), STOP 한 번으로 즉시 멈추는」 전용 앱.
 
@@ -51,21 +65,22 @@ phone-agent-app-v1/
 
 | 검증 | 결과 |
 |---|---|
-| `./gradlew testDebugUnitTest` | **120 tests, 0 failed** |
-| `./gradlew assembleDebug` | BUILD SUCCESSFUL · `app/build/outputs/apk/debug/app-debug.apk` (29.9MB, debug 서명) |
+| `./gradlew testDebugUnitTest` | **147 tests, 0 failed** (1차 120 + 2차 27) |
+| `./gradlew assembleDebug` | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-debug.apk` (31,177,335B · versionCode 2/0.1.1) |
+| `./gradlew assembleRelease` (R8 + resource shrink · 로컬 lintVital 제외) | BUILD SUCCESSFUL · `dist/phone-agent-v0.1.1-release-unsigned.apk` (4,292,153B) · 아바타 7종 잔존 |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · Error 0 · Warning 74 |
 | `aapt2 dump permissions` | SYSTEM_ALERT_WINDOW 없음 · 7개 최소 권한만 |
 | `python3 -m unittest discover -s bridge/tests` | 15 tests OK |
 | `python3 -m unittest discover -s exec/tests` | 7 tests OK |
+| `scripts/verify_blocked_config.py` · `validate_workflows.py` · `validate_phone_agent_site.py` | 전부 OK |
 
-상세: `docs/TESTING.md`. **실기기(One UI) 검증 항목은 전부 `[미확인]`으로 분리**했다(`docs/TESTING.md §4`).
+상세: `docs/TESTING.md` · 배포 준비: `docs/RELEASE_4_STAGE.md` · 프리뷰 캡처: `shots/` · `work/phone-agent-download-site/shots/`. **실기기(One UI) 검증 항목은 전부 `[미확인]`으로 분리**했다(`docs/TESTING.md §4`).
 
-## 지금 구현되지 않은 것 / 다음 단계에서 할 것
+## 남은 것 (실기기·공개 단계)
 
-- **QR 카메라 스캔(CameraX+ZXing)** — 의존성만 추가, 현재는 수동 코드 입력(`pairManual`)으로 대체. 폰 `hello` 첫 프레임에 1회용 페어 코드를 싣는 연결부도 2차 보완.
-- `tap_node` 는 텍스트 일치(또는 좌표)만 지원 — 번호 기반 노드 선택은 미구현.
-- 릴리스 R8 규칙·서명 키·GitHub 저장소 생성/푸시·Actions 실행은 4단계(사용자 승인 후).
-- 다운로드 페이지(`/phone-agent/`)·`version.json`·`_headers` 는 4단계.
-- 실기기 검증(One UI z-order·DisplayCutout 값·add/remove 지연·`FLAG_NOT_TOUCHABLE` 상호작용·60fps 등)은 5·7단계.
+- 실기기 검증(One UI z-order·DisplayCutout·60fps·QR 실스캔·hello 페어 코드 왕복·Doze 재연결) — 5·7단계
+- 저장소 `wjsgptjdcldproject/phone-agent-app` 생성·푸시·`v0.1.1` 태그(사용자 GitHub 로그인) · 전용 릴리스 키 생성·Secrets 4개 등록(사용자)
+- `/phone-agent/` 공개 — **혜성 님 승인 후 수동**(스테이징 `work/phone-agent-download-site/`, 라이브 덮어쓰기 금지)
 
 ## 라이선스
 

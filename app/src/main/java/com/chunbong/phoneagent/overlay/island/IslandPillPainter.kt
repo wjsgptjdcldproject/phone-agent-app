@@ -84,10 +84,10 @@ class AvatarBitmaps(private val context: Context) {
 
     fun get(member: AgentMember): Bitmap? {
         if (cache.containsKey(member)) return cache[member]
-        val id = context.resources.getIdentifier(member.avatarResName, "drawable", context.packageName)
-        val bmp = if (id != 0) runCatching {
-            android.graphics.BitmapFactory.decodeResource(context.resources, id)
-        }.getOrNull() else null
+        // R.drawable 직접 참조 — getIdentifier(문자열)는 리소스 축소(shrinkResources)에서 제거될 수 있다.
+        val bmp = runCatching {
+            android.graphics.BitmapFactory.decodeResource(context.resources, member.avatarResId)
+        }.getOrNull()
         cache[member] = bmp
         return bmp
     }
@@ -119,8 +119,16 @@ class IslandPillPainter(
         if (alpha <= MIN_VISIBLE_ALPHA || pill.width <= MIN_VISIBLE_SIZE || pill.height <= MIN_VISIBLE_SIZE) return
         val radius = pill.height / 2f
         val a = Easing.clamp01(alpha)
-        // 몸체
-        paints.fill.color = IslandColors.withAlpha(IslandColors.BLACK, a * Easing.clamp01(blobAlpha))
+        // 발광 링(Aurora Glass) — 몸체 바깥으로 퍼플 글로우 2겹
+        val glow = a * Easing.clamp01(blobAlpha)
+        if (glow > MIN_VISIBLE_ALPHA) {
+            paints.fill.color = IslandColors.withAlpha(IslandColors.AURORA_PURPLE, glow * 0.16f)
+            canvas.drawRoundRect(RectF(pill.left - 5f * m.density, pill.top - 5f * m.density, pill.right + 5f * m.density, pill.bottom + 5f * m.density), radius + 5f * m.density, radius + 5f * m.density, paints.fill)
+            paints.fill.color = IslandColors.withAlpha(IslandColors.AURORA_CYAN, glow * 0.20f)
+            canvas.drawRoundRect(RectF(pill.left - 2f * m.density, pill.top - 2f * m.density, pill.right + 2f * m.density, pill.bottom + 2f * m.density), radius + 2f * m.density, radius + 2f * m.density, paints.fill)
+        }
+        // 몸체(어두운 반투명 인디고 글라스)
+        paints.fill.color = IslandColors.withAlpha(IslandColors.BLACK, a * Easing.clamp01(blobAlpha) * 0.92f)
         canvas.drawRoundRect(toRectF(pill), radius, radius, paints.fill)
         // 외곽선: 바깥 테두리 전체를 흰색으로 채운 뒤, 안쪽을 clipOut 해서 검정 위에 회색으로 겹치지 않게
         val oa = Easing.clamp01(outlineAlpha) * a

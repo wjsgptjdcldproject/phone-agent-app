@@ -45,6 +45,8 @@ fun SettingsTabScreen(
     state: AgentState,
     settings: AppSettings,
     paired: Boolean,
+    currentLookId: String = "aurora",
+    onPickLook: (AuroraLook) -> Unit = {},
     onSettingsChanged: (AppSettings) -> Unit,
     onOpenPermissions: () -> Unit,
 ) {
@@ -61,9 +63,18 @@ fun SettingsTabScreen(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) {
+        // 테마 — Aurora Glass 5개 원형 컬러 칩(오로라 · 데이라이트 · 선셋 · 라군 · 그래파이트, 실시간 전환)
+        GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("테마 — Aurora Glass", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
+                Text("대시보드와 같은 5개 테마 · 선택 즉시 화면·아일랜드·STOP 색이 함께 바뀌고 저장됩니다", fontSize = 11.5.sp, color = LocalAurora.current.ink2Color)
+                LookChipRow(currentId = currentLookId, onPick = onPickLook, modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("항상 켜짐 (끌 수 없음)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PickleColors.Ink)
+                Text("항상 켜짐 (끌 수 없음)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
                 AlwaysOnRow("시각화(리플·커서·배너·빛 테두리)", "선행 시각 경고는 안전 장치 — 끄면 동작하지 않아요")
                 AlwaysOnRow("STOP 버튼 표시(항상 터치 가능·3위치 스냅)", "즉시 중단 경로")
                 AlwaysOnRow("민감 화면·금융·인증·OTP 자동 정지", "fail-closed · 승인으로도 해제 불가")
@@ -72,9 +83,9 @@ fun SettingsTabScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) {
+        GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("사용자 설정", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PickleColors.Ink)
+                Text("사용자 설정", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
                 ToggleRow("에이전트 ON/OFF (홈 스위치와 동일)", state != AgentState.OFF && state != AgentState.STOPPED) { on ->
                     if (on) controller.setAgentOn(true) else controller.setAgentOn(false)
                     onSettingsChanged(controller.settingsStore.get())
@@ -82,7 +93,7 @@ fun SettingsTabScreen(
                 ToggleRow("소리·진동", settings.soundAndVibration) { save(settings.copy(soundAndVibration = it)) }
                 ToggleRow("요청 시 1회성 스크린샷 허용 (캡처 후 즉시 폐기)", settings.oneShotScreenshotAllowed) { save(settings.copy(oneShotScreenshotAllowed = it)) }
                 ToggleRow("감사 로그 기록 (명령 ID·결과만)", settings.auditLogEnabled) { save(settings.copy(auditLogEnabled = it)) }
-                Text("자동 OFF (무동작)", fontSize = 13.sp, color = PickleColors.InkMuted)
+                Text("자동 OFF (무동작)", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppSettings.AUTO_OFF_CHOICES.forEach { min ->
                         if (settings.autoOffMinutes == min) Button(onClick = {}) { Text("${min}분") }
@@ -92,10 +103,10 @@ fun SettingsTabScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) {
+        GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("권한·장치", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PickleColors.Ink)
-                Text("권한 상태 · 허용 앱 고르기 · QR 재페어링", fontSize = 13.sp, color = PickleColors.InkMuted)
+                Text("권한·장치", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
+                Text("권한 상태 · 허용 앱 고르기 · QR 재페어링", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onOpenPermissions) { Text("권한·페어링 열기") }
                     OutlinedButton(onClick = {
@@ -104,23 +115,30 @@ fun SettingsTabScreen(
                         showAudit = true
                     }) { Text("감사 로그 보기") }
                 }
-                if (showAudit) Text(auditPreview, fontSize = 11.sp, color = PickleColors.InkMuted)
-                Text("페어링: ${if (paired) "완료 (지문 고정)" else "미완료"}", fontSize = 12.sp, color = PickleColors.InkMuted)
+                if (showAudit) Text(auditPreview, fontSize = 11.sp, color = LocalAurora.current.ink2Color)
+                Text("페어링: ${if (paired) "완료 (지문 고정)" else "미완료"}", fontSize = 12.sp, color = LocalAurora.current.ink2Color)
+                val blocked = com.chunbong.phoneagent.PhoneAgentApp.from(context).blockedConfig
+                Text(
+                    if (blocked != null) "차단 목록 로드: 성공 · 차단 ${blocked.packages.size} · 시스템 하드 차단 ${blocked.systemHardBlock.size} · 키워드 ${blocked.sensitiveKeywords.size} (초안 · verified:false → 실기기 대조 전)"
+                    else "차단 목록 로드: 실패 — 모든 동작 거부(fail-closed)",
+                    fontSize = 12.sp,
+                    color = if (blocked != null) LocalAurora.current.ink2Color else LocalAurora.current.downColor,
+                )
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) {
+        GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("앱 정보", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PickleColors.Ink)
-                Text("버전 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · com.chunbong.phoneagent", fontSize = 12.sp, color = PickleColors.InkMuted)
-                Text("업데이트 확인 주소: https://ai-chatroom-download.pages.dev/phone-agent/version.json", fontSize = 11.sp, color = PickleColors.InkMuted)
+                Text("앱 정보", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAurora.current.inkColor)
+                Text("버전 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · com.chunbong.phoneagent", fontSize = 12.sp, color = LocalAurora.current.ink2Color)
+                Text("업데이트 확인 주소: https://ai-chatroom-download.pages.dev/phone-agent/version.json", fontSize = 11.sp, color = LocalAurora.current.ink2Color)
                 Spacer(Modifier.height(4.dp))
-                Text("오픈소스 라이선스", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PickleColors.Ink)
+                Text("오픈소스 라이선스", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = LocalAurora.current.inkColor)
                 Text(
                     "dynamicisland (MIT) — Copyright (c) 2026 sampple-korea\n" +
                         "github.com/sampple-korea/dynamicisland @ 4fbf47f\n" +
                         "스프링·이징·액체 다리·메타볼·형상·타이밍을 이식했습니다. 전체 라이선스 전문은 저장소의 THIRD_PARTY_NOTICES.md 에 있습니다.",
-                    fontSize = 11.sp, color = PickleColors.InkMuted,
+                    fontSize = 11.sp, color = LocalAurora.current.ink2Color,
                 )
             }
         }
@@ -131,15 +149,15 @@ fun SettingsTabScreen(
 @Composable
 private fun AlwaysOnRow(title: String, why: String) {
     Column(Modifier.padding(vertical = 3.dp)) {
-        Text("항상 켜짐 · $title", fontSize = 14.sp, color = PickleColors.Ink, fontWeight = FontWeight.Medium)
-        Text(why, fontSize = 12.sp, color = PickleColors.InkMuted)
+        Text("항상 켜짐 · $title", fontSize = 14.sp, color = LocalAurora.current.inkColor, fontWeight = FontWeight.Medium)
+        Text(why, fontSize = 12.sp, color = LocalAurora.current.ink2Color)
     }
 }
 
 @Composable
 private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp, color = PickleColors.Ink)
+        Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp, color = LocalAurora.current.inkColor)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

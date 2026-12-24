@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  공식 AI 아바타 7종은 AgentMember.avatarResId(R.drawable 직접 참조)로 쓰인다.
+  R8 릴리스 리소스 축소(shrinkResources)에서도 절대 지워지지 않게 명시적으로 보존한다.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/avatar_chunbong_still,@drawable/avatar_chunsam_still,@drawable/avatar_muse_still,@drawable/avatar_claude_still,@drawable/avatar_codex_still,@drawable/avatar_gemini_still,@drawable/avatar_grok_still" />

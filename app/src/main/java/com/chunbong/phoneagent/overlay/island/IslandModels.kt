@@ -7,21 +7,62 @@ package com.chunbong.phoneagent.overlay.island
  * Ported from sampple-korea/dynamicisland (MIT) — island/graphics/Colors.java @ 4fbf47f
  */
 object IslandColors {
-    val BLACK: Int = 0xFF000000.toInt()
-    val WHITE: Int = 0xFFFFFFFF.toInt()
+    // Aurora Glass 톤(2026-12-24 혜성 님 지시 · DESIGN_SPEC_AURORA_GLASS.md) — 선택 테마 토큰에 연동된다.
+    var BLACK: Int = 0xFF101328.toInt()
+        private set
+    var WHITE: Int = 0xFFFFFFFF.toInt()
     val TRACK: Int = 0x2EFFFFFF
-    val TEXT_SECONDARY: Int = 0x99FFFFFF.toInt()
-    val TEXT_BODY: Int = 0xD9FFFFFF.toInt()
-    val TEXT_ARTIST: Int = 0x8CFFFFFF.toInt()
-    val CARD_STROKE: Int = 0x40FFFFFF
-    val PILL_OUTLINE: Int = 0x47FFFFFF
-    val MORPH_OUTLINE: Int = 0x70FFFFFF
+    var TEXT_SECONDARY: Int = 0x99FFFFFF.toInt()
+        private set
+    var TEXT_BODY: Int = 0xD9FFFFFF.toInt()
+        private set
+    var TEXT_ARTIST: Int = 0x8CFFFFFF.toInt()
+        private set
+    var CARD_STROKE: Int = 0x40FFFFFF
+        private set
+    var PILL_OUTLINE: Int = 0x52FFFFFF.toInt()
+        private set
+    var MORPH_OUTLINE: Int = 0x80FFFFFF.toInt()
+        private set
     val RIM_TOP: Int = 0x38FFFFFF
     val RIM_BOTTOM: Int = 0x0FFFFFFF
-    val DESTRUCTIVE_RED: Int = 0xFFFF3B30.toInt()
-    val CALL_GREEN: Int = 0xFF34C759.toInt()
-    val CARD_GLASS: Int = 0xFF0E0E10.toInt()
-    val CARD_SOLID: Int = 0xFF141416.toInt()
+    var DESTRUCTIVE_RED: Int = 0xFFFF5A6E.toInt()
+        private set
+    var CALL_GREEN: Int = 0xFF34D399.toInt()
+        private set
+    var AURORA_PURPLE: Int = 0xFF8C7DFF.toInt()
+        private set
+    var AURORA_CYAN: Int = 0xFF3DD6F0.toInt()
+        private set
+    var AURORA_PINK: Int = 0xFFFF6FB1.toInt()
+        private set
+    var CARD_GLASS: Int = 0xFF0C1024.toInt()
+        private set
+    var CARD_SOLID: Int = 0xFF101328.toInt()
+        private set
+
+    /** 선택 테마 토큰(glassStrong·accent·accent2·down·up·ink)을 아일랜드 색에 반영한다. */
+    fun applyLook(glassStrong: Int, accent: Int, accent2: Int, down: Int, up: Int, ink: Int) {
+        BLACK = glassStrong
+        CARD_GLASS = glassStrong
+        CARD_SOLID = glassStrong
+        PILL_OUTLINE = withAlpha(ink, 0.34f)
+        MORPH_OUTLINE = withAlpha(ink, 0.50f)
+        CARD_STROKE = withAlpha(ink, 0.25f)
+        TEXT_BODY = withAlpha(ink, 0.85f)
+        TEXT_SECONDARY = withAlpha(ink, 0.60f)
+        TEXT_ARTIST = withAlpha(ink, 0.55f)
+        AURORA_PURPLE = accent
+        AURORA_CYAN = accent2
+        DESTRUCTIVE_RED = down
+        CALL_GREEN = up
+    }
+
+    /** 기본값(Aurora)으로 되돌린다(테스트·초기 상태). */
+    fun resetToAurora() = applyLook(
+        glassStrong = 0xE0101328.toInt(), accent = 0xFF8C7DFF.toInt(), accent2 = 0xFF3DD6F0.toInt(),
+        down = 0xFFFF5A6E.toInt(), up = 0xFF34D399.toInt(), ink = 0xFFF4F5FF.toInt(),
+    )
 
     fun withAlpha(color: Int, alpha: Float): Int {
         val a = (Easing.clamp01(alpha) * 255f + 0.5f).toInt().coerceIn(0, 255)
@@ -74,6 +115,13 @@ data class IslandConfig(
     val avatarRing: Boolean = true,
     val placement: IslandPlacement = IslandPlacement.HOLE_CENTER,
     val templates: Map<String, String> = emptyMap(),
+    /** 선택 테마(Aurora Glass) 토큰 — 오버레이 색 연동(기본값 Aurora). */
+    val glassStrong: Int = 0xE0101328.toInt(),
+    val accent: Int = 0xFF8C7DFF.toInt(),
+    val accent2: Int = 0xFF3DD6F0.toInt(),
+    val down: Int = 0xFFFF5A6E.toInt(),
+    val up: Int = 0xFF34D399.toInt(),
+    val ink: Int = 0xFFF4F5FF.toInt(),
 ) {
     fun clamped(): IslandConfig = copy(
         heightPercent = heightPercent.coerceIn(85, 115),

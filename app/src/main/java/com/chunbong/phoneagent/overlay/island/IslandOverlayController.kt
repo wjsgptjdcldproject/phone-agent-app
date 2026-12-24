@@ -126,7 +126,7 @@ class IslandOverlayController(
      * 엔진이 보낸 실시간 이벤트 하나를 아일랜드에 반영한다.
      * 표시 전용 — 프로토콜·감사 로그·STOP 위치를 바꾸지 않는다.
      */
-    fun onActionEvent(event: ActionEvent) {
+    fun onActionEvent(event: ActionEvent, allowCard: Boolean = true) {
         val cfg = configProvider()
         val phrase = ActionPhrases.forEvent(event, cfg.templates) ?: return
         val avatar = AgentMember.DEFAULT
@@ -142,28 +142,28 @@ class IslandOverlayController(
 
             ActionPhase.FINISHED_OK -> presentResult(
                 v, phrase, event, ResultGlyph.SUCCESS, IslandColors.CALL_GREEN, now,
-                forceCard = false, stopHoldMs = null,
+                forceCard = false, stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.FINISHED_UNVERIFIED -> presentResult(
                 v, phrase, event, ResultGlyph.FAILED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null,
+                forceCard = true, stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.NOT_ALLOWED -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null,
+                forceCard = true, stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.BLOCKED_SECURITY -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null,
+                forceCard = true, stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.CONFIRM_REQUIRED -> {
                 presentResult(
                     v, phrase, event, ResultGlyph.STOPPED, IslandColors.CALL_GREEN, now,
-                    forceCard = true, stopHoldMs = CONFIRM_VISUAL_HOLD_MS,
+                    forceCard = true, stopHoldMs = CONFIRM_VISUAL_HOLD_MS, allowCard = allowCard,
                 )
                 v.director.extendHold(now + CONFIRM_VISUAL_HOLD_MS)
                 v.scheduleFrame()
@@ -171,7 +171,7 @@ class IslandOverlayController(
 
             ActionPhase.STOPPED -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.WHITE, now,
-                forceCard = true, stopHoldMs = STOP_VISUAL_HOLD_MS,
+                forceCard = true, stopHoldMs = STOP_VISUAL_HOLD_MS, allowCard = allowCard,
             )
         }
     }
@@ -192,15 +192,16 @@ class IslandOverlayController(
         now: Long,
         forceCard: Boolean,
         stopHoldMs: Long?,
+        allowCard: Boolean = true,
     ) {
         val cfg = configProvider()
-        val auto = forceCard || v.director.shouldAutoExpand(
+        val auto = allowCard && (forceCard || v.director.shouldAutoExpand(
             elapsedMs = event.elapsedMs,
             chainLength = if (event.kind == null) 1 else 1,
             isConfirm = event.phase == ActionPhase.CONFIRM_REQUIRED,
             isBlocked = event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED,
             isStopOrFail = event.phase == ActionPhase.STOPPED || event.phase == ActionPhase.FINISHED_UNVERIFIED,
-        )
+        ))
         val cardData = if (auto) buildCardData(phrase, event, glyph) else null
         v.director.showResult(
             text = phrase.text,

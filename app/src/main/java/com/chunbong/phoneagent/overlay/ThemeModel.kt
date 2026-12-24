@@ -4,6 +4,7 @@ import android.content.Context
 import com.chunbong.phoneagent.overlay.island.IslandConfig
 import com.chunbong.phoneagent.overlay.island.IslandPlacement
 import com.chunbong.phoneagent.security.KeystoreVault
+import com.chunbong.phoneagent.ui.AuroraLooks
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -32,11 +33,37 @@ data class IslandDesign(
     ).clamped()
 }
 
+/** 선택 Look 토큰을 아일랜드 설정에 실어 보낸다 — glassStrong 88% + accent/accent2/down/up/ink. */
+fun ThemeModel.islandConfig(): IslandConfig {
+    val look = AuroraLooks.byId(lookId)
+    return island.toConfig().copy(
+        glassStrong = 0xE0000000.toInt() or (look.glassStrong and 0x00FFFFFF).toInt(),
+        accent = look.accent.toInt(),
+        accent2 = look.accent2.toInt(),
+        down = look.down.toInt(),
+        up = look.up.toInt(),
+        ink = look.ink.toInt(),
+    )
+}
+
+/** Look 을 고르면 화면 토큰과 오버레이 강조색(ripple·border·orbit)을 함께 바꾼다. */
+fun ThemeModel.withLook(id: String): ThemeModel {
+    val l = AuroraLooks.byId(id)
+    return copy(
+        lookId = l.id,
+        accentColor = l.accent,
+        borderColor = l.accent2,
+        orbitColors = listOf(l.accent, l.accent2, l.accent3, l.accent4, l.up, l.down),
+    )
+}
+
 @Serializable
 data class ThemeModel(
     val presetId: String = ThemePresets.PICKLE_FRIENDS_ID,
-    /** 리플·빛 테두리·배너 강조색. */
-    val accentColor: Long = 0xFF34C759,
+    /** 화면 Look — Aurora Glass 5종(`aurora` 기본 · `daylight` · `sunset` · `lagoon` · `graphite`). */
+    val lookId: String = ThemePresets.DEFAULT_LOOK_ID,
+    /** 리플·빛 테두리·배너 강조색 — 기본 Aurora 퍼플(#8C7DFF). */
+    val accentColor: Long = 0xFF8C7DFF,
     /** 궤도 6색. */
     val orbitColors: List<Long> = ThemePresets.ORBIT_SIX,
     /** 점·링·십자·업로드 또는 공식 AI 커서 7종(`avatar:CHUNBONG` …). */
@@ -60,6 +87,7 @@ data class ThemeModel(
 ) {
     /** 범위를 벗어난 값을 제안 범위로 강제(§7-3·§13-8). */
     fun clamped(): ThemeModel = copy(
+        lookId = if (lookId in ThemePresets.LOOK_IDS) lookId else ThemePresets.DEFAULT_LOOK_ID,
         cursorSizeDp = cursorSizeDp.coerceIn(24, 120),
         rippleRings = rippleRings.coerceIn(1, 3),
         rippleSpeedMs = rippleSpeedMs.coerceIn(100, 600),
@@ -84,6 +112,10 @@ object ThemePresets {
     const val NEON_ID = "neon"
     const val CUSTOM_ID = "custom"
 
+    /** Aurora Glass 5 Look — `work/glass-stats-dashboard` looks.ts 와 동일한 id. */
+    const val DEFAULT_LOOK_ID = "aurora"
+    val LOOK_IDS: Set<String> = setOf("aurora", "daylight", "sunset", "lagoon", "graphite")
+
     /** 화이트 세라믹 바탕 · 링 실버. */
     const val CERAMIC_BG = 0xFFF7F8FA
     const val RING_SILVER = 0xFFC8CCD4
@@ -106,10 +138,11 @@ object ThemePresets {
 
     val PICKLE_FRIENDS = ThemeModel(
         presetId = PICKLE_FRIENDS_ID,
-        accentColor = 0xFF34C759,
+        lookId = DEFAULT_LOOK_ID,
+        accentColor = 0xFF8C7DFF,
         orbitColors = ORBIT_SIX,
         cursorStyle = "avatar:CHUNBONG",
-        borderColor = 0xFF34C759,
+        borderColor = 0xFF3DD6F0,
     )
 
     val CHUNBONG_GREEN = ThemeModel(

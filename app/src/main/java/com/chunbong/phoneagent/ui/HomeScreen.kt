@@ -2,6 +2,7 @@ package com.chunbong.phoneagent.ui
 
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,16 +13,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -54,16 +57,20 @@ fun stateLabel(state: AgentState): String = when (state) {
     AgentState.STOPPED -> "멈춤 — STOP"
 }
 
-fun stateColor(state: AgentState): Color = when (state) {
-    AgentState.OFF, AgentState.STOPPED -> PickleColors.InkMuted
-    AgentState.ARMED -> PickleColors.ChunbongGreen
-    AgentState.PREVIEW, AgentState.ACTING, AgentState.VERIFYING -> Color(0xFF2563EB)
-    AgentState.CONFIRM -> Color(0xFFF2B705)
-    AgentState.ARMED_SCREEN_OFF, AgentState.PAUSED_LOCKED -> Color(0xFF6B7280)
+@Composable
+fun stateColor(state: AgentState): Color {
+    val look = LocalAurora.current
+    return when (state) {
+        AgentState.OFF, AgentState.STOPPED -> look.ink2Color
+        AgentState.ARMED -> look.upColor
+        AgentState.PREVIEW, AgentState.ACTING, AgentState.VERIFYING -> look.accent2Color
+        AgentState.CONFIRM -> look.accent4Color
+        AgentState.ARMED_SCREEN_OFF, AgentState.PAUSED_LOCKED -> look.ink3Color
+    }
 }
 
 /**
- * 홈 — 큰 ON/OFF 스위치(폰에서만 재무장) · 상태 · 연결 상태 · 큰 STOP 버튼.
+ * 홈 — Aurora Glass. 큰 ON/OFF 스위치(폰에서만 재무장) · 상태 · 연결 상태 · 발광 STOP 버튼.
  * ON 은 접근성 서비스 연결 + QR 페어링이 준비됐을 때만.
  */
 @Composable
@@ -73,10 +80,13 @@ fun HomeScreen(
     settings: AppSettings,
     onSettingsChanged: (AppSettings) -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenTheme: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val look = LocalAurora.current
     var message by remember { mutableStateOf<String?>(null) }
     val pendingConfirm = controller.pendingConfirm()
+    val isOff = state == AgentState.OFF || state == AgentState.STOPPED
 
     // CONFIRM 대기 → 폰 생체/기기 인증(BiometricPrompt). 원격 탭으로는 확인할 수 없다.
     LaunchedEffect(pendingConfirm?.id) {
@@ -111,36 +121,51 @@ fun HomeScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // 큰 ON/OFF 스위치
+        // 큰 ON/OFF 스위치 — 발광 링(에메랄드 대기 / 레드 STOP / 회색 꺼짐)
+        val ring = when {
+            state == AgentState.STOPPED -> look.downColor
+            isOff -> look.ink3Color
+            state == AgentState.ARMED -> look.upColor
+            else -> look.accent2Color
+        }
         Box(
-            modifier = Modifier.size(160.dp).background(
-                color = if (state == AgentState.OFF || state == AgentState.STOPPED) Color(0xFFE5E7EB) else Color(0xFFDCFCE7),
-                shape = CircleShape,
-            ),
+            modifier = Modifier.size(176.dp).clip(CircleShape)
+                .shadow(elevation = 22.dp, shape = CircleShape, ambientColor = ring, spotColor = ring)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            ring.copy(alpha = if (isOff) 0.10f else 0.30f),
+                            look.glassStrongColor,
+                        )
+                    ), CircleShape,
+                )
+                .border(2.dp, ring.copy(alpha = 0.85f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                StatusDot(ring)
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = if (state == AgentState.OFF || state == AgentState.STOPPED) "꺼짐" else "켜짐",
+                    text = if (isOff) "꺼짐" else "켜짐",
                     fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
-                    color = stateColor(state),
+                    color = look.inkColor,
                 )
-                Text(text = stateLabel(state), fontSize = 13.sp, color = PickleColors.InkMuted)
+                Text(text = stateLabel(state), fontSize = 13.sp, color = look.ink2Color)
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         val canTurnOn = AgentAccessibilityService.isConnected() && controller.isPaired()
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = {
-                    val turningOn = state == AgentState.OFF || state == AgentState.STOPPED
+                    val turningOn = isOff
                     if (turningOn) {
                         val ok = controller.setAgentOn(true)
                         message = if (ok) null else "접근성 서비스와 QR 페어링을 먼저 마쳐 주세요"
@@ -150,55 +175,59 @@ fun HomeScreen(
                         onSettingsChanged(controller.settingsStore.get())
                     }
                 },
-                enabled = (state != AgentState.OFF && state != AgentState.STOPPED) || canTurnOn,
+                enabled = !isOff || canTurnOn,
                 shape = RoundedCornerShape(16.dp),
-            ) {
-                Text(if (state == AgentState.OFF || state == AgentState.STOPPED) "에이전트 켜기" else "에이전트 끄기")
-            }
-            Button(
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isOff) look.accentColor else look.accent2Color,
+                    contentColor = Color.White,
+                ),
+            ) { Text(if (isOff) "에이전트 켜기" else "에이전트 끄기", fontWeight = FontWeight.Bold) }
+            OutlinedButton(
                 onClick = { onOpenPermissions() },
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2937)),
-            ) {
-                Text("권한·페어링")
-            }
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = look.inkColor),
+            ) { Text("제어·페어링") }
+            OutlinedButton(
+                onClick = { onOpenTheme() },
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = look.inkColor),
+            ) { Text("테마") }
         }
 
         message?.let {
             Spacer(Modifier.height(8.dp))
-            Text(it, color = Color(0xFFE5533D), fontSize = 13.sp, textAlign = TextAlign.Center)
+            Text(it, color = look.downColor, fontSize = 13.sp, textAlign = TextAlign.Center)
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = RoundedCornerShape(20.dp),
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                StatusRow("접근성 서비스", if (AgentAccessibilityService.isConnected()) "켜짐" else "꺼짐 — 권한 탭에서 켜세요")
-                StatusRow("PC 브리지 연결", when (controller.linkState) {
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            StatusRow("접근성 서비스", if (AgentAccessibilityService.isConnected()) "켜짐" else "꺼짐 — 권한 탭에서 켜세요", if (AgentAccessibilityService.isConnected()) look.upColor else look.downColor)
+            StatusRow(
+                "PC 브리지 연결",
+                when (controller.linkState) {
                     com.chunbong.phoneagent.net.ReverseWssClient.LinkState.AUTHENTICATED -> "연결됨 (아웃바운드 WSS)"
                     com.chunbong.phoneagent.net.ReverseWssClient.LinkState.CONNECTING -> "연결 중…"
                     com.chunbong.phoneagent.net.ReverseWssClient.LinkState.RECONNECT_WAIT -> "재연결 대기"
                     com.chunbong.phoneagent.net.ReverseWssClient.LinkState.STOPPED -> "꺼짐"
                     else -> "대기"
-                })
-                StatusRow("페어링", if (controller.isPaired()) "지문 고정 완료 · ${settings.bridgeHost}" else "미완료 — QR 또는 수동 코드")
-                StatusRow("자동 OFF", "${settings.autoOffMinutes}분 무동작")
-                StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)")
-            }
+                },
+                if (controller.linkState == com.chunbong.phoneagent.net.ReverseWssClient.LinkState.AUTHENTICATED) look.accent2Color else look.ink2Color,
+            )
+            StatusRow("페어링", if (controller.isPaired()) "지문 고정 완료 · ${settings.bridgeHost}" else "미완료 — QR 또는 수동 코드", if (controller.isPaired()) look.upColor else look.accent4Color)
+            StatusRow("자동 OFF", "${settings.autoOffMinutes}분 무동작", look.inkColor)
+            StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)", look.inkColor)
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
-        // 큰 STOP 버튼 — 단일 STOP 경로
+        // 큰 STOP 버튼 — 단일 STOP 경로 · 레드 발광
         Button(
             onClick = { controller.stopFromOverlay(); onSettingsChanged(controller.settingsStore.get()) },
-            modifier = Modifier.fillMaxWidth().height(64.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = PickleColors.StopRed),
-            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().height(62.dp)
+                .shadow(elevation = 18.dp, shape = RoundedCornerShape(22.dp), ambientColor = look.downColor, spotColor = look.downColor),
+            colors = ButtonDefaults.buttonColors(containerColor = look.downColor, contentColor = Color.White),
+            shape = RoundedCornerShape(22.dp),
         ) {
             Text("STOP — 즉시 중단", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
@@ -207,23 +236,43 @@ fun HomeScreen(
         Text(
             "OFF · STOP 뒤에는 원격으로 켤 수 없어요. 폰의 이 스위치로만 다시 켜집니다.",
             fontSize = 12.sp,
-            color = PickleColors.InkMuted,
+            color = look.ink3Color,
             textAlign = TextAlign.Center,
         )
 
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "미리보기 문구 예시: ${ActionPhrases.DONE_PREFIX} · 2.1초  |  ${ActionPhrases.CURSOR_MOVING}",
-            fontSize = 12.sp,
-            color = PickleColors.InkMuted,
-        )
+        Spacer(Modifier.height(12.dp))
+        GlassCard(modifier = Modifier.fillMaxWidth(), strong = true) {
+            Text("아일랜드 미리보기 문구", fontSize = 11.sp, color = look.ink3Color)
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Color(0xE6161A34)).padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(look.accent2Color)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${ActionPhrases.DONE_PREFIX} · 2.1초  |  ${ActionPhrases.CURSOR_MOVING}",
+                    fontSize = 13.sp,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
     }
 }
 
 @Composable
-private fun StatusRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, fontSize = 14.sp, color = PickleColors.InkMuted)
-        Text(value, fontSize = 14.sp, color = PickleColors.Ink, fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
+private fun StatusRow(label: String, value: String, valueColor: Color = Color.Unspecified) {
+    val look = LocalAurora.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, fontSize = 13.5.sp, color = look.ink2Color)
+        Text(
+            value,
+            fontSize = 13.5.sp,
+            color = if (valueColor == Color.Unspecified) look.inkColor else valueColor,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+        )
     }
 }

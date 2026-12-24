@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
@@ -27,6 +29,7 @@ import com.chunbong.phoneagent.core.RpcRequest
 import com.chunbong.phoneagent.core.RpcResponse
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.engine.ActionExecutor
+import com.chunbong.phoneagent.engine.NodeTarget
 import com.chunbong.phoneagent.engine.PreparedAction
 import com.chunbong.phoneagent.net.AuthGate
 import com.chunbong.phoneagent.net.PairingPayload
@@ -40,6 +43,7 @@ import com.chunbong.phoneagent.overlay.StopSnapPlanner
 import com.chunbong.phoneagent.overlay.StopWindowController
 import com.chunbong.phoneagent.overlay.ThemeModel
 import com.chunbong.phoneagent.overlay.ThemeRepository
+import com.chunbong.phoneagent.overlay.islandConfig
 import com.chunbong.phoneagent.overlay.island.IslandOverlayController
 import com.chunbong.phoneagent.overlay.island.SnapDecision
 import com.chunbong.phoneagent.security.AllowlistGuard
@@ -98,6 +102,8 @@ class AgentController(private val context: Context) {
     private var stopWindow: StopWindowController? = null
     private var executor: ActionExecutor? = null
     private var wss: ReverseWssClient? = null
+    private var wssConfigKey: String? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wssConnectedOnce = false
     private var pendingConfirmEnvelope: CommandEnvelope? = null
     private var pendingConfirmAction: PreparedAction? = null
@@ -111,6 +117,7 @@ class AgentController(private val context: Context) {
 
     init {
         registerSystemReceivers()
+        registerNetworkCallback()
         scope.launch {
             while (isActive) {
                 delay(IDLE_CHECK_INTERVAL_MS)
@@ -153,8 +160,9 @@ class AgentController(private val context: Context) {
             service = service,
             plannerProvider = { service.stopSnapPlanner() },
             onStop = { stopFromOverlay() },
+            colorProvider = { com.chunbong.phoneagent.ui.AuroraLooks.byId(themeRepository.load().lookId).down.toInt() },
         )
-        island = IslandOverlayController(service) { themeRepository.load().island.toConfig() }
+        island = IslandOverlayController(service) { themeRepository.load().islandConfig() }
         service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g)) }
         executor = ActionExecutor(
             backend = service.backend!!,
@@ -237,21 +245,51 @@ class AgentController(private val context: Context) {
     private fun connectWss() {
         val settings = settingsStore.get()
         val token = loadPairToken() ?: return
-        if (wss == null) {
+        val key = "${settings.bridgeHost}|${settings.bridgePort}|${settings.pinnedSha256}"
+        // 호스트·포트·지문이 바뀌면(재페어링) 새 클라이언트로 교체한다.
+        if (wss == null || wssConfigKey != key) {
+            wss?.shutdown()
             wss = ReverseWssClient(
                 host = settings.bridgeHost,
                 port = settings.bridgePort,
                 pinnedSha256 = settings.pinnedSha256,
                 tokenProvider = { loadPairToken() },
+                pairCodeProvider = { loadPendingPairCode() },
                 onFrame = { text -> scope.launch { handleFrame(text) } },
-                onState = { st -> if (st == ReverseWssClient.LinkState.AUTHENTICATED) wssConnectedOnce = true },
+                onState = { st ->
+                    scope.launch {
+                        if (st == ReverseWssClient.LinkState.AUTHENTICATED) {
+                            wssConnectedOnce = true
+                            // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
+                            clearPendingPairCode()
+                        }
+                        notifyState()
+                    }
+                },
             )
+            wssConfigKey = key
         }
         wss?.connect()
     }
 
     private fun disconnectWss() {
         wss?.disconnect()
+    }
+
+    /** 네트워크 복귀(Doze·비행기모드·Wi‑Fi↔5G 전환) 시 재연결 대기를 건너뛰고 즉시 다시 부른다. */
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (state == AgentState.ARMED && service != null) {
+                        scope.launch { wss?.reconnectNow() }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
     }
 
     // ------------------------------------------------------------ STOP (단일 경로)
@@ -343,6 +381,8 @@ class AgentController(private val context: Context) {
         if (validation != PairingValidation.OK) return validation
         val token = AuthGate.newTokenHex()
         savePairToken(token)
+        // 1회용 페어 코드는 hello 첫 프레임에 싣는다 — 인증되면 폰에서도 지운다.
+        savePendingPairCode(payload.code, payload.expiresAtSec)
         settingsStore.update {
             it.copy(bridgeHost = payload.host, bridgePort = payload.port, pinnedSha256 = payload.fingerprintSha256.lowercase())
         }
@@ -364,6 +404,36 @@ class AgentController(private val context: Context) {
     fun loadPairToken(): String? {
         val enc = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PAIR_TOKEN, null) ?: return null
         return tokenVault.decryptFromBase64(enc)
+    }
+
+    /** 1회용 페어 코드를 만료 시각과 함께 암호화 저장(TTL 120초). */
+    private fun savePendingPairCode(code: String, expiresAtSec: Long) {
+        val clean = code.trim().uppercase()
+        if (clean.isEmpty()) return
+        val enc = tokenVault.encryptToBase64(clean)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PAIR_CODE, enc)
+            .putLong(KEY_PAIR_CODE_EXP, expiresAtSec)
+            .apply()
+    }
+
+    /** 유효한(만료 전) 1회용 페어 코드만 돌려준다. 만료됐으면 지우고 null. */
+    fun loadPendingPairCode(nowSec: Long = System.currentTimeMillis() / 1000L): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val enc = prefs.getString(KEY_PAIR_CODE, null) ?: return null
+        val exp = prefs.getLong(KEY_PAIR_CODE_EXP, 0L)
+        if (exp <= nowSec) {
+            clearPendingPairCode()
+            return null
+        }
+        return tokenVault.decryptFromBase64(enc)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun clearPendingPairCode() {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PAIR_CODE)
+            .remove(KEY_PAIR_CODE_EXP)
+            .apply()
     }
 
     fun isPaired(): Boolean = !settingsStore.get().pinnedSha256.isEmpty() && loadPairToken() != null
@@ -523,11 +593,23 @@ class AgentController(private val context: Context) {
                 }
             }
 
-            "tap", "tap_node" -> {
+            "tap" -> {
                 val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
-                val x = if (req.method == "tap_node") resolveNodePoint(svc, action, params) else action.first to action.second
-                if (x == null) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, x.first, x.second, params), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed)
+            }
+
+            "tap_node" -> {
+                // 번호(index · tree 응답의 i) 우선 → 텍스트(정확 → 부분) → 좌표(하위 호환)
+                val index = num(params, "index")?.toInt()
+                val text = str(params, "text")
+                val point: Pair<Int, Int>? = if (index != null || !text.isNullOrBlank()) {
+                    val tree = svc.treeReader.read(svc.rootInActiveWindow)
+                    NodeTarget.resolve(tree, index, text)?.let { NodeTarget.center(it) }
+                } else {
+                    buildAction(id, ActionKind.TAP, params)
+                }
+                if (point == null) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, point.first, point.second, params), confirmed)
             }
 
             "long_press" -> {
@@ -574,16 +656,6 @@ class AgentController(private val context: Context) {
         val x = num(params, "x")?.toInt() ?: return null
         val y = num(params, "y")?.toInt() ?: return null
         return x to y
-    }
-
-    private fun resolveNodePoint(svc: AgentAccessibilityService, point: Pair<Int, Int>, params: JsonObject?): Pair<Int, Int>? {
-        val text = str(params, "text")
-        if (text.isNullOrEmpty()) return point // 좌표가 이미 있으면 그대로
-        val tree = svc.treeReader.read(svc.rootInActiveWindow)
-        val target = tree.nodes.firstOrNull { it.text == text } ?: tree.nodes.firstOrNull { it.text.contains(text) } ?: return null
-        val b = target.bounds
-        if (b.width <= 0f || b.height <= 0f) return null
-        return b.centerX.toInt() to b.centerY.toInt()
     }
 
     private fun buildPrepared(
@@ -691,14 +763,15 @@ class AgentController(private val context: Context) {
             preview = {
                 // STOP 스냅(§13-5 규칙 1) — 이동 완료 후 첫 프레임
                 if (planner != null && stopWin != null) {
+                    val density = svc.lastGeometry?.density ?: 1f
                     val decision = island?.planStopForTarget(
                         planner = planner,
                         current = stopWin.position,
                         targetX = prepared.x.toFloat(),
                         targetY = prepared.y.toFloat(),
-                        touchRadiusPx = svc.lastGeometry?.density ?: 0f * 24f,
-                        rippleRadiusPx = 44f * (svc.lastGeometry?.density ?: 1f),
-                        bufferPx = Guardrails.STOP_BUFFER_DP * (svc.lastGeometry?.density ?: 1f),
+                        touchRadiusPx = Guardrails.STOP_TOUCH_RADIUS_DP * density,
+                        rippleRadiusPx = Guardrails.STOP_RIPPLE_RADIUS_DP * density,
+                        bufferPx = Guardrails.STOP_BUFFER_DP * density,
                     )
                     when (decision) {
                         is SnapDecision.CancelAction -> return@run false
@@ -777,8 +850,23 @@ class AgentController(private val context: Context) {
             ActionPhase.STOPPED -> Unit
             else -> Unit
         }
+        // §13-5 규칙 2 — 카드 자동 펼침 직전: 우상단 STOP 이 카드와 겹칠 예정이면 먼저 옮긴다(둘 다 막히면 카드만 접지 않음)
+        var allowCard = true
+        val forceCard = event.phase == ActionPhase.FINISHED_UNVERIFIED || event.phase == ActionPhase.NOT_ALLOWED ||
+            event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.CONFIRM_REQUIRED
+        val planner = service?.stopSnapPlanner()
+        val sw = stopWindow
+        val isl = island
+        if (forceCard && planner != null && sw != null && isl != null && sw.isShowing) {
+            val density = service?.lastGeometry?.density ?: 1f
+            when (val d = isl.planStopForCardExpansion(planner, sw.position, CARD_PREDICTED_ROWS, Guardrails.STOP_BUFFER_DP * density)) {
+                is SnapDecision.MoveTo -> sw.moveTo(d.position, d.animateMs)
+                is SnapDecision.PillOnly -> allowCard = false
+                else -> Unit
+            }
+        }
         // 아일랜드 표시(표시 전용)
-        island?.onActionEvent(event)
+        island?.onActionEvent(event, allowCard)
         // 결과가 끝나면 STOP 창 복귀 예약
         if (event.phase == ActionPhase.FINISHED_OK || event.phase == ActionPhase.FINISHED_UNVERIFIED || event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED) {
             stopWindow?.scheduleReturnToDefault()
@@ -859,6 +947,11 @@ class AgentController(private val context: Context) {
             put("allowlist_count", JsonPrimitive(settingsStore.get().allowlist.size))
             put("screen", JsonPrimitive("${g?.screenW ?: 0}x${g?.screenH ?: 0}"))
             put("paired", JsonPrimitive(isPaired()))
+            val blocked = PhoneAgentApp.from(context).blockedConfig
+            put("blocked_loaded", JsonPrimitive(blocked != null))
+            put("blocked_count", JsonPrimitive(blocked?.packages?.size ?: 0))
+            put("hard_blocked_count", JsonPrimitive(blocked?.systemHardBlock?.size ?: 0))
+            put("keyword_count", JsonPrimitive(blocked?.sensitiveKeywords?.size ?: 0))
         }
     }
 
@@ -877,7 +970,11 @@ class AgentController(private val context: Context) {
         private const val TAG = "AgentController"
         private const val PREFS = "phone_agent_pairing"
         private const val KEY_PAIR_TOKEN = "pair_token_enc_v1"
+        private const val KEY_PAIR_CODE = "pending_pair_code_enc_v1"
+        private const val KEY_PAIR_CODE_EXP = "pending_pair_code_exp_v1"
         private const val ALIAS_TOKEN = "phone_agent_pair_token_key"
+        /** 카드 펼침 예상 높이 계산용 최대 행 수(§13-3 최근 액션 3줄). */
+        private const val CARD_PREDICTED_ROWS = 3
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L
         private const val AUDIT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000L
     }

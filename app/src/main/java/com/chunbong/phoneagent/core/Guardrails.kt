@@ -29,6 +29,10 @@ object Guardrails {
     const val STOP_TOUCH_TARGET_DP = 48f
     const val STOP_BUFFER_DP = 8f
 
+    /** STOP 겹침 판정에 더하는 반지름(px = dp × density): 터치 반지름(48/2) + 리플 반지름. */
+    const val STOP_TOUCH_RADIUS_DP = STOP_TOUCH_TARGET_DP / 2f
+    const val STOP_RIPPLE_RADIUS_DP = 44f
+
     /** 화면 액션 레이트리밋: 30회/분. */
     const val RATE_LIMIT_ACTIONS = 30
     const val RATE_LIMIT_WINDOW_MS = 60_000L

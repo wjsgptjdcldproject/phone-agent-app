@@ -136,6 +136,24 @@ class StopSnapIslandTest {
     }
 
     @Test
+    fun guardrailStopRadiiAreDensityScaledDpConstants() {
+        // 2차 보완 — touchRadiusPx 를 density×24dp 로 계산한다(이전 0f*24f 우선순위 버그 회귀 방지)
+        assertEquals(24f, com.chunbong.phoneagent.core.Guardrails.STOP_TOUCH_RADIUS_DP, 0f)
+        assertEquals(44f, com.chunbong.phoneagent.core.Guardrails.STOP_RIPPLE_RADIUS_DP, 0f)
+        val density = 2.625f
+        assertEquals(63f, com.chunbong.phoneagent.core.Guardrails.STOP_TOUCH_RADIUS_DP * density, 0.01f)
+        assertEquals(115.5f, com.chunbong.phoneagent.core.Guardrails.STOP_RIPPLE_RADIUS_DP * density, 0.01f)
+        // density 1 기준으로도 우하단 STOP 대상(956,2216) 은 스냅된다
+        val d = StopSnapIsland.forTarget(
+            planner, StopPosition.BOTTOM_RIGHT, 956f, 2216f,
+            com.chunbong.phoneagent.core.Guardrails.STOP_TOUCH_RADIUS_DP,
+            com.chunbong.phoneagent.core.Guardrails.STOP_RIPPLE_RADIUS_DP,
+            com.chunbong.phoneagent.core.Guardrails.STOP_BUFFER_DP,
+        )
+        assertEquals(SnapDecision.MoveTo(StopPosition.BOTTOM_LEFT), d)
+    }
+
+    @Test
     fun bufferIsEightDpPerSpec() {
         assertEquals(8f, StopSnapIsland.BUFFER_DP, 0f)
         assertEquals(120, StopSnapIsland.SNAP_ANIM_MS)

@@ -134,8 +134,16 @@ class GlassOverlayView(context: Context) : View(context) {
             val h = 34f * density
             val left = (width - w) / 2f
             val top = if (theme.bannerPosition == "top") 52f * density else height - 120f * density - h
-            fill.color = CursorRenderer.withAlpha(0xF2141416.toInt(), alpha * 0.94f)
+            // Aurora Glass 배너 — 어두운 반투명 인디고 알약 + 악센트 발광 테두리(2026-12-24)
+            val accent = theme.accentColor.toInt()
+            fill.color = CursorRenderer.withAlpha(accent, alpha * 0.22f)
+            canvas.drawRoundRect(left - 2f * density, top - 2f * density, left + w + 2f * density, top + h + 2f * density, h / 2f + 2f * density, h / 2f + 2f * density, fill)
+            fill.color = CursorRenderer.withAlpha(0xF00E1226.toInt(), alpha * 0.94f)
             canvas.drawRoundRect(left, top, left + w, top + h, h / 2f, h / 2f, fill)
+            fill.color = CursorRenderer.withAlpha(0x40FFFFFF, alpha)
+            canvas.drawRoundRect(left, top, left + w, top + h, h / 2f, h / 2f, fill)
+            fill.color = CursorRenderer.withAlpha(0xF00E1226.toInt(), alpha * 0.94f)
+            canvas.drawRoundRect(left + 1.2f * density, top + 1.2f * density, left + w - 1.2f * density, top + h - 1.2f * density, h / 2f, h / 2f, fill)
             textPaint.color = CursorRenderer.withAlpha(0xFFFFFFFF.toInt(), alpha)
             val fm = textPaint.fontMetrics
             val baseline = top + h / 2f - (fm.ascent + fm.descent) / 2f
