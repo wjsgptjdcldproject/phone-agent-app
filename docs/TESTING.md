@@ -45,6 +45,20 @@
 
 > 릴리스·실기기 검증은 아래 「v0.1.4 릴리스 결과」 절에 이어서 기록.
 
+### v0.1.4 릴리스 결과 (2026-12-25 13:35~13:46 KST)
+
+- **커밋 계보**: `b900040` (기능+문서) · 태그 `v0.1.4` — 로컬 작업실 셸에서 HTTPS 직행. ※ 처음에 워크플로 스텝 이름(테스트 수)을 고치는 변경을 함께 커밋했지만 GitHub App 에 `workflows` 권한이 없어 push 가 거부됐다 → 워크플로 파일은 되돌리고(`build-phone-agent.yml` 무변경 — 스텝 라벨의 「148」「15 + 7」은 낡은 숫자로 남음) 다시 태그·push 했다.
+- **Actions**: `build-phone-agent` run `51725967735` **success** — verify(168 tests · Python 18+9 · blocked 42 · debug APK) / release(서명 경로 전 스텝 success) · `android-build` run `51725967562`(v0.1.4) · `51725963989`(main) success.
+- **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.4
+  - `phone-agent-v0.1.4.apk` **4,354,945 B** · sha256 **`cb01d2bd4d5fde3de21e4d9be5ef9dece9368679873b597d781157e0a4fdb35f`** (`SHA256SUMS.txt` 일치) · versionCode `5` / versionName `0.1.4`
+  - `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme v2 · Signer #1 cert SHA-256 **`4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8`**(v0.1.1~v0.1.3 과 동일 전용 키)
+  - `aapt2 dump permissions` → v0.1.3 과 동일(INTERNET · ACCESS_NETWORK_STATE · FOREGROUND_SERVICE · FOREGROUND_SERVICE_SPECIAL_USE · POST_NOTIFICATIONS · CAMERA · USE_BIOMETRIC · USE_FINGERPRINT · REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) · **SYSTEM_ALERT_WINDOW 없음**
+  - CI 아티팩트 `phone-agent-site-bundle/version.json` → `build_status=released` · `latest_version=0.1.4` · `version_code=5` · `apk.sha256=cb01d2bd…b35f` · `size_bytes=4354945` → `work/phone-agent-app-v1/ci-artifacts/v0.1.4-release/`
+- **`/phone-agent/` 공개 갱신**: `resync_staging.py` → 번들 반영 → `deploy_phone_agent_site.py --confirm-public` → deployment `https://8e3f59b2.ai-chatroom-download.pages.dev`
+  - 라이브 `https://ai-chatroom-download.pages.dev/phone-agent/version.json` → `0.1.4` · code `5` · `released` · `tag v0.1.4` · sha256 `cb01d2bd…b35f` · size 4,354,945 · GitHub Release APK 다운로드 sha256 일치 · `/phone-agent/` 200(v0.1.4 「한 단계씩」 안내 반영)
+  - 루트 `/version.json`(피클과 아이들) sha256 `77e5ac877fb06429bcc15176650e5736a6059087bb7837fc8ff25a2f949452a2` **배포 전·후 동일** · `validate_phone_agent_site.py --require-released` OK(라이브 30파일 바이트 동일 · `_headers` 규칙 1건)
+- **실기기 검증(남음)**: SM_S928N 오프라인(07:03 Wi‑Fi 끊김, S9 는 춘돌이 전담이라 미접촉) → v0.1.4 설치는 미실시. 재연결 시 `work/phone-agent-s24u-qa-2026-12-25/CHECKLIST_v0.1.4_DEVICE.md` 14항목 + `run_device_qa.py`.
+
 ## v0.1.3 — 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7 (2026-12-25)
 
 ### v0.1.3 코드 변경

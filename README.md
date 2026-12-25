@@ -11,7 +11,8 @@
 - **아일랜드**: 가로 모드·넓은 분할 화면은 숨김 기본 + 회전 시 `onConfigurationChanged → refreshGeometry()` · 위쪽 가운데 컷아웃만 카메라 홀로(`pickTopCutout`) · HANGING(홀 아래) 배치에서 알약이 실제로 상태바 아래로 내려감(`pillCenterY`) · 카드 헤더 말줄임이 경과 글자와 겹치지 않게 · 테마 변경 시 기하 덮어쓰기 버그 수정(`refreshConfig`).
 - **연결·STOP**: hello 응답을 JSON 파싱으로 판별(`HelloAck`) + 10초 인증 타임아웃 · 브리지 `_seq/_command_id/_expires_at_ms` 리플레이 가드를 수신 경로에 적용 · JSON-RPC 상세 오류 응답 · 원격 stop ack 선전송 · 카드 펼침(경과 초과 포함) 전 STOP 스냅 · STOP 이동 애니메이션 취소 시 옛 콜백 무시.
 - **브리지·실행기**: `expiresAtMs` 존중 · `wait_seconds`/`--wait` 폰 응답 대기(504 result_unknown) · 형식 오류 JSON-RPC 응답 · 토큰 형식 검증 · 핸드셰이크 타임아웃.
-- 검증: **168 Kotlin + 18 브리지 + 9 실행기 테스트 PASS** · lintDebug Error 0. 상세: `docs/TESTING.md` 상단 v0.1.4 절 · 릴리스 결과는 같은 절 하단.
+- 검증: **168 Kotlin + 18 브리지 + 9 실행기 테스트 PASS** · lintDebug Error 0. 상세: `docs/TESTING.md` 상단 v0.1.4 절.
+- **릴리스**: 커밋 `b900040` · 태그 `v0.1.4` · `build-phone-agent` run `51725967735` success → GitHub Release `phone-agent-v0.1.4.apk` 4,354,945 B · sha256 `cb01d2bd…b35f` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.4 · code 5 · released` (루트 `/version.json` sha256 `77e5ac87…52a2` 무변동). 실기기 설치는 SM_S928N 재연결 후 `work/phone-agent-s24u-qa-2026-12-25/CHECKLIST_v0.1.4_DEVICE.md`.
 
 ## v0.1.2 (2026-12-25 새벽) — SM_S928N 실기기 설치·권한·아일랜드 위치 보정
 

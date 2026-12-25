@@ -100,6 +100,7 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - [ ] 실기기(One UI) 체크리스트 — `docs/TESTING.md §4` (QR 실스캔 · hello 페어 코드 왕복 · z-order · 60fps 포함)
 - [x] **v0.1.2 서명 릴리스·공개** (2026-12-25 01:36~01:42 — §8) · SM_S928N 설치·접근성·카메라 홀 실측까지 완료, 화면 캡처 검수만 기기 패턴 잠금으로 대기
 - [x] **v0.1.3 서명 릴리스·/phone-agent/ 공개** (2026-12-25 07:24~07:31 — §9) · 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7(42)
+- [x] **v0.1.4 보강·검증·서명 배포** (2026-12-25 13:35~13:46 — §10) · 온보딩 연쇄 실행 수정 · 아일랜드 가로/컷아웃/HANGING/헤더 · hello JSON 판별·리플레이 가드·STOP 스냅 · 브리지 만료/wait/오류 응답 (168+18+9)
 
 ## 7. v0.1.1 서명 릴리스 · `/phone-agent/` 공개 전환 (2026-12-25 00:33~00:41 KST)
 
@@ -146,3 +147,18 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - **Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.3 — `phone-agent-v0.1.3.apk` **4,354,945 B** · sha256 **`d74d9d82b6ceb4cffc734bb1bf469de39687e3b9c655c0d058739a6d5d6e7622`** · `apksigner` Verifies(v2 · 인증서 `4055d388…6fa8`) · versionCode 4 / 0.1.3.
 - **`/phone-agent/` 공개**: `deploy_phone_agent_site.py --confirm-public` (07:31 초회 → 07:40 최종 번들 재배포) — 라이브 `version.json` → `0.1.3 · code 4 · released · sha256 d74d9d82…7622 · size 4,354,945` · 루트 `/version.json`(피클과 아이들 v1.0.6) sha256 `e6e713c9…febaeb0` **무변동** · `validate_phone_agent_site.py --require-released` OK.
 - **실기기 설치는 다음 재연결 때**: 07:03 SM_S928N Wi‑Fi 끊김으로 adb offline → 실기기 설치·첫 실행 자동 권한 순서 확인은 미실시(코드·CI·서명·라이브만 확인).
+
+## 10. v0.1.4 보강·검증·서명 배포 (2026-12-25 13:35~13:46 KST)
+
+- **지시**: 혜성 님 `"이어서 진행해줘 내가 할수있는거 말고"` — **SM_S928N 미연결 상태에서 가능한 단계**(코드 결함 전수 점검·수정·테스트 → `v0.1.4` / `versionCode 5` 범프 → 서명 Release → `/phone-agent/` 배포). S9 는 춘돌이 전담이라 미접촉 · WIN11-VM `gui.lock` 미접촉.
+- **고친 결함 (상세 `docs/TESTING.md` v0.1.4 절)**:
+  - ② 자동 권한 온보딩이 350ms 간격으로 4단계를 결과 없이 연달아 실행하던 버그 → `AutoOnboardingState` 로 한 번에 한 단계(권한 결과 콜백 · Activity `onPause`/`onResume` 누적 `pauseTick` 확인 후 다음 단계).
+  - ① 아일랜드: 가로·넓은 분할 화면 숨김 기본 + `onConfigurationChanged → refreshGeometry()` · `pickTopCutout`(위쪽 가운데 컷아웃만) · `HANGING` 배치에서 알약이 실제로 상태바 아래(`pillCenterY`) · 카드 헤더 말줄임과 경과 글자 겹침 · 테마 변경 시 `updateScreenGeometry(0,…)` 로 기하를 덮어쓰던 버그 → `refreshConfig()`.
+  - ③ hello 응답 판별이 Python `json.dumps` 공백·성공 `"error":""` 키 때문에 실패하던 것 → `HelloAck.classify` JSON 파싱 + 10초 인증 타임아웃 · `ReplayGuard` 를 수신 경로에 적용(`_seq`/`_command_id`/`_expires_at_ms`, 4002) · JSON-RPC 상세 오류 응답(-32700/-32600/-32601/-32602) · 원격 stop ack 선전송 · 카드 펼침(경과 초과 포함, `IslandAutoExpand`) 전 STOP 스냅 · STOP 이동 애니메이션 취소 시 옛 `onEnd` 무시(`moveGeneration`).
+  - ④ 브리지·실행기: `expiresAtMs` 존중(지난 명령 400 `command_expired`) · `wait_seconds`/`--wait` 폰 응답 대기(200 / 504 `result_unknown`) · 형식 오류 JSON-RPC 400 응답 · 본문 1MiB 상한 · 핸드셰이크 10초 상한 · 토큰 64자 hex 검증 · WS finally 세션 해제 · 실행기 응답 id 불일치 `response_mismatch`.
+- **검증**: `./gradlew testDebugUnitTest --rerun-tasks` **168 tests 0 failed** · `lintDebug` Error 0 / Warning 75 · 브리지 **18** · 실행기 **9** · `verify_blocked_config.py` · `validate_workflows.py` OK.
+- **커밋·태그**: `b900040` · 태그 `v0.1.4` → `git push origin main v0.1.4`. ※ 워크플로 스텝 라벨(테스트 수) 수정은 GitHub App `workflows` 권한 부족으로 거부돼 되돌림(워크플로 파일 무변경 — 라벨 숫자만 낡음).
+- **Actions**: `build-phone-agent` run `51725967735` **success**(verify 168+18+9 · release 서명 빌드) · `android-build` `51725967562`(v0.1.4) · `51725963989`(main) success.
+- **Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.4 — `phone-agent-v0.1.4.apk` **4,354,945 B** · sha256 **`cb01d2bd4d5fde3de21e4d9be5ef9dece9368679873b597d781157e0a4fdb35f`** · `apksigner` Verifies(v2 · 인증서 `4055d388…6fa8`) · versionCode 5 / 0.1.4 · `SYSTEM_ALERT_WINDOW` 없음.
+- **`/phone-agent/` 공개**: `resync_staging.py` → 실행기 번들 반영 → `deploy_phone_agent_site.py --confirm-public` → deployment `https://8e3f59b2.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.4 · code 5 · released · sha256 cb01d2bd…b35f · size 4,354,945` · 루트 `/version.json` sha256 `77e5ac87…52a2` **배포 전·후 동일** · `/phone-agent/` 200(「한 단계씩」 안내) · `validate_phone_agent_site.py --require-released` OK.
+- **실기기**: SM_S928N 오프라인으로 v0.1.4 설치·검증은 미실시 — 재연결용 체크리스트 `work/phone-agent-s24u-qa-2026-12-25/CHECKLIST_v0.1.4_DEVICE.md`(v0.1.4 14항목 + 기존 14항목).
