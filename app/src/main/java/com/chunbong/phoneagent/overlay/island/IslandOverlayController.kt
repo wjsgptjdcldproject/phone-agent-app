@@ -9,8 +9,10 @@ import android.view.WindowManager
 import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.overlay.ServiceLossGuard
 import com.chunbong.phoneagent.overlay.StopPosition
 import com.chunbong.phoneagent.overlay.StopSnapPlanner
+import com.chunbong.phoneagent.service.AgentAccessibilityService
 
 /**
  * 실시간 아일랜드 오버레이 컨트롤러(v1.2 §13-4).
@@ -35,6 +37,11 @@ class IslandOverlayController(
     private var windowHeight = 0
     /** 가로 모드·넓은 분할 화면(v0.1.4) — 아일랜드 숨김 기본(마스터 플랜 [미확인 22]). STOP 은 계속 동작. */
     private var landscape = false
+    /** v0.1.5 F-B — 접근성 서비스가 해제되면 false. 이후로는 새 오버레이 창을 절대 addView 하지 않는다. */
+    @Volatile
+    private var windowAddAllowed = true
+
+    private fun serviceUsable(): Boolean = (service as? AgentAccessibilityService)?.isUsable() ?: true
 
     val isShowing: Boolean get() = attached
     val isLandscape: Boolean get() = landscape
@@ -63,6 +70,7 @@ class IslandOverlayController(
 
     /** 화면 기하가 아직 없으면 여기서 계산한다(서비스에서 실제 WindowMetrics 를 읽어 넘긴다). */
     fun ensureGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean, landscape: Boolean = false) {
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
         val v = ensureView()
         applyGeometry(v, screenW, centerX, centerY, holeD, isTablet, landscape)
     }
@@ -93,10 +101,25 @@ class IslandOverlayController(
 
     private fun addWindow() {
         if (attached) return
+        // v0.1.5 F-B — 서비스 unbind 중(토큰 무효)에는 addView 자체를 하지 않는다.
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) {
+            Log.i(TAG, "addWindow skipped — service unbinding/unusable")
+            return
+        }
         val v = view ?: return
         val h = v.director.currentWindowHeight().coerceAtLeast(1)
         val lp = buildLayoutParams(h)
-        windowManager.addView(v, lp)
+        try {
+            windowManager.addView(v, lp)
+        } catch (t: Throwable) {
+            // BadTokenException(token is not valid) · IllegalStateException 등 — 앱을 죽이지 않고 이 오버레이만 닫는다.
+            Log.w(TAG, "addView failed — island suppressed", t)
+            attached = false
+            windowHeight = 0
+            runCatching { v.director.hideImmediately() }
+            runCatching { v.release() }
+            return
+        }
         layoutParams = lp
         windowHeight = h
         attached = true
@@ -110,7 +133,12 @@ class IslandOverlayController(
         if (h == windowHeight) return
         val lp = layoutParams ?: return
         lp.height = h
-        windowManager.updateViewLayout(v, lp)
+        val updated = runCatching { windowManager.updateViewLayout(v, lp) }
+        if (updated.isFailure) {
+            Log.w(TAG, "updateViewLayout failed — remove island window", updated.exceptionOrNull())
+            removeWindow()
+            return
+        }
         windowHeight = h
         v.invalidate()
     }
@@ -121,7 +149,7 @@ class IslandOverlayController(
         runCatching { windowManager.removeViewImmediate(v) }.onFailure { Log.w(TAG, "removeView failed", it) }
         attached = false
         windowHeight = 0
-        v.release()
+        runCatching { v.release() }.onFailure { Log.w(TAG, "release failed", it) }
     }
 
     private fun buildLayoutParams(heightPx: Int): WindowManager.LayoutParams {
@@ -150,6 +178,8 @@ class IslandOverlayController(
     fun onActionEvent(event: ActionEvent, allowCard: Boolean = true) {
         // 가로 모드·넓은 분할 화면에서는 아일랜드를 띄우지 않는다(창 0 · 프레임 0).
         if (landscape) return
+        // v0.1.5 F-B — 서비스 해제 중(또는 해제 뒤)에는 새 창을 addView 하지 않는다.
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
         val cfg = configProvider()
         val phrase = ActionPhrases.forEvent(event, cfg.templates) ?: return
         val avatar = AgentMember.DEFAULT
@@ -345,9 +375,20 @@ class IslandOverlayController(
 
     /** 유휴·OFF 전환 시 View 자체 참조까지 놓는다(뷰·비트맵 미생성). */
     fun releaseAll() {
-        hideImmediately()
+        // v0.1.5 F-B — 해제 뒤에는 어떤 경로(프리뷰 코루틴 등)도 다시 창을 addView 하지 못하게 막는다.
+        windowAddAllowed = false
+        runCatching { hideImmediately() }
         view = null
         layoutParams = null
+    }
+
+    /**
+     * v0.1.5 F-B — 접근성 서비스가 시스템에 의해 해제되는 중( onUnbind )에 호출.
+     * 창 추가를 영구 금지하고 **기존 창만** 안전하게 제거한다(addView 0).
+     */
+    fun markServiceLost() {
+        windowAddAllowed = false
+        runCatching { hideImmediately() }
     }
 
     companion object {

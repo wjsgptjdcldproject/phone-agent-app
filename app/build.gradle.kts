@@ -19,8 +19,8 @@ android {
         applicationId = "com.chunbong.phoneagent"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -88,6 +88,10 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+    // v0.1.5 F-A — androidx.fragment 를 명시 고정(1.8.9). 이전에는 biometric 1.1.0 이 끌어온
+    // fragment 1.2.5 가 FragmentActivity.validateRequestPermissionsRequestCode 에서 requestCode ≥ 0x10000 을 거부해
+    // 자동 권한 온보딩 첫 실행이 크래시했다(activity 1.9.3 은 requestCode 를 항상 0x10000 이상으로 발급).
+    implementation(libs.androidx.fragment.ktx)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)

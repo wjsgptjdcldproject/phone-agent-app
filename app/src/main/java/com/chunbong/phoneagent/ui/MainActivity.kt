@@ -206,6 +206,7 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
                             onPickLook = { pickLook(it) },
                             onSettingsChanged = { settings = it },
                             onOpenPermissions = { tab = 1 },
+                            onPairedChanged = { paired = it },
                         )
                     }
                 }

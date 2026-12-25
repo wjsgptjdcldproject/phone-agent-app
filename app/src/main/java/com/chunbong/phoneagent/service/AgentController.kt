@@ -38,6 +38,7 @@ import com.chunbong.phoneagent.net.PcBridgeSpec
 import com.chunbong.phoneagent.net.ReplayGuard
 import com.chunbong.phoneagent.net.ReverseWssClient
 import com.chunbong.phoneagent.overlay.GlassOverlayController
+import com.chunbong.phoneagent.overlay.ServiceLossGuard
 import com.chunbong.phoneagent.overlay.StopPosition
 import com.chunbong.phoneagent.overlay.StopSnapPlanner
 import com.chunbong.phoneagent.overlay.StopWindowController
@@ -176,13 +177,29 @@ class AgentController(private val context: Context) {
     }
 
     fun onAccessibilityDisconnected() {
-        stopFromServiceLost()
+        // v0.1.5 F-B — 시스템·사용자가 접근성 서비스를 해제(onUnbind/onDestroy)한 순간.
+        //  이때는 토큰이 이미 무효라 오버레이 창을 새로 addView 하면 BadTokenException 으로 앱이 죽는다.
+        //  → STOP 알약 표시를 건너뛰고(notifyIsland=false) 기존 창만 안전 제거한 뒤 참조를 놓는다.
+        Log.i(TAG, "onAccessibilityDisconnected — 접근성 서비스 해제. 오버레이 새 창 금지 경로로 정리(state=$state)")
+        islandPreviewJob?.cancel()
+        islandPreviewJob = null
+        // 먼저 컨트롤러들을 「창 추가 금지」 상태로 만든다 — 그 사이 프레임 콜백이 돌아도 addView 0.
+        island?.markServiceLost()
+        if (state != AgentState.OFF) {
+            stopAll(notifyIsland = false)
+        } else {
+            teardownSession()
+        }
+        glass?.releaseAll()
+        island?.releaseAll()
+        stopWindow?.release()
         service = null
         backend = null
         glass = null
         island = null
         stopWindow = null
         executor = null
+        notifyState()
     }
 
     fun onGeometryChanged(geometry: ScreenGeometry) {
@@ -213,6 +230,8 @@ class AgentController(private val context: Context) {
             return true
         }
         val svc = service ?: return false
+        // v0.1.5 F-B — 해제 중인 서비스로는 ON 세션·오버레이를 시작하지 않는다.
+        if (!svc.isUsable()) return false
         val settings = settingsStore.get()
         if (settings.pinnedSha256.isEmpty()) return false
         killSwitch.rearm(onPhoneSwitch = true)
@@ -300,10 +319,14 @@ class AgentController(private val context: Context) {
     fun stopFromOverlay() = stopAll()
     fun stopFromNotification() = stopAll()
     fun stopFromTile() = stopAll()
-    fun stopFromServiceLost() = stopAll()
+    fun stopFromServiceLost() = stopAll(notifyIsland = false)
 
-    /** STOP 하드 킬 — 큐 폐기 · 세대 무효화 · WS 종료 · 오버레이 제거 · 폰에서만 재무장. */
-    fun stopAll() {
+    /**
+     * STOP 하드 킬 — 큐 폐기 · 세대 무효화 · WS 종료 · 오버레이 제거 · 폰에서만 재무장.
+     * @param notifyIsland false = 접근성 서비스 해제(unbind) 경로 — STOP 알약 창을 새로 addView 하지 않고
+     *   남은 아일랜드 창만 안전 제거한다(v0.1.5 F-B).
+     */
+    fun stopAll(notifyIsland: Boolean = true) {
         if (state == AgentState.OFF) return
         killSwitch.stop()
         stateMachine.onEvent(AgentEvent.STOP)
@@ -312,10 +335,15 @@ class AgentController(private val context: Context) {
         stopWindow?.hide()
         disconnectWss()
         AgentForegroundService.stop(context)
-        // 아일랜드에 STOP 표시(2초 뒤 스스로 접힘 → 창 제거)
-        island?.onActionEvent(
-            ActionEvent(ActionPhase.STOPPED, appLabel = "", elapsedMs = 0L, reason = StopReason.STOPPED_BY_USER)
-        )
+        if (ServiceLossGuard.shouldShowStoppedIsland(fromServiceLost = !notifyIsland, serviceUsable = service?.isUsable() ?: false)) {
+            // 아일랜드에 STOP 표시(2초 뒤 스스로 접힘 → 창 제거)
+            island?.onActionEvent(
+                ActionEvent(ActionPhase.STOPPED, appLabel = "", elapsedMs = 0L, reason = StopReason.STOPPED_BY_USER)
+            )
+        } else {
+            // 서비스 해제 경로 — 새 창 addView 금지, 남은 창만 안전 제거
+            island?.hideImmediately()
+        }
         settingsStore.update { it.copy(agentOn = false) }
         notifyState()
     }
@@ -330,6 +358,7 @@ class AgentController(private val context: Context) {
      */
     fun previewIsland(): Boolean {
         val svc = service ?: return false
+        if (!svc.isUsable()) return false
         val ctrl = island ?: return false
         islandPreviewJob?.cancel()
         svc.refreshGeometry()
@@ -464,6 +493,39 @@ class AgentController(private val context: Context) {
     }
 
     fun isPaired(): Boolean = !settingsStore.get().pinnedSha256.isEmpty() && loadPairToken() != null
+
+    /**
+     * v0.1.5 — 페어링 해제(초기화). QA 브리지·서버 교체 시 앱 데이터 삭제 없이 다시 페어링할 수 있게 한다.
+     *  · 지문 고정(pinnedSha256) · 페어 토큰(Keystore 암호화) · 1회용 페어 코드 삭제
+     *  · 브리지 호스트·포트는 기본값으로 원복 · 진행 중 ON 세션이 있으면 먼저 OFF
+     *  · 허용 앱·테마·설정 등 나머지 앱 데이터는 그대로 둔다.
+     */
+    fun unpair() {
+        if (state != AgentState.OFF) {
+            stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
+            teardownSession()
+        }
+        islandPreviewJob?.cancel()
+        islandPreviewJob = null
+        wss?.shutdown()
+        wss = null
+        wssConfigKey = null
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PAIR_TOKEN)
+            .remove(KEY_PAIR_CODE)
+            .remove(KEY_PAIR_CODE_EXP)
+            .apply()
+        settingsStore.update {
+            it.copy(
+                agentOn = false,
+                bridgeHost = PcBridgeSpec.HOST,
+                bridgePort = PcBridgeSpec.DEFAULT_PORT,
+                pinnedSha256 = "",
+            )
+        }
+        Log.i(TAG, "unpair — 페어링 해제 완료(지문·토큰·페어코드 삭제)")
+        notifyState()
+    }
 
     fun updateTheme(theme: ThemeModel) {
         themeRepository.save(theme.clamped())

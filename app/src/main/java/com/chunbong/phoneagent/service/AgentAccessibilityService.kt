@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.res.Configuration
+import android.util.Log
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -54,9 +55,26 @@ class AgentAccessibilityService : AccessibilityService() {
     var lastGeometry: ScreenGeometry? = null
         private set
 
+    /**
+     * v0.1.5 F-B — 시스템이 이 접근성 서비스를 bound 해제(onUnbind/onDestroy)하는 중인가.
+     * 이 값이 true 인 동안에는 `TYPE_ACCESSIBILITY_OVERLAY` 창을 새로 addView 하면 안 된다(토큰 무효 → BadTokenException).
+     */
+    @Volatile
+    var isUnbinding: Boolean = false
+        private set
+
+    /** onUnbind·onDestroy 중 컨트롤러에 해제를 한 번만 알리기 위한 플래그. */
+    private var disconnectReported: Boolean = false
+
+    /** 이 인스턴스가 아직 살아 있고(해제 중이 아닌) 오버레이를 만들 수 있는 상태인가. */
+    fun isUsable(): Boolean = !isUnbinding && instance === this
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isUnbinding = false
+        disconnectReported = false
         instance = this
+        Log.i(TAG, "onServiceConnected pid=${android.os.Process.myPid()}")
         // 모든 애플리케이션 창(분할 화면 포함) 열람
         val info = serviceInfo ?: return
         info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -93,15 +111,29 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        PhoneAgentApp.from(this).controller.onAccessibilityDisconnected()
+        // v0.1.5 F-B — 해제를 먼저 표시해서, 아래 정리 경로(및 그 사이 프레임 콜백)가 새 오버레이 창을 addView 하지 않게 한다.
+        isUnbinding = true
+        Log.i(TAG, "onUnbind — 접근성 서비스 해제 감지(시스템·사용자·설정 변경). 오버레이 창 추가 금지 · 기존 창만 안전 제거")
+        reportDisconnected("onUnbind")
         if (instance === this) instance = null
-        return super.onUnbind(intent)
+        // onUnbind 안에서 예외가 밖으로 나가면 ActivityThread.handleUnbindService 가 RuntimeException("Unable to unbind …") 으로 앱을 죽인다.
+        return runCatching { super.onUnbind(intent) }.getOrDefault(false)
     }
 
     override fun onDestroy() {
-        PhoneAgentApp.from(this).controller.onAccessibilityDisconnected()
+        isUnbinding = true
+        Log.i(TAG, "onDestroy — 접근성 서비스 파괴")
+        reportDisconnected("onDestroy")
         if (instance === this) instance = null
-        super.onDestroy()
+        runCatching { super.onDestroy() }
+    }
+
+    /** 컨트롤러에 서비스 해제를 한 번만 알린다 — 정리 중 예외가 나도 onUnbind/onDestroy 밖으로 던지지 않는다. */
+    private fun reportDisconnected(reason: String) {
+        if (disconnectReported) return
+        disconnectReported = true
+        runCatching { PhoneAgentApp.from(this).controller.onAccessibilityDisconnected() }
+            .onFailure { Log.w(TAG, "onAccessibilityDisconnected failed during $reason", it) }
     }
 
     /** 모든 애플리케이션 창 패키지 + 전경 패키지 갱신(분할 화면 포함). */
@@ -174,6 +206,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val TAG = "AgentA11yService"
+
         @Volatile
         var instance: AgentAccessibilityService? = null
             private set

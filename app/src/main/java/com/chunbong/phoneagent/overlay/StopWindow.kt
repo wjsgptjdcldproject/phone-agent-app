@@ -128,6 +128,11 @@ class StopWindowController(
 
     fun show() {
         if (attached) return
+        // v0.1.5 F-B — 접근성 서비스가 해제 중이면 토큰이 무효라 addView 하지 않는다.
+        if ((service as? com.chunbong.phoneagent.service.AgentAccessibilityService)?.isUsable() == false) {
+            Log.i(TAG, "show skipped — accessibility service unbinding")
+            return
+        }
         val planner = plannerProvider() ?: return
         val rect = planner.rectFor(position)
         val v = view ?: StopButtonView(service) {
@@ -152,9 +157,24 @@ class StopWindowController(
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         lp.x = rect.left.toInt()
         lp.y = rect.top.toInt()
-        windowManager.addView(v, lp)
+        try {
+            windowManager.addView(v, lp)
+        } catch (t: Throwable) {
+            // 해제 직후 토큰 무효(BadTokenException) 등 — 앱을 죽이지 않고 STOP 창만 포기한다(v0.1.5 F-B).
+            Log.w(TAG, "addView failed — STOP window suppressed", t)
+            attached = false
+            layoutParams = null
+            view = null
+            return
+        }
         layoutParams = lp
         attached = true
+    }
+
+    /** 창 참조까지 놓는다 — 접근성 서비스 해제 시 호출(v0.1.5). */
+    fun release() {
+        hide()
+        view = null
     }
 
     fun hide() {
@@ -181,7 +201,8 @@ class StopWindowController(
         lp.y = rect.top.toInt()
         lp.width = rect.width.toInt()
         lp.height = rect.height.toInt()
-        windowManager.updateViewLayout(v, lp)
+        runCatching { windowManager.updateViewLayout(v, lp) }
+            .onFailure { Log.w(TAG, "refreshGeometry updateViewLayout failed", it) }
     }
 
     /** 스냅 이동(≤120ms). 도착 후 [onEnd]. 취소·대체된 이전 이동의 [onEnd] 는 부르지 않는다. */
@@ -216,7 +237,8 @@ class StopWindowController(
                 lp.x = fromX + ((toX - fromX) * t).toInt()
                 lp.y = fromY + ((toY - fromY) * t).toInt()
                 v.alpha = 0.6f + 0.4f * t
-                windowManager.updateViewLayout(v, lp)
+                runCatching { windowManager.updateViewLayout(v, lp) }
+                    .onFailure { Log.w(TAG, "moveTo updateViewLayout failed", it) }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {

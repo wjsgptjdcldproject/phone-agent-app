@@ -49,10 +49,12 @@ fun SettingsTabScreen(
     onPickLook: (AuroraLook) -> Unit = {},
     onSettingsChanged: (AppSettings) -> Unit,
     onOpenPermissions: () -> Unit,
+    onPairedChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAudit by remember { mutableStateOf(false) }
     var auditPreview by remember { mutableStateOf("") }
+    var pairMessage by remember { mutableStateOf<String?>(null) }
 
     fun save(new: AppSettings) {
         controller.updateSettings { new }
@@ -116,7 +118,24 @@ fun SettingsTabScreen(
                     }) { Text("감사 로그 보기") }
                 }
                 if (showAudit) Text(auditPreview, fontSize = 11.sp, color = LocalAurora.current.ink2Color)
-                Text("페어링: ${if (paired) "완료 (지문 고정)" else "미완료"}", fontSize = 12.sp, color = LocalAurora.current.ink2Color)
+                Text(
+                    "페어링: ${if (paired) "완료 (지문 고정) · ${settings.bridgeHost}" else "미완료"}",
+                    fontSize = 12.sp,
+                    color = LocalAurora.current.ink2Color,
+                )
+                // v0.1.5 — 페어링 해제(초기화): QA 브리지·서버 교체 시 앱 데이터 삭제 없이 재페어링.
+                if (paired) {
+                    OutlinedButton(
+                        onClick = {
+                            controller.unpair()
+                            onPairedChanged(false)
+                            onSettingsChanged(controller.settingsStore.get())
+                            pairMessage = "페어링을 해제했어요 — 「권한·페어링 열기」에서 QR·수동 코드로 다시 페어링하세요."
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("페어링 해제 (초기화)", fontWeight = FontWeight.SemiBold) }
+                }
+                pairMessage?.let { Text(it, fontSize = 12.sp, color = LocalAurora.current.ink2Color) }
                 val blocked = com.chunbong.phoneagent.PhoneAgentApp.from(context).blockedConfig
                 Text(
                     if (blocked != null) "차단 목록 로드: 성공 · 차단 ${blocked.packages.size} · 시스템 하드 차단 ${blocked.systemHardBlock.size} · 키워드 ${blocked.sensitiveKeywords.size} (초안 · verified:false → 실기기 대조 전)"

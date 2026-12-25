@@ -27,10 +27,10 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.4 — 첫 실행 자동 권한 온보딩 수정: 결과를 기다리지 않고 네 단계가 350ms 간격으로 연달아 실행되던 버그를 고쳐 한 번에 한 단계씩 진행(권한 대화상자 결과·시스템 설정 복귀를 확인한 뒤 다음 단계)",
-    "아일랜드: 가로 모드·넓은 분할 화면은 숨김 기본(회전 시 기하 즉시 재측정) · 위쪽 가운데 컷아웃만 카메라 홀로 선택 · 홀 아래(행잉) 배치에서 알약이 실제로 상태바 아래로 내려감 · 카드 헤더 말줄임이 우상단 경과 글자와 겹치던 문제 수정",
-    "연결·안전: hello 응답을 JSON 파싱으로 판별(브리지 성공 응답 오인 수정) + 인증 응답 10초 타임아웃 · 브리지 봉투 _seq/_command_id/_expires_at_ms 리플레이 가드를 수신 경로에 적용 · 카드 자동 펼침(경과 초과 포함) 전 STOP 스냅 · STOP 이동 애니메이션 취소 시 옛 콜백 무시",
-    "브리지·실행기: 실행기 만료(expiresAtMs) 존중 · 형식 오류 응답 · --wait 폰 응답 대기(타임아웃 504 result_unknown) · 토큰 형식 검증 · 핸드셰이크 타임아웃 — SYSTEM_ALERT_WINDOW 없음 유지 · 전용 서명 키 · 패키지 com.chunbong.phoneagent",
+    "v0.1.5 — 치명 크래시 F-A 수정: 자동 권한 온보딩 첫 실행이 IllegalArgumentException(Can only use lower 16 bits for requestCode)로 죽던 문제 — androidx.fragment 1.8.9 를 명시 고정해 FragmentActivity 의 requestCode 검증을 제거(activity 1.9.3 호환). 알림→카메라→배터리→접근성 권한 대화상자가 한 단계씩 순차 표시",
+    "치명 크래시 F-B 수정: 접근성 서비스가 시스템에 의해 해제(onUnbind/onDestroy)되는 순간 STOP 알약 창을 새로 addView 하던 BadTokenException 제거 — 해제 중에는 새 창을 절대 addView 하지 않고 기존 창만 안전 제거(addView/updateViewLayout try/catch · 서비스 해제 가드 · lifecycle 로그)",
+    "설정 화면에 「페어링 해제 (초기화)」 버튼 추가 — QA 브리지·서버 교체 시 앱 데이터 삭제 없이 다시 페어링(지문·토큰·페어코드만 삭제, 허용 앱·테마·설정 유지)",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 6 / 0.1.5 — SM_S928N 실기기 재검증(권한 revoke 후 첫 실행 크래시 0 · 에이전트 ON 후 브리지 AUTHENTICATED 유지 · STOP·가로 회전·원격 stop)",
 ]
 
 

@@ -178,8 +178,13 @@ class GlassOverlayController(private val service: AccessibilityService) {
         return v
     }
 
-    private fun addWindow() {
-        if (attached) return
+    private fun addWindow(): Boolean {
+        if (attached) return true
+        // v0.1.5 F-B — 접근성 서비스가 해제 중이면 토큰이 무효라 addView 하지 않는다.
+        if ((service as? com.chunbong.phoneagent.service.AgentAccessibilityService)?.isUsable() == false) {
+            Log.i(TAG, "addWindow skipped — accessibility service unbinding")
+            return false
+        }
         val v = ensureView()
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -193,8 +198,17 @@ class GlassOverlayController(private val service: AccessibilityService) {
         )
         lp.gravity = Gravity.TOP or Gravity.START
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        windowManager.addView(v, lp)
+        try {
+            windowManager.addView(v, lp)
+        } catch (t: Throwable) {
+            // BadTokenException 등 — 앱을 죽이지 않고 유리판만 포기한다(v0.1.5 F-B).
+            Log.w(TAG, "addView failed — glass suppressed", t)
+            v.stop()
+            attached = false
+            return false
+        }
         attached = true
+        return true
     }
 
     private fun removeWindow() {
@@ -219,7 +233,7 @@ class GlassOverlayController(private val service: AccessibilityService) {
         leadMs: Long = Guardrails.LEAD_TIME_MS,
     ) {
         val v = ensureView()
-        addWindow()
+        if (!addWindow()) return
         val fromX = if (lastCursorX >= 0f) lastCursorX else tapX.toFloat()
         val fromY = if (lastCursorY >= 0f) lastCursorY else tapY.toFloat()
         v.start(target, tapX.toFloat(), tapY.toFloat(), label, theme, fromX, fromY, leadMs)
