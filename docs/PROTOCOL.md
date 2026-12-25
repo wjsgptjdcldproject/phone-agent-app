@@ -85,7 +85,8 @@
 - `GET /status` · `POST /command` (`{method, params, id, expiresAtMs?, wait_seconds?}`)
 - 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
 - **만료(v0.1.4)**: 실행기가 보낸 `expiresAtMs` 가 이미 지났으면 400 `command_expired`(-32002), 아니면 브리지 TTL(최대 30초)과 실행기 마감 중 이른 쪽을 `_expires_at_ms` 로 쓴다.
-- **응답 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`). 같은 `id` 로 이미 대기 중이면 `409 duplicate_id`(-32600) — 대기자를 덮어쓰지 않는다(2026-12-25 후속).
+- **윤영 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`). 같은 `id` 로 이미 대기 중이면 `409 duplicate_id`(-32600) — 대기자를 덮어쓰지 않는다(2026-12-25 후속).
+- **전송 실패 수집(v0.1.6 PA-b1)**: `ws.send_text` 를 fire-and-forget 으로 버리지 않는다. 닫힘·프레임 상한(4MiB)은 즉시 `502 send_failed`(-32001) · `drain` 실패는 태스크 콜백이 수집해 세션 무효화 + 감사 `send_failed` + 대기자를 `502 send_failed` 로 깨운다(타임아웃 504 를 기다리지 않음).
 - **토큰 파일 권한**: POSIX 는 0600. Windows 는 `os.chmod` 가 읽기전용 속성만 바꿔 모드 비트가 0o666 그대로라 **icacls DACL**(현재 사용자·SYSTEM·Administrators 만)로 검사한다(fail-closed · 실행기) · 브리지 `_chmod_600` 이 `icacls /inheritance:r /grant:r "<user>:F"` 로 좁힌다(2026-12-25 후속 · DESKTOP-PN4EJCQ 실측).
 - **형식 오류 응답(v0.1.4)**: JSON 깨짐 -32700 · 비객체/잘못된 id -32600 · 모르는 메서드 -32601 · params 비객체·잘못된 만료/wait -32602 · 본문 1MiB 초과 400.
 - 페어링 토큰은 64자 hex 만 허용(아니면 `bad_token_format` · 페어 코드는 소모하지 않는다). 핸드셰이크 헤더·hello 읽기에 10초 상한.

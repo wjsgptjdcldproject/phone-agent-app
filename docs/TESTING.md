@@ -1,5 +1,55 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.6 — 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외) (2026-12-26 · 서명 배포)
+
+`work/dual-app-bug-hunt-2026-12-26/REPORT.md` 에서 확정된 `폰-에이전트-앱` 결함 7건을 전부 수정한 릴리스. `versionCode 7` · `versionName 0.1.6`. **SM_S928N 은 이 작업 환경에서 오프라인(`192.168.219.101:43125` 연결 불가)이라 실기기 `install -r`·QA 는 하지 못했고 빌드·CI·배포까지 검증했다.**
+
+### PA-1 [P1] CONFIRM 무기한 고착 + FLAG_KEEP_SCREEN_ON 계속 켜짐
+- `core/ConfirmWatchPolicy.kt`(순수): `watchDelayMs() = CONFIRM_TTL_MS(60초) + GRACE_MS(250ms)` · `shouldResolveOnTimeout(state, approvalStillPending)` = `state == CONFIRM && !approvalStillPending`.
+- `AgentController`: CONFIRM 진입(`executePrepared`) 직후 `armConfirmWatch()` — 깨어난 시점에 아직 CONFIRM 이고 승인 항목이 만료·소진됐으면 `resolveConfirmToArmed()`(`CONFIRM_RESOLVED` → ARMED + `notifyState()` → `applyKeepScreenOn()`). `approveConfirm` 의 `!ok` 분기·`challenge == null` 분기·`cancelConfirm` 모두 같은 `resolveConfirmToArmed()` 로 통일(고착 없음). 감시 취소: 취소·승인·STOP·OFF(teardownSession)·화면 꺼짐·내부 오류 복구.
+- `AgentStateMachine`: `isIdleTimeoutDue` 에 **CONFIRM 포함** · `IDLE_TIMEOUT` 이벤트도 CONFIRM → OFF(감시가 유실돼도 최소 유휴 시간 뒤 OFF).
+- 테스트 `ConfirmWatchPolicyTest` 5 — `CONFIRM → 60초 → CONFIRM_RESOLVED → ARMED`(+ 이후 명령 수락) · 승인 실패(`approveOnDevice(false)`) → ARMED · CONFIRM 중 화면 꺼짐 → ARMED_SCREEN_OFF(`shouldHold=false`) · CONFIRM 포함 유휴 타임아웃 → OFF.
+- ※ 설계 메모: TTL 만료 후 복귀하는 ARMED 는 v0.1.5 결정(“에이전트 ON·활성 작동 중 화면 켜짐 유지”)대로 계속 화면을 유지한다(실기기 실측 `mHoldScreenWindow=phoneagent` 와 같은 상태). 고착 해소 후에는 정상 ARMED 상태이며, OFF·STOP·잠금·화면 꺼짐에서는 즉시 해제된다.
+
+### PA-2 [P1] CONFIRM 승인 지문이 생체인증·자기 앱 전환 순간 바뀌어 승인 실패
+- `core/ConfirmScreenPolicy.kt`(순수): 지문에서 **자기 앱(`context.packageName`) · 시스템 대화상자** 패키지(`android` · `com.android.systemui` · `com.samsung.android.biometrics.app`)를 제외하고 `fg|정렬·중복제거 앱 창 패키지`만 남긴다(휘발성 `windowId` 제외). 승인 시점 조건 = 잠금 아님(`keyguardLocked`) · 화면 켜짐(`screenInteractive`) · 지문 동일 · 대상 패키지가 여전히 대상 화면에 존재.
+- `AgentController.currentScreenFingerprint()` → `ConfirmScreenPolicy.fingerprint(...)` · `approveConfirm()` → `matchesAtApproval(...)` 실패 시 절대 일치할 수 없는 센티널을 넘겨 게이트가 거부·폐기하게 하고 **`CONFIRM_RESOLVED` 로 안전 복구**.
+- `MainActivity`: CONFIRM 상태가 되면 어느 탭에 있었든 홈 탭(HomeScreen 의 BiometricPrompt)으로 전환.
+- 테스트 `ConfirmScreenPolicyTest` 4 — 카카오톡 앞에 자기 앱+BiometricPrompt(시스템 대화상자)가 떠도 승인 일치 · 다른 앱 전환/잠금/화면 꺼짐/대상 소실/빈 지문 → 거부 · 시스템 대화상자 대상은 지문 일치로 판단.
+
+### PA-3 [P2] 잠금화면에서 화면 켜짐 시 ARMED 로 남아 FLAG_KEEP_SCREEN_ON 유지
+- `core/ScreenOnPolicy.kt`(순수): `afterScreenOn(state, keyguardLocked)` — **잠금을 `state == ARMED` 보다 먼저** 판정(`LOCK` · `RESUME` · `NONE`). `AgentController.onScreenOn()` 이 이 정책대로 LOCKED 를 먼저 보내 PAUSED_LOCKED 로 내리고 `notifyState()` 로 keep-screen-on 을 즉시 해제한다.
+- 테스트 `ScreenOnPolicyTest` 3 — ARMED+잠금 → LOCK · ARMED+해제 → RESUME · 화면 꺼짐→켜짐(잠금) → PAUSED_LOCKED + `shouldHold=false`.
+
+### PA-4 [P2] preview 람다가 항상 true — “시각화 못 하면 탭 안 함” 불변식 미강제
+- `GlassOverlayController.show(...): Boolean` — `addWindow()` 실패 시 false. `AgentController` preview 람다가 `glass?.show(...) ?: false` 를 그대로 반환 → `ActionExecutor` 가 `preview_failed` 로 중단.
+- 테스트 `ActionExecutorTest.previewFailureNeverExecutesGesture` — preview=false 면 제스처 0 · `preview_failed` · 세대는 유지(STOP 아님).
+
+### PA-5 [P2] `setAgentOn(false)`·`unpair()` 가 진행 중 killSwitch 세대를 무효화하지 않음
+- `core/SessionEndPolicy.kt`(순수): `invalidateInFlight(killSwitch) = killSwitch.stop()` — STOP(`stopAll`)과 같은 무효화 규칙. `setAgentOn(false)` · `unpair()` 진입부에서 호출.
+- 테스트 `SessionEndPolicyTest` — 진행 세대 무효화 · `beginAction()` null · 폰 ON `rearm` 후 새 세대 발급.
+
+### PA-6 [P2] tree/screenshot/status 조회 시 markActivity 없음(관찰 중 자동 OFF)
+- `core/ObservationActivity.kt`(순수): `METHODS = {tree, screenshot, status}`. `AgentController.handleRequest` — `status` 분기와 상태 게이트 통과 직후(tree/screenshot) `stateMachine.markActivity()`.
+- 테스트 `ObservationActivityTest` 2 — 메서드 집합 · 14분에 tree 조회 후 15분 시점에도 자동 OFF 아님(마지막 관찰+15분에 OFF).
+
+### PA-b1 [P2] 브리지 `ws.send_text` fire-and-forget 예외 미수집
+- `ActiveSession.send` 가 sender 반환값을 그대로 돌려주고, `BridgeCore.submit_command` 가 awaitable(`asyncio.Future`)이면 `_on_async_send_done` 콜백을 붙여 **예외 수집** → 세션 `alive=False` · 감사 `send_failed` · 대기자(`wait_seconds`)에게 즉시 `send_failed` 오류 응답(`fail_wait`) → HTTP **502 send_failed**.
+- `_handle_ws` `sender_task`: 닫힘·프레임 상한(4MiB)은 호출 시점에 즉시 `ConnectionError`(→ 502 `send_failed`), `drain` 실패는 반환한 태스크의 콜백이 수집.
+- 테스트 브리지 +3 — `test_http_wait_async_send_failure_returns_502_send_failed` · `BridgeAsyncSendFailureTest.test_async_send_exception_is_collected_without_waiter` · `test_sender_rejects_oversized_frame_synchronously`.
+
+### v0.1.6 검증 결과
+
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **199 tests, 0 failed, 0 skipped** (v0.1.5 183 + 16: ConfirmWatch 5 · ConfirmScreen 4 · ScreenOn 3 · Observation 2 · SessionEnd 1 · ActionExecutor preview 실패 1) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **34 tests OK** (31 + 3) |
+| `python3 -m unittest discover -s exec/tests` | **12 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK — 차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 |
+| debug APK `aapt2` | versionCode 7 / 0.1.6 · 권한 v0.1.5 와 동일(SYSTEM_ALERT_WINDOW 없음) |
+| **실기기 SM_S928N** | **미실시** — 작업 환경에서 `192.168.219.101:43125` 연결 불가(오프라인). 배포까지만 완료 |
+
 ## v0.1.5 — 치명 크래시 2건(F-A·F-B) 수정 · 화면 켜짐 유지 · 페어링 해제 (2026-12-26 · 서명 배포 · SM_S928N 실기기 재검증)
 
 `SM_S928N` 실기기 QA(`DEVICE_QA_S928N_2026-12-25_NIGHT.md`)에서 확정된 치명 크래시 2건을 뿌리 뽑고, 혜성 님 00:05 지시(「에이전트가 백그라운드에서 작동할 땐 화면이 꺼지지 않게」)를 반영한 릴리스. `versionCode 6` · `versionName 0.1.5`.

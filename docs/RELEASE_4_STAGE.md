@@ -176,3 +176,21 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.5 — `phone-agent-v0.1.5.apk` **4,387,851 B** · sha256 **`a094c2c32f25d51dec84b4742aa40b741bf11f39fa7334db5af92ef9a258dbd8`** · apksigner v2 Verifies(인증서 `4055d388…6fa8`) · versionCode 6 / 0.1.5.
 - **`/phone-agent/` 공개**: `resync_staging.py` → `deploy_phone_agent_site.py --bundle … --confirm-public` → deployment `https://c0a67113.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.5 · code 6 · released · tag v0.1.5 · sha256 a094c2c3…dbd8 · size 4,387,851` · 루트 `/version.json` sha256 `77e5ac877fb06429bcc15176650e5736a6059087bb7837fc8ff25a2f949452a2` **배포 전·후 동일** · `/phone-agent/` 200.
 - **SM_S928N 실기기 재검증**: `install -r` Success(0.1.4(5)→0.1.5(6) · firstInstallTime 유지) → F-A 13/13 PASS(revoke→크래시 0·대화상자 순차) · F-B/AUTHENTICATED/STOP/가로 회전/원격 stop/unbind→크래시 0/재바인딩/페어링 해제·재페어링/화면 켜짐 유지(전경·백그라운드 `mHoldScreenWindow=phoneagent`, STOP·원격 stop·unbind 시 null) PASS · 크래시 버퍼 0 — `work/phone-agent-audit-2026-12-25-eve/DEVICE_QA_S928N_v0.1.5_2026-12-26.md`.
+
+## 12. v0.1.6 — 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외) (2026-12-26 01:12~01:40 KST)
+
+- **지시**: `handoffs/🛠️-폰-에이전트-앱-v0-1-6-핫픽스-pa-1-pa-6-pa-b1-정/plan.md` — `work/dual-app-bug-hunt-2026-12-26/REPORT.md` 확정 결함 PA-1~PA-6·PA-b1 전부 수정. `S9` 무접촉.
+- **커밋**: `93cc875`(코드·테스트·버전 0.1.6/7·release notes) · 태그 `v0.1.6`.
+- **수정 요약** (상세 `docs/TESTING.md` v0.1.6 절):
+  - PA-1 `ConfirmWatchPolicy`(60초+250ms 만료 감시 → CONFIRM_RESOLVED → ARMED + notifyState) · `approveConfirm` `!ok`/만료 복구(`resolveConfirmToArmed`) · `isIdleTimeoutDue`·`IDLE_TIMEOUT` 에 CONFIRM 포함.
+  - PA-2 `ConfirmScreenPolicy`(자기 앱·시스템 대화상자 전화 지문 제외 · 잠금/화면꺼짐/대상 소실은 fail-closed) · 실패 시 `CONFIRM_RESOLVED` 안전 복구 · CONFIRM 시 홈 탭 자동 전환(`MainActivity`).
+  - PA-3 `ScreenOnPolicy` — `onScreenOn` 에서 잠금을 `state == ARMED` 보다 먼저 검사 → PAUSED_LOCKED · keep-screen-on 해제.
+  - PA-4 `GlassOverlayController.show(...): Boolean` 반환값을 preview 람다가 그대로 전달 → 시각화 실패 시 `preview_failed`(탭 0).
+  - PA-5 `SessionEndPolicy.invalidateInFlight(killSwitch)` — `setAgentOn(false)`·`unpair()` 에서 진행 세대 무효화.
+  - PA-6 `ObservationActivity` — `tree`·`screenshot`·`status` 조회도 `markActivity()`.
+  - PA-b1 브리지 — `ActiveSession.send` 반환값 전달 · `submit_command` 가 awaitable 이면 `_on_async_send_done` 예외 수집(세션 무효화·감사 `send_failed`·`fail_wait` 즉시 오류) · `_handle_http` 502 `send_failed` · `sender_task` 닫힘·4MiB 즉시 예외.
+- **검증**: Kotlin **199** tests 0 failed (183+16) · lintDebug **Error 0 / Warning 78** · 브리지 **34** (31+3) · 실행기 **12** · validators OK · debug APK `aapt2` versionCode 7 / 0.1.6 (SYSTEM_ALERT_WINDOW 없음).
+- **Actions**: `build-phone-agent` run `51813738626` **success**(verify · release 서명 빌드) · `android-build` `51813738893`(v0.1.6)·`51813736527`(main) success (모두 `93cc875`).
+- **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.6 — `phone-agent-v0.1.6.apk` **4,404,239 B** · sha256 **`8fb747abe3fae07f1ddab93f870fe18c1fde59158f5674373257c225452d959d`** · apksigner v2 Verifies(인증서 `4055d388…6fa8`) · versionCode 7 / 0.1.6 · CI 아티팩트 `ci-artifacts/v0.1.6-release/`.
+- **`/phone-agent/` 공개**: `resync_staging.py` → `deploy_phone_agent_site.py --bundle …/site-bundle/version.json --confirm-public` → deployment `https://afa41027.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.6 · code 7 · released · tag v0.1.6 · sha256 8fb747ab…959d · size 4,404,239` · 다운로드 URL sha256 일치 · 루트 `/version.json` sha256 `77e5ac877fb06429bcc15176650e5736a6059087bb7837fc8ff25a2f949452a2` **배포 전·후 동일** · `/phone-agent/` 200 · 페이지 안내문에 v0.1.6 문구 추가.
+- **SM_S928N 실기기**: **미실시** — 이 작업 환경에서 `192.168.219.101:43125`(Wi‑Fi adb) 연결 불가(대기 환경은 `10.100.0.2`, LAN 미라우팅 · `adb devices` 빈 목록). 오프라인이라 `install -r`·PA-1/PA-3 실기기 확인은 못 했다 — 기기 연결 시 `install -r` 만 하면 된다(서명 동일 키).

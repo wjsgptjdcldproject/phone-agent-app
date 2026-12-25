@@ -24,6 +24,7 @@
 - 보안 확인 캡처: 매 동작마다 리드타임 안 `takeScreenshot()` 1회 — 성공/실패 신호만, 비트맵 즉시 `recycle()`, 실패면 즉시 정지(`Screenshotter.probeSecureSignal` → `StopReason.CAPTURE_SECURE`). API 30~33 보안 창 오류 코드 동작은 `[미확인]`.
 - `isPassword` 필드 검출 시 정지.
 - **CONFIRM 은 폰에서만**: `ApprovalGate` — 일회성·60초 만료·화면 지문 일치·`deviceAuthPassed`(BiometricPrompt)만 승인. 원격 `confirm:true` 같은 플래그는 프로토콜에 없다. CONFIRM 대기 중에는 `AllowlistGuard` 가 모든 원격 동작을 거부한다.
+  - v0.1.6(PA-1·PA-2): 승인 지문은 `ConfirmScreenPolicy` — 자기 앱(승인 UI)·시스템 대화상자(생체 인증 시트) 전환은 무시하고, 잠금 전이·화면 꺼짐·다른 앱 전환·대상 소실만 불일치로 본다. 60초 TTL 만료 감시(`ConfirmWatchPolicy`)와 승인 실패(`!ok`) 모두 `CONFIRM_RESOLVED` → ARMED 로 풀어 고착을 남기지 않는다(자동 OFF 유휴 판정에 CONFIRM 포함).
 
 ## 3. STOP 하드 킬 (단일 경로)
 
@@ -38,8 +39,9 @@
 - OFF/무동작: FGS·소켓·알림·유리판·STOP·아일랜드 창 **0**. (접근성 서비스 바인딩은 시스템이 유지할 수 있음 — 잔류 RAM `[미확인]`. `disableSelf()` 미사용.)
 - 아일랜드 창은 동작(PREVIEW~VERIFYING)·CONFIRM·STOP 표시 순간에만 add. `hideImmediately()` 는 창을 즉시 제거하고 프레임을 멈춘다.
 - STOP 창은 ON 세션 동안 유지되며 아일랜드·유리판보다 나중에 add(위 z). `FLAG_NOT_TOUCHABLE` 아일랜드는 STOP 터치를 물리적으로 가로챌 수 없다.
-- 화면 꺼짐 → `ARMED_SCREEN_OFF`(명령 거부 · 재연결 대기), 잠금 → `PAUSED_LOCKED`. 잠금 해제 시 **직전이 ARMED 계열일 때만** ARMED 복귀.
-- 무동작 15분(화면 꺼짐 포함) → 자동 OFF.
+- 화면 꺼짐 → `ARMED_SCREEN_OFF`(명령 거부 · 재연결 대기), 잠금 → `PAUSED_LOCKED`. 잠금 해제 시 **직전이 ARMED 계열일 때만** ARMED 복귀. v0.1.6(PA-3): 화면 켜짐(SCREEN_ON) 직후에는 잠금 여부를 `state == ARMED` 보다 먼저 봐(`ScreenOnPolicy`) 잠금화면에서는 PAUSED_LOCKED 로 간다(FLAG_KEEP_SCREEN_ON 미유지).
+- 무동작 15분(화면 꺼짐 포함) → 자동 OFF. v0.1.6(PA-6): `tree`·`screenshot`·`status` 관찰 조회도 활동으로 집계한다(`ObservationActivity`).
+- v0.1.6(PA-5): 「에이전트 끄기」(`setAgentOn(false)`)·페어링 해제(`unpair`)도 `SessionEndPolicy` → `KillSwitch.stop()` 으로 진행 중 동작 세대를 무효화한다(STOP 과 같은 규칙).
 
 ## 5. STOP 무충돌 (§7-3 + §13-5)
 

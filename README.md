@@ -1,9 +1,23 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.5 치명 크래시 2건 수정 · 화면 켜짐 유지 · 실기기 재검증
+# 폰-에이전트-앱 (Phone Agent) — v0.1.6 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.6 (2026-12-26) — 핫픽스 PA-1~PA-6·PA-b1 (versionCode 7)
+
+`work/dual-app-bug-hunt-2026-12-26/REPORT.md` 에서 확정된 결함 7건을 전부 수정했다(상세·테스트: `docs/TESTING.md` v0.1.6 절).
+
+- **PA-1 CONFIRM 고착**: `core/ConfirmWatchPolicy.kt` — CONFIRM 진입 후 60초+250ms 만료 감시 코루틴으로 `CONFIRM_RESOLVED` → ARMED + `notifyState()`(화면 유지 플래그 동기화). `approveConfirm` 의 `!ok`·만료 콜백도 같은 복구(`resolveConfirmToArmed`). `isIdleTimeoutDue`·`IDLE_TIMEOUT` 에 CONFIRM 포함(감시 유실 시 최소 유휴 시간 뒤 OFF).
+- **PA-2 승인 지문**: `core/ConfirmScreenPolicy.kt` — 자기 앱(승인 UI)·시스템 대화상자(BiometricPrompt)를 지문에서 제외하고 대상 화면(비무시 앱 창 집합 + 전경)만 비교. 잠금 전이·화면 꺼짐·다른 앱 전환·대상 소실은 계속 불일치. 실패 시 `CONFIRM_RESOLVED` 안전 복구 · CONFIRM 시 홈 탭 자동 전환(`MainActivity`).
+- **PA-3 잠금화면 화면 유지**: `core/ScreenOnPolicy.kt` — `onScreenOn` 에서 잠금 여부를 `state == ARMED` 보다 먼저 검사(LOCKED → PAUSED_LOCKED · keep-screen-on 즉시 해제).
+- **PA-4 시각화 불변식**: `GlassOverlayController.show(...): Boolean` 반환값을 preview 람다가 그대로 전달 — 유리판이 뜨지 못하면 `preview_failed` 로 중단(탭 0).
+- **PA-5 세대 무효화**: `core/SessionEndPolicy.kt` — `setAgentOn(false)`·`unpair()` 가 `killSwitch.stop()`(STOP 과 같은 규칙)으로 진행 중 세대를 무효화.
+- **PA-6 관찰 활동**: `core/ObservationActivity.kt` — `tree`·`screenshot`·`status` 조회도 `markActivity()`(관찰 중 자동 OFF 방지).
+- **PA-b1 브리지 send 예외**: `ws.send_text` fire-and-forget 제거 — 닫힘·프레임 상한은 즉시 예외(502 `send_failed`), `drain` 실패는 `_on_async_send_done` 이 수집(세션 무효화 · 감사 `send_failed` · 대기자 즉시 502).
+- 검증: **199 Kotlin + 34 브리지 + 12 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK · **SM_S928N 은 오프라인(연결 불가)으로 실기기 QA 미실시**.
+- **릴리스**: 커밋 `93cc875` · 태그 `v0.1.6` · `build-phone-agent` run `51813738626` success → GitHub Release `phone-agent-v0.1.6.apk` 4,404,239 B · sha256 `8fb747ab…959d` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.6 · code 7 · released` (deployment `afa41027.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `77e5ac87…52a2` 무변동).
 
 ## v0.1.5 (2026-12-26) — 치명 크래시 2건(F-A·F-B) 수정 · 화면 켜짐 유지 · 페어링 해제 (versionCode 6)
 
