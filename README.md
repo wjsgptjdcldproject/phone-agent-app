@@ -1,9 +1,18 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.4 보강·검증·서명 배포
+# 폰-에이전트-앱 (Phone Agent) — v0.1.5 치명 크래시 2건 수정 · 화면 켜짐 유지 · 실기기 재검증
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.5 (2026-12-26) — 치명 크래시 2건(F-A·F-B) 수정 · 화면 켜짐 유지 · 페어링 해제 (versionCode 6)
+
+- **F-A 자동 권한 온보딩 크래시 수정**: `MainActivity : FragmentActivity` 가 `biometric 1.1.0` 이 끌어온 `fragment 1.2.5` 의 requestCode 검증(`Can only use lower 16 bits for requestCode`)에 걸려 첫 실행 즉시 죽던 문제 → **`androidx.fragment:fragment-ktx:1.8.9` 명시 고정**(activity 1.9.3 호환 · `validateRequestPermissionsRequestCode` no-op).
+- **F-B onUnbind 크래시 수정**: 접근성 서비스가 시스템에 의해 unbind 되는 순간 `stopAll → island STOP addView → BadTokenException` 으로 죽던 문제 → `AgentAccessibilityService.isUnbinding/isUsable` · `stopAll(notifyIsland=false)` · `IslandOverlayController.windowAddAllowed`/`addView`·`updateViewLayout` try/catch · `StopWindow`/`GlassOverlay` addView 가드(`overlay/ServiceLossGuard.kt`). **unbind 유발은 에이전트 ON 자체가 아니라 QA `uiautomator dump`(UiAutomation 의 접근성 서비스 일시 억제)** — 로그로 확정.
+- **화면 켜짐 유지(혜성 님 00:05 지시)**: `core/KeepScreenOnPolicy.kt` — 활성 작동 중(ON=ARMED · PREVIEW · ACTING · VERIFYING · CONFIRM)에만 STOP 오버레이 창 `LayoutParams.flags` 에 `FLAG_KEEP_SCREEN_ON`(0x80) 을 켜고(다른 앱 전경·백그라운드에서도 유지) STOP · OFF · 화면 꺼짐/잠금 · 서비스 해제 시 즉시 해제. 별도 권한 없음 · `updateViewLayout` 은 `isAttachedToWindow` + try/catch.
+- **페어링 해제(초기화)**: `AgentController.unpair()` + 설정 탭 「페어링 해제 (초기화)」 버튼 — 지문·토큰·페어코드만 삭제(허용 앱·테마·설정 유지).
+- 검증: **183 Kotlin + 31 브리지 + 12 실행기** 테스트 PASS · lintDebug Error 0 · **SM_S928N 실기기 재검증 PASS**(`install -r` 무손실 · F-A 13/13 · F-B·화면 유지·unbind·재페어링 · 크래시 0 — `work/phone-agent-audit-2026-12-25-eve/DEVICE_QA_S928N_v0.1.5_2026-12-26.md`).
+- **릴리스**: 커밋 `fd8b629` · 태그 `v0.1.5` · `build-phone-agent` run `51804756150` success → GitHub Release `phone-agent-v0.1.5.apk` 4,387,851 B · sha256 `a094c2c3…dbd8` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.5 · code 6 · released` (deployment `c0a67113.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `77e5ac87…52a2` 무변동).
 
 ## v0.1.4 (2026-12-25) — 실기기 없이 가능한 보강·검증·서명 배포 (versionCode 5)
 

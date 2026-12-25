@@ -1,5 +1,50 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.5 — 치명 크래시 2건(F-A·F-B) 수정 · 화면 켜짐 유지 · 페어링 해제 (2026-12-26 · 서명 배포 · SM_S928N 실기기 재검증)
+
+`SM_S928N` 실기기 QA(`DEVICE_QA_S928N_2026-12-25_NIGHT.md`)에서 확정된 치명 크래시 2건을 뿌리 뽑고, 혜성 님 00:05 지시(「에이전트가 백그라운드에서 작동할 땐 화면이 꺼지지 않게」)를 반영한 릴리스. `versionCode 6` · `versionName 0.1.5`.
+
+### F-A — 자동 권한 온보딩 첫 실행 크래시 (`IllegalArgumentException: Can only use lower 16 bits for requestCode`)
+- 원인: `MainActivity : FragmentActivity` 인데 `androidx.fragment` 직접 의존성이 없어 `biometric 1.1.0` 이 끌어온 **fragment 1.2.5** 사용. `activity 1.9.3` 의 `ActivityResultRegistry` requestCode ≥ 0x10000 → `FragmentActivity.validateRequestPermissionsRequestCode → checkForValidRequestCode` throw.
+- 수정: `gradle/libs.versions.toml` → `fragment = "1.8.9"` · `androidx-fragment-ktx` · `app/build.gradle.kts` `implementation(libs.androidx.fragment.ktx)`. 1.8.9 AAR 바이트코드 확인: `FragmentActivity.validateRequestPermissionsRequestCode(int)` 가 **no-op(return)** → 원천 제거 · `debugRuntimeClasspath` 에서 `fragment 1.8.9` 로 승격 확인(biometric 의 `1.2.5 -> 1.8.9`).
+- 실기기: `pm revoke POST_NOTIFICATIONS+CAMERA` → 첫 실행 **크래시 0** + 알림 대화상자 1개만 → 「허용」 → 그때 카메라 대화상자 → 「앱 사용 중에만 허용」 → 홈 자동 진입. 거부 시나리오·온보딩 카드 「필요」·뒤로=나중에 배너·배너 1탭 재실행도 PASS (`qa_v015/logs/fa_result.json` 13/13).
+
+### F-B — onUnbind 크래시 (`BadTokenException: token … is not valid`)
+- 원인: 접근성 서비스가 시스템에 의해 unbind 되는 순간 `onUnbind → onAccessibilityDisconnected → stopAll() → island.onActionEvent(STOPPED) → addView(TYPE_ACCESSIBILITY_OVERLAY)` → 토큰 무효로 `BadTokenException` → `ActivityThread.handleUnbindService` 가 `RuntimeException("Unable to unbind …")` 로 앱 사망.
+- **unbind 유발자는 에이전트 ON 이 아니라 `uiautomator dump`(UiAutomation 이 다른 접근성 서비스를 일시 억제)** — dump 마다 `onUnbind→onDestroy→onServiceConnected` 반복을 logcat 으로 확인 · dump 없이 고정 좌표로 ON 하면 unbind 0. v0.1.4 실기기 크래시(23:45·23:46·23:47)도 「버튼을 찾으려 dump → 탭」 순간과 일치.
+- 수정(방어적, 유발 원인 무관):
+  - `AgentAccessibilityService`: `isUnbinding` · `isUsable()` · `disconnectReported` · `onServiceConnected/onUnbind/onDestroy` 로그 · `reportDisconnected` 를 `runCatching` 으로 감싸 onUnbind 밖으로 예외 금지.
+  - `AgentController.onAccessibilityDisconnected()`: `island.markServiceLost()` → `stopAll(notifyIsland=false)` → `glass/island.releaseAll()` · `stopWindow.release()` → 참조 정리 · `notifyState()`. `stopAll(notifyIsland: Boolean = true)` — `notifyIsland=false`(서비스 해제 경로)에서는 STOP 알약 창을 새로 addView 하지 않고 `hideImmediately()` 만.
+  - `IslandOverlayController`: `windowAddAllowed` 가드 · `addWindow()` try/catch(BadTokenException 등 → 앱 생존·아일랜드만 닫기) · `updateHeight` `updateViewLayout` runCatching · `onActionEvent/ensureGeometry` 가드 · `releaseAll/markServiceLost`.
+  - `StopWindowController`: `show()` addView try/catch + `isUsable()` 가드 · `refreshGeometry/moveTo` updateViewLayout runCatching · `release()`.
+  - `GlassOverlayController`: `addWindow()` Boolean + try/catch · `isUsable()` 가드.
+  - `overlay/ServiceLossGuard.kt`(순수 로직) + `ServiceLossGuardTest` +4.
+- 실기기: ON→AUTHENTICATED · STOP 버튼 · 가로 회전(Chrome+user_rotation 1 → mRotation=1, STOP `[2850,1170][3060,1380]`) · 원격 stop(200 stopped ack) · **ON 중 접근성 서비스 해제(unbind) → 크래시 0 · pid 동일 · 오버레이/hold-screen 해제 · 로그 기록** · 재등록 → Bound services 복구 (`qa_v015/logs/fb2_result.json`).
+
+### 화면 켜짐 유지 — 「에이전트가 백그라운드에서 작동할 땐 화면이 꺼지지 않게」
+- `core/KeepScreenOnPolicy.kt`(순수 로직): 활성 작동(ARMED · PREVIEW · ACTING · VERIFYING · CONFIRM)만 hold · OFF/STOPPED/ARMED_SCREEN_OFF/PAUSED_LOCKED/`serviceUsable=false` → 해제 · `withFlag` · `shouldChange`.
+- `StopWindowController.setKeepScreenOn()`: STOP 오버레이 창(`TYPE_ACCESSIBILITY_OVERLAY`) `LayoutParams.flags` 에 `FLAG_KEEP_SCREEN_ON`(0x80) 토글 — `isAttachedToWindow` + try/catch, 첫 레이아웃 전엔 `post` 재시도. 창 `removeViewImmediate` 시 자동 해제. 별도 권한 없음.
+- `AgentController.notifyState()` → `applyKeepScreenOn()` — 모든 상태 전이에서 동기화.
+- 실기기: ON(전경) `fl=0x1000188` + `mHoldScreenWindow=Window{…phoneagent}` · **홈(백그라운드)에서도 유지** · STOP/원격 stop/unbind/OFF → `mHoldScreenWindow=null`·`fl` 0x80 제거 · `KeepScreenOnPolicyTest` +6.
+
+### 페어링 해제(초기화)·버전
+- `AgentController.unpair()` — 지문 고정·페어 토큰·1회용 페어 코드 삭제, 호스트/포트 기본값 원복, ON 이면 OFF. 허용 앱·테마·설정은 유지.
+- `SettingsTabScreen` 「페어링 해제 (초기화)」 버튼(`onPairedChanged` 콜백) · `MainActivity` 연결. 실기기: 해제 → 「페어링: 미완료」 → 브리지 resetpair(새 1회용 코드) → 제어/보안 탭 QR 문자열 붙여넣기 → **재페어링 → ON → connected=true**.
+
+### v0.1.5 검증 결과
+
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **183 tests, 0 failed, 0 skipped** (v0.1.4 후속 173 + ServiceLossGuard 4 + KeepScreenOnPolicy 6) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **31 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **12 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK — 차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 |
+| debug APK `aapt2` | versionCode 6 / 0.1.5 · 권한 v0.1.4 와 동일(SYSTEM_ALERT_WINDOW 없음) |
+| **실기기 SM_S928N** | `install -r` Success · firstInstallTime 유지 · F-A 13/13 PASS · F-B·화면유지·unbind·재페어링 PASS · 크래시 0 — `work/phone-agent-audit-2026-12-25-eve/DEVICE_QA_S928N_v0.1.5_2026-12-26.md` |
+
+> 실기기 QA 주의: `uiautomator dump`(UiAutomation)는 다른 접근성 서비스를 일시 억제한다 → **에이전트 ON 구간에서는 dump 를 쓰지 말고** 고정 좌표·`dumpsys window`·브리지 `/status` 로 판정한다(qa_v015_FB2.py).
+
 ## v0.1.4 후속 — 정밀 검수·보강 (2026-12-25 저녁 · main 커밋 · **미배포** — v0.1.5 빌드 없음)
 
 `main` 의 v0.1.4(`b900040`/`877905c`) 위에 실기기 없이 할 수 있는 전수 검수에서 찾은 결함·테스트 공백을 보강했다. 치명 결함이 아니어서 **새 태그·Release·`/phone-agent/` 재배포는 하지 않았다** — 라이브 `/phone-agent/` 는 v0.1.4 그대로이며 아래 변경은 다음 릴리스에 포함된다. 감사 보고서: `work/phone-agent-audit-2026-12-25-eve/AUDIT_REPORT.md`.
