@@ -194,3 +194,20 @@ keytool -genkeypair -v -keystore phone-agent-release.jks -alias phone-agent -key
 - **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.6 — `phone-agent-v0.1.6.apk` **4,404,239 B** · sha256 **`8fb747abe3fae07f1ddab93f870fe18c1fde59158f5674373257c225452d959d`** · apksigner v2 Verifies(인증서 `4055d388…6fa8`) · versionCode 7 / 0.1.6 · CI 아티팩트 `ci-artifacts/v0.1.6-release/`.
 - **`/phone-agent/` 공개**: `resync_staging.py` → `deploy_phone_agent_site.py --bundle …/site-bundle/version.json --confirm-public` → deployment `https://afa41027.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.6 · code 7 · released · tag v0.1.6 · sha256 8fb747ab…959d · size 4,404,239` · 다운로드 URL sha256 일치 · 루트 `/version.json` sha256 `77e5ac877fb06429bcc15176650e5736a6059087bb7837fc8ff25a2f949452a2` **배포 전·후 동일** · `/phone-agent/` 200 · 페이지 안내문에 v0.1.6 문구 추가.
 - **SM_S928N 실기기**: **미실시** — 이 작업 환경에서 `192.168.219.101:43125`(Wi‑Fi adb) 연결 불가(대기 환경은 `10.100.0.2`, LAN 미라우팅 · `adb devices` 빈 목록). 오프라인이라 `install -r`·PA-1/PA-3 실기기 확인은 못 했다 — 기기 연결 시 `install -r` 만 하면 된다(서명 동일 키).
+
+## 13. v0.1.7 — CGP 교차 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10 (2026-12-26 02:30~02:40 KST)
+
+- **지시**: `handoffs/🛠️-폰-에이전트-v0-1-7-cgp-p0-a01-a03-핵심-p1/plan.md` — `work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md`(v0.1.5 기준)를 v0.1.6 소스와 항목별 대조해 미해소분만 수정. 항목별 대조·수정·증빙: `work/phone-agent-v017-cgp-fix-2026-12-26/REPORT.md`. `S9`·`WIN11-VM` 무접촉.
+- **커밋**: `8fb5fd7`(코드·테스트·버전 0.1.7/8·release notes) · 태그 `v0.1.7`.
+- **수정 요약** (상세 `docs/TESTING.md` v0.1.7 절):
+  - A01 `DispatchGate` + `SessionEndPolicy.abortInFlight`(화면 꺼짐·잠금도 세대 무효화) + `ActionExecutor.beforeDispatch` 최종 관문(세대·PREVIEW·서비스·화면·유리판 표시 유지).
+  - A02 `StopWindowController.show(): Boolean` · `SessionStartPolicy` · `resumeSession(): Boolean` · `abortSessionToOff()` 롤백 + `lastTurnOnError` 홈 표시 · `onUnexpectedDetach`.
+  - A03 `PreviewLeadPolicy` · `GlassOverlayView` 첫 프레임 커밋 시각 · `showAndAwaitCommit(): Long?`(500ms 타임아웃 → 거절) · 커밋 뒤 최소 250ms · `WINDOW_HOLD_MS(1s)` 표시 유지.
+  - A07 `StopMovePolicy`/`PendingMoveAwaiter` · `moveTo` 복귀 예약 취소·이전 대기 정확히 한 번 해제 · `hide` 해제 · 이동 타임아웃. A08 `UserPresentPolicy`(PAUSED_LOCKED→ARMED 한 번만 재개). A13 승인 경로 try/catch.
+  - A14 브리지 `POST /pairing/new`(실행 중 인스턴스 발급) · `--print-pairing` 견본 전용(종료 2) · 앱 `PairingStatusPolicy`(등록 대기·인증 완료·재발급 필요).
+  - A18 브리지 `record_pong`·heartbeat 토큰 ping/pong 기한(10s)·재연결 탐침(2s)·옛 소켓/대기자 정리. A10 `cancel_wait(id, fut)` 소유권·비대기 같은 id 409. A19 실행기 `evaluate_response`(200 error/ok=false/미검증/id 누락 → 종료 1).
+- **검증**: Kotlin **238** tests 0 failed (199+39) · lintDebug **Error 0 / Warning 78** · 브리지 **46** (34+12) · 실행기 **23** (12+11) · validators OK · debug APK `aapt2` versionCode 8 / 0.1.7 (SYSTEM_ALERT_WINDOW 없음).
+- **Actions**: `build-phone-agent` run `51822084885` **success**(verify · release 서명 빌드) · `android-build` `51822084815`(v0.1.7)·`51822084924`(main) success (모두 `8fb5fd7`).
+- **GitHub Release** https://github.com/wjsgptjdcldproject/phone-agent-app/releases/tag/v0.1.7 — `phone-agent-v0.1.7.apk` **4,404,239 B** · sha256 **`650d3c672762731c293b2d8826a057be18d6be7bc58d688ec1237e32eee148d5`** · apksigner v2 Verifies(인증서 `4055d388…6fa8`) · versionCode 8 / 0.1.7 · CI 아티팩트 `ci-artifacts/v0.1.7-release/`.
+- **`/phone-agent/` 공개**: `resync_staging.py` → 페이지 안내문에 v0.1.7 문구 추가 → `deploy_phone_agent_site.py --bundle …/site-bundle/version.json --confirm-public` → deployment `https://54738d5a.ai-chatroom-download.pages.dev` — 라이브 `version.json` → `0.1.7 · code 8 · released · tag v0.1.7 · sha256 650d3c67…48d5 · size 4,404,239` · 다운로드 URL 실측 sha256 일치 · 루트 `/version.json`(피클과 아이들 v1.0.8) sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` **배포 전·후 동일** · `/phone-agent/` 200.
+- **SM_S928N 실기기**: **미실시** — 작업 환경에서 Wi‑Fi adb(`192.168.219.101:43125`)·Tailscale 연결 불가(오프라인). 기기 연결 시 동일 서명 `adb install -r phone-agent-v0.1.7.apk` 만 하면 된다.

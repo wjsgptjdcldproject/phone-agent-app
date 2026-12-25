@@ -20,6 +20,7 @@
 - **A10 [P1] 동일 ID 비대기 요청이 기존 대기자를 제거** — `cancel_wait(id, fut)` 소유권 확인 · 비대기 요청도 대기 중 id 면 409 `duplicate_id` · `has_pending`.
 - **A19 [P1] 실행기 종료 코드** — `evaluate_response()`: 202 접수 / 200 은 id·오류·`result.ok`(+검증 필요 동작은 `verified`) 확인 → 아니면 종료 1. `post_envelope()` 분리.
 - 검증: **238 Kotlin + 46 브리지 + 23 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: 커밋 `8fb5fd7` · 태그 `v0.1.7` · `build-phone-agent` run `51822084885` success → GitHub Release `phone-agent-v0.1.7.apk` 4,404,239 B · sha256 `650d3c67…48d5` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.7 · code 8 · released` (deployment `54738d5a.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동). SM_S928N 은 오프라인으로 실기기 QA 미실시.
 
 ## v0.1.6 (2026-12-26) — 핫픽스 PA-1~PA-6·PA-b1 (versionCode 7)
 

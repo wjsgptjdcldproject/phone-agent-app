@@ -78,7 +78,10 @@
 | `python3 -m unittest discover -s exec/tests` | **23 tests OK** (12 + 11) |
 | `verify_blocked_config.py` · `validate_workflows.py` | OK — 차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 |
 | debug APK `aapt2` | versionCode 8 / 0.1.7 · 권한 v0.1.5 와 동일(SYSTEM_ALERT_WINDOW 없음) |
-| 실기기 SM_S928N | (릴리스 후 기록) |
+| CI `build-phone-agent` `51822084885` (v0.1.7) | success — verify(238 Kotlin · 46 브리지 · 23 실행기 · debug APK) + release(서명 R8 빌드) |
+| GitHub Release | `phone-agent-v0.1.7.apk` 4,404,239 B · sha256 `650d3c672762731c293b2d8826a057be18d6be7bc58d688ec1237e32eee148d5` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) · versionCode 8 / 0.1.7 |
+| `/phone-agent/` 라이브 | `0.1.7 · code 8 · released` · deployment `54738d5a.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 |
+| 실기기 SM_S928N | **미실시** — 오프라인(연결 불가). 재연결 시 `install -r`(동일 키) → ON → tap 1회 → OFF 직후 대기 입력 0건 확인 |
 
 ## v0.1.6 — 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외) (2026-12-26 · 서명 배포)
 
