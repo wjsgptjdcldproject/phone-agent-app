@@ -27,13 +27,14 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.7 — A01: OFF·페어링 해제·화면 꺼짐·잠금 뒤 대기하던 입력이 실행되지 않는다 — 모든 종료·일시중단에서 진행 세대 무효화 + 마지막 suspend 뒤 메인 스레드 최종 관문(세대·상태·서비스·화면·시각화 표시 유지)",
-    "A02: STOP 창 부착 실패·예기치 않은 detach 시 ON 을 롤백하고 오류 표시 — STOP 창이 실제로 붙었을 때만 세션 개시(show(): Boolean)",
-    "A03: 선행 시각화의 첫 프레임 커밋 시각 기준 최소 250ms 리드타임 보장 — 커밋 타임아웃(500ms)·표시 실패는 거절(탭 0)",
-    "A07·A08·A13: STOP 스냅 이동 대기 고착 수정(복귀 예약 취소·이전 대기 정확히 한 번 해제·이동 타임아웃) · 잠금 해제 때 중복 재연결 제거 · 승인 뒤 실행 경로 예외 복구",
-    "브리지 A18: heartbeat pong 기반 실제 생존 확인·재연결 전 탐침 ping·옛 소켓/대기자 정리 · A10: 비대기 요청이 기존 대기자를 지우지 않음(409) · A14: POST /pairing/new 로 실행 중 인스턴스가 페어 코드 발급 + 앱 페어링 상태(등록 대기·인증 완료·재발급 필요) 분리",
-    "실행기 A19: HTTP 200·202 여도 본문 오류·ok=false·미검증·id 누락이면 비영 종료",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 8 / 0.1.7",
+    "v0.1.8 — A05: 사후 검증을 상태명이 아닌 동작 유형별 실제 관측 조건으로 판정(open_app→대상 패키지 전경 · type_text→포커스 텍스트 일치 · key(home)→홈 패키지 · tap·swipe→화면 지문 변화). 관측 못 하면 ok=true, verified=false",
+    "A06: 재검사 때 준비 대상(전경 패키지·창 id·회전·화면 크기·노드 리소스 id·경계·텍스트 해시·type_text 포커스 노드)이 그대로일 때만 실행 — 다르면 4004 target_changed 로 취소",
+    "A09: 연결 세대(epoch) — 응답은 요청이 온 세대의 소켓으로만 전송, 옛 연결의 늦은 결과·상태 콜백 폐기(소켓 변경 단일 actor)",
+    "A12: 승인(CONFIRM) 중간 응답(pending_confirm + operation_id)과 최종 결과(operation_id · state=executed·rejected·cancelled·expired·stopped·failed) 분리 — 브리지 GET /operation 조회 · 실행기 --operation(0 성공 · 3 확인 중 · 1 실패)",
+    "A15: 페어링(지문·토큰·1회용 코드·인증 플래그)을 설정 레코드 하나로 원자 커밋 — 실패 시 이전 값 유지 + SAVE_FAILED, v0.1.7 이하 저장값 자동 이전",
+    "A16: 전경 서비스 시작 접수·승격 결과 확인 — 승격 성공 뒤에만 연결, 실패·3초 초과는 ON 롤백 + 오류 문구",
+    "A17: 스크린샷(2초)·제스처(길이+1.5초) 콜백 기한 — 초과 시 gesture_timeout(결과 불명)으로 중단, 늦은 콜백 무시",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 9 / 0.1.8",
 ]
 
 
