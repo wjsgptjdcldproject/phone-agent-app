@@ -5,6 +5,8 @@ import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.PreviewLeadPolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.security.KillSwitch
 import kotlinx.coroutines.runBlocking
@@ -16,16 +18,26 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * ActionExecutor 리드타임 파이프라인 · 감사 로그 토글(v0.1.4 후속).
- * JVM 단위 테스트(`isReturnDefaultValues = true`) — `SystemClock.uptimeMillis()` 가 0 으로 고정돼
- * delay 는 offsetMs 만큼 실제로 기다린다(테스트 1회 약 1.2초).
+ * ActionExecutor 리드타임 파이프라인 · 감사 로그 토글(v0.1.4 후속) · v0.1.7 A01/A03.
+ *
+ * v0.1.7 부터 시계와 대기를 주입한다 — 가짜 시계가 `sleeper` 호출만큼 실제로 흐르므로
+ * "커밋 시각 기준 250ms" 같은 시간 조건을 실제 지연 없이 결정적으로 검증한다.
  */
 class ActionExecutorTest {
 
+    /** 가짜 단조 시계 — sleeper(ms) 가 시각을 그만큼 진행시킨다. */
+    private class FakeTime(start: Long = 10_000L) {
+        var t: Long = start
+        val now: () -> Long = { t }
+        val sleep: suspend (Long) -> Unit = { ms -> if (ms > 0) t += ms }
+    }
+
     private class FakeBackend : ActionBackend {
         var taps = 0
+        var onTap: (() -> Unit)? = null
         override suspend fun tap(x: Int, y: Int): ActionResult {
             taps++
+            onTap?.invoke()
             return ActionResult(true, evidence = "gesture_completed")
         }
 
@@ -46,21 +58,36 @@ class ActionExecutorTest {
         y = 1200,
     )
 
+    private fun executor(
+        backend: ActionBackend,
+        killSwitch: KillSwitch,
+        auditLog: AuditLog?,
+        emit: (ActionEvent) -> Unit,
+        auditEnabled: () -> Boolean = { true },
+        time: FakeTime = FakeTime(),
+    ) = ActionExecutor(
+        backend = backend,
+        killSwitch = killSwitch,
+        auditLog = auditLog,
+        emit = emit,
+        auditEnabled = auditEnabled,
+        now = time.now,
+        sleeper = time.sleep,
+    )
+
+    /** preview 가 요청 시각(now)에 바로 커밋된 것처럼 돌려주는 기본값. */
+    private fun ActionExecutorTest.commitNow(time: FakeTime): suspend () -> Long? = { time.t }
+
     private fun runOnce(dir: File, auditEnabled: Boolean): Pair<List<ActionPhase>, Int> {
         val phases = ArrayList<ActionPhase>()
         val backend = FakeBackend()
-        val executor = ActionExecutor(
-            backend = backend,
-            killSwitch = KillSwitch(),
-            auditLog = AuditLog(dir),
-            emit = { e: ActionEvent -> phases.add(e.phase) },
-            auditEnabled = { auditEnabled },
-        )
+        val time = FakeTime()
+        val executor = executor(backend, KillSwitch(), AuditLog(dir), { e: ActionEvent -> phases.add(e.phase) }, { auditEnabled }, time)
         val result = runBlocking {
             executor.run(
                 action = tapAction(),
                 generation = 0L,
-                preview = { true },
+                preview = commitNow(time),
                 recheck = { null },
                 postVerify = { true },
             )
@@ -111,12 +138,13 @@ class ActionExecutorTest {
             val backend = FakeBackend()
             val ks = KillSwitch()
             val events = ArrayList<ActionEvent>()
-            val executor = ActionExecutor(backend, ks, AuditLog(dir), emit = { e: ActionEvent -> events.add(e) })
+            val time = FakeTime()
+            val executor = executor(backend, ks, AuditLog(dir), { e: ActionEvent -> events.add(e) }, time = time)
             val gen = ks.beginAction()!!
             val result = executor.run(
                 action = tapAction("cmd-preview-fail"),
                 generation = gen,
-                preview = { false },
+                preview = { null },   // v0.1.7 A03 — 부착 실패·커밋 타임아웃은 null
                 recheck = { null },
                 postVerify = { true },
             )
@@ -140,13 +168,13 @@ class ActionExecutorTest {
             val ks = KillSwitch()
             val gen = ks.beginAction()!!
             val events = ArrayList<ActionEvent>()
-            val executor = ActionExecutor(
-                backend = backend,
-                killSwitch = ks,
-                auditLog = null,
-                emit = { e: ActionEvent -> events.add(e); if (e.phase == ActionPhase.STARTED) ks.stop() },
+            val time = FakeTime()
+            val executor = executor(
+                backend, ks, null,
+                { e: ActionEvent -> events.add(e); if (e.phase == ActionPhase.STARTED) ks.stop() },
+                time = time,
             )
-            val result = executor.run(tapAction("cmd-stop-1"), gen, preview = { true }, recheck = { null }, postVerify = { true })
+            val result = executor.run(tapAction("cmd-stop-1"), gen, preview = commitNow(time), recheck = { null }, postVerify = { true })
             assertFalse(result.ok)
             assertEquals("stopped", result.error)
             assertEquals(0, backend.taps)  // STOP 후 새 동작 0건
@@ -154,5 +182,152 @@ class ActionExecutorTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    // ------------------------------------------------------------ v0.1.7 A03 — 커밋 기준 리드타임
+
+    @Test
+    fun lateFirstFrameCommitBeyondTimeoutNeverExecutesGesture() = runBlocking {
+        // A03 — 첫 프레임 커밋이 t0+500ms 를 넘기면 '지연된 성공'이 아니라 거절이다(탭 0).
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val gen = ks.beginAction()!!
+        val events = ArrayList<ActionEvent>()
+        val executor = executor(backend, ks, null, { e: ActionEvent -> events.add(e) }, time = time)
+        val t0 = time.t
+        val result = executor.run(
+            action = tapAction("cmd-late-commit"), generation = gen,
+            preview = { t0 + PreviewLeadPolicy.COMMIT_TIMEOUT_MS + 1L },
+            recheck = { null }, postVerify = { true },
+        )
+        assertFalse(result.ok)
+        assertEquals("preview_failed", result.error)
+        assertEquals(0, backend.taps)
+        assertFalse(events.any { it.phase == ActionPhase.ACTING })
+    }
+
+    @Test
+    fun commitBeforeRequestOrZeroIsRejected() = runBlocking {
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, {}, time = time)
+        val t0 = time.t
+        for (bad in listOf(0L, null, t0 - 1L)) {
+            val r = executor.run(tapAction("cmd-bad-commit"), gen, preview = { bad }, recheck = { null }, postVerify = { true })
+            assertEquals("preview_failed", r.error)
+        }
+        assertEquals(0, backend.taps)
+    }
+
+    @Test
+    fun leadTimeIsMeasuredFromCommitNotFromRequest() = runBlocking {
+        // A03 — 요청 시각이 아니라 **첫 프레임 커밋 시각** 기준으로 최소 250ms 뒤에 실행해야 한다.
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        var tapAt = -1L
+        backend.onTap = { tapAt = time.t }
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, {}, time = time)
+        val t0 = time.t
+        val commitAt = t0 + 120L   // 첫 프레임이 120ms 늦게 커밋된 상황
+        val result = executor.run(
+            action = tapAction("cmd-lead"), generation = gen,
+            preview = { time.t = commitAt; commitAt },
+            recheck = { null }, postVerify = { true },
+        )
+        assertTrue(result.ok)
+        assertEquals(1, backend.taps)
+        assertTrue("tap at $tapAt must be >= commit+250", tapAt >= commitAt + Guardrails.LEAD_TIME_MS)
+        // 재확인도 커밋 기준(270ms) 뒤에 일어나야 한다
+        assertTrue(tapAt >= commitAt + Guardrails.RECONFIRM_AT_MS)
+    }
+
+    @Test
+    fun recheckIsScheduledFromCommitTime() = runBlocking {
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        var recheckAt = -1L
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, {}, time = time)
+        val commitAt = time.t + 50L
+        executor.run(
+            action = tapAction("cmd-recheck"), generation = gen,
+            preview = { time.t = commitAt; commitAt },
+            recheck = { recheckAt = time.t; null },
+            postVerify = { true },
+        )
+        assertEquals(commitAt + Guardrails.RECONFIRM_AT_MS, recheckAt)
+    }
+
+    // ------------------------------------------------------------ v0.1.7 A01 — 마지막 관문
+
+    @Test
+    fun generationInvalidatedDuringRecheckAbortsBeforeDispatch() = runBlocking {
+        // A01 — 재검사(스크린샷 확인 캡처) 도중 OFF·화면 꺼짐으로 세대가 무효화되면 탭 0.
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val events = ArrayList<ActionEvent>()
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, { e: ActionEvent -> events.add(e) }, time = time)
+        val result = executor.run(
+            action = tapAction("cmd-gen-invalid"), generation = gen,
+            preview = commitNow(time),
+            recheck = { ks.cancelRunning(); null },   // 화면 꺼짐·잠금과 같은 취소
+            postVerify = { true },
+        )
+        assertFalse(result.ok)
+        assertEquals("stopped", result.error)
+        assertEquals(0, backend.taps)
+        assertTrue(events.any { it.phase == ActionPhase.STOPPED })
+        assertFalse(events.any { it.phase == ActionPhase.ACTING })
+    }
+
+    @Test
+    fun beforeDispatchGateDenialExecutesNothing() = runBlocking {
+        // A01 — 재확인 직후 상태·서비스·화면·시각화가 달라졌으면 DispatchGate 가 사유를 돌려주고 실행하지 않는다.
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val events = ArrayList<ActionEvent>()
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, { e: ActionEvent -> events.add(e) }, time = time)
+        val result = executor.run(
+            action = tapAction("cmd-gate-denied"), generation = gen,
+            preview = commitNow(time),
+            recheck = { null },
+            postVerify = { true },
+            beforeDispatch = { StopReason.SCREEN_OFF },
+        )
+        assertFalse(result.ok)
+        assertEquals("screen_off", result.error)
+        assertEquals(0, backend.taps)
+        assertTrue(events.any { it.phase == ActionPhase.NOT_ALLOWED && it.reason == StopReason.SCREEN_OFF })
+        assertFalse(events.any { it.phase == ActionPhase.ACTING })
+    }
+
+    @Test
+    fun beforeDispatchGateRunsAfterRecheckAndBeforeActing() = runBlocking {
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val order = ArrayList<String>()
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, { e: ActionEvent -> if (e.phase == ActionPhase.ACTING) order.add("acting") }, time = time)
+        backend.onTap = { order.add("tap") }
+        val result = executor.run(
+            action = tapAction("cmd-gate-pass"), generation = gen,
+            preview = commitNow(time),
+            recheck = { order.add("recheck"); null },
+            postVerify = { true },
+            beforeDispatch = { order.add("gate"); null },
+        )
+        assertTrue(result.ok)
+        assertEquals(listOf("recheck", "gate", "acting", "tap"), order)
     }
 }

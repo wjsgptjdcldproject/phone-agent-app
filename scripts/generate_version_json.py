@@ -27,12 +27,13 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.6 — CONFIRM(폰 생체 확인) 고착 수정: 60초 TTL 만료 감시로 CONFIRM → ARMED 자동 복구 · 승인 실패(!ok) 시에도 안전 복구 · 자동 OFF 유휴 판정에 CONFIRM 포함(무기한 고착·화면 켜짐 유지 해소)",
-    "CONFIRM 승인 실패 원인 수정: 승인 화면 지문에서 자기 앱(승인 UI)·시스템 대화상자(BiometricPrompt) 전환을 제외 — 잠금 전이·화면 꺼짐·다른 앱 전환만 불일치로 판정",
-    "잠금화면에서 화면을 켤 때 잠금 여부를 상태(ARMED)보다 먼저 반영(PAUSED_LOCKED) — 잠금화면에서 FLAG_KEEP_SCREEN_ON 이 남지 않음",
-    "시각화(유리판) 표시 실패 시 탭하지 않는 불변식 강제 · 「에이전트 끄기」/「페어링 해제」 시 진행 중 동작 세대 무효화 · tree/screenshot/status 관찰 중 자동 OFF 방지",
-    "브리지: ws.send_text fire-and-forget 예외 수집 — 전송 실패를 감사(send_failed)·세션 무효화·502 send_failed 오류 응답으로 처리",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 7 / 0.1.6",
+    "v0.1.7 — A01: OFF·페어링 해제·화면 꺼짐·잠금 뒤 대기하던 입력이 실행되지 않는다 — 모든 종료·일시중단에서 진행 세대 무효화 + 마지막 suspend 뒤 메인 스레드 최종 관문(세대·상태·서비스·화면·시각화 표시 유지)",
+    "A02: STOP 창 부착 실패·예기치 않은 detach 시 ON 을 롤백하고 오류 표시 — STOP 창이 실제로 붙었을 때만 세션 개시(show(): Boolean)",
+    "A03: 선행 시각화의 첫 프레임 커밋 시각 기준 최소 250ms 리드타임 보장 — 커밋 타임아웃(500ms)·표시 실패는 거절(탭 0)",
+    "A07·A08·A13: STOP 스냅 이동 대기 고착 수정(복귀 예약 취소·이전 대기 정확히 한 번 해제·이동 타임아웃) · 잠금 해제 때 중복 재연결 제거 · 승인 뒤 실행 경로 예외 복구",
+    "브리지 A18: heartbeat pong 기반 실제 생존 확인·재연결 전 탐침 ping·옛 소켓/대기자 정리 · A10: 비대기 요청이 기존 대기자를 지우지 않음(409) · A14: POST /pairing/new 로 실행 중 인스턴스가 페어 코드 발급 + 앱 페어링 상태(등록 대기·인증 완료·재발급 필요) 분리",
+    "실행기 A19: HTTP 200·202 여도 본문 오류·ok=false·미검증·id 누락이면 비영 종료",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 8 / 0.1.7",
 ]
 
 

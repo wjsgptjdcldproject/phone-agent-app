@@ -36,6 +36,8 @@ SUPPORTED_METHODS = (
     "status", "tree", "screenshot", "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
 )
 DEFAULT_TTL_SECONDS = 30.0
+# v0.1.7 A19 — 결과를 받은 뒤 "검증(verified)"까지 확인해야 하는 동작 메서드.
+VERIFY_REQUIRED_METHODS = ("tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop")
 
 
 class ExecError(Exception):
@@ -188,6 +190,40 @@ def _opener_no_proxy() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def post_envelope(
+    base_url: str,
+    token: str,
+    envelope: Dict[str, Any],
+    timeout: float = 10.0,
+) -> Tuple[int, Any]:
+    """브리지 로컬 API 로 봉투 1개를 전송한다. **자동 재전송 없음.** 터널 헤더를 붙이지 않는다."""
+    data = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/command",
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Phone-Agent-Token": token,
+        },
+    )
+    wait_seconds = envelope.get("wait_seconds") if isinstance(envelope.get("wait_seconds"), (int, float)) else 0
+    effective_timeout = timeout + (float(wait_seconds) if wait_seconds and wait_seconds > 0 else 0.0)
+    try:
+        with _opener_no_proxy().open(req, timeout=effective_timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            status, parsed = resp.status, _maybe_json(body)
+    except urllib.error.HTTPError as err:
+        body = err.read().decode("utf-8", errors="replace")
+        status, parsed = err.code, _maybe_json(body)
+    except Exception as exc:
+        # 결과 불명 — 재전송하지 않는다.
+        return 0, {"error": "result_unknown", "detail": str(exc)[:160]}
+    if status in (200, 202) and isinstance(parsed, dict) and "id" in parsed and parsed.get("id") != envelope["id"]:
+        return 0, {"error": "response_mismatch", "detail": f"expected id {envelope['id']}, got {parsed.get('id')}"}
+    return status, parsed
+
+
 def send_command(
     base_url: str,
     token: str,
@@ -203,30 +239,45 @@ def send_command(
     HTTP 타임아웃은 그 대기 시간만큼 늘린다. 응답 id 가 보낸 봉투 id 와 다르면 응답 불명으로 처리한다.
     """
     envelope = build_envelope(method, params, seq, wait_seconds=wait_seconds)
-    data = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/command",
-        data=data,
-        method="POST",
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "X-Phone-Agent-Token": token,
-        },
-    )
-    effective_timeout = timeout + (float(wait_seconds) if wait_seconds and wait_seconds > 0 else 0.0)
-    try:
-        with _opener_no_proxy().open(req, timeout=effective_timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            status, parsed = resp.status, _maybe_json(body)
-    except urllib.error.HTTPError as err:
-        body = err.read().decode("utf-8", errors="replace")
-        status, parsed = err.code, _maybe_json(body)
-    except Exception as exc:
-        # 결과 불명 — 재전송하지 않는다.
-        return 0, {"error": "result_unknown", "detail": str(exc)[:160]}
-    if status in (200, 202) and isinstance(parsed, dict) and "id" in parsed and parsed.get("id") != envelope["id"]:
-        return 0, {"error": "response_mismatch", "detail": f"expected id {envelope['id']}, got {parsed.get('id')}"}
-    return status, parsed
+    return post_envelope(base_url, token, envelope, timeout=timeout)
+
+
+def evaluate_response(status: int, parsed: Any, expected_id: str, require_verified: bool = False) -> Tuple[bool, str]:
+    """v0.1.7 A19 — 응답 구조·id·오류·결과를 검사해 성공 여부를 판정한다(순수 함수 · 테스트 대상).
+
+    이전 실행기는 HTTP 200·202 이면 본문의 오류나 result.ok=false, id 누락과 무관하게 종료 코드 0 을 돌려,
+    자동화가 실패 뒤 후속 작업으로 넘어갔다. 지금은:
+      · 202 = 접수(accepted) — 단, id 가 있어야 하고 오류가 없어야 한다.
+      · 200 = 결과 응답 — JSON-RPC 오류 없음 · id 일치 · result.ok 가 True 여야 한다.
+      · [require_verified] 이면 result.verified 도 True 여야 한다(검증 필요 동작).
+      · 그 밖의 HTTP 상태·비객체·id 누락 → 실패.
+    반환: (ok, detail)
+    """
+    if not isinstance(parsed, dict):
+        return False, "invalid_response"
+    if status not in (200, 202):
+        err = parsed.get("error")
+        if isinstance(err, str):
+            return False, err
+        if isinstance(err, dict) and err.get("message"):
+            return False, str(err.get("message"))
+        return False, f"http_status_{status}"
+    if parsed.get("id") != expected_id:
+        return False, "response_mismatch"
+    if isinstance(parsed.get("error"), dict) and parsed["error"]:
+        return False, str(parsed["error"].get("message") or "rpc_error")
+    result = parsed.get("result")
+    if status == 202:
+        if isinstance(result, dict) and result.get("accepted") is False:
+            return False, "not_accepted"
+        return True, "accepted"
+    if not isinstance(result, dict):
+        return False, "missing_result"
+    if result.get("ok") is not True:
+        return False, str(result.get("error") or "action_failed")
+    if require_verified and result.get("verified") is not True:
+        return False, "not_verified"
+    return True, "ok"
 
 
 def _maybe_json(body: str) -> Any:
@@ -262,15 +313,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         assert_caller_allowed(parent_cmdline=read_parent_cmdline())
         token = read_local_token(Path(args.token_file) if args.token_file else default_token_path())
-        status, body = send_command(
-            args.base_url, token, args.method, _parse_kv(args.args), seq=args.seq,
+        envelope = build_envelope(
+            args.method, _parse_kv(args.args), seq=args.seq,
             wait_seconds=args.wait if args.wait > 0 else None,
+        )
+        status, body = post_envelope(args.base_url, token, envelope)
+        # v0.1.7 A19 — HTTP 200·202 여도 본문 오류·ok=false·미검증·id 누락이면 비영 종료.
+        ok, detail = evaluate_response(
+            status, body, envelope["id"], require_verified=args.method in VERIFY_REQUIRED_METHODS,
         )
     except ExecError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    print(json.dumps({"status": status, "response": body}, ensure_ascii=False))
-    return 0 if status in (200, 202) else 1
+    print(json.dumps({"status": status, "ok": ok, "detail": detail, "response": body}, ensure_ascii=False))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

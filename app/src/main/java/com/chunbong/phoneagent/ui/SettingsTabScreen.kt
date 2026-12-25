@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import com.chunbong.phoneagent.BuildConfig
 import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AppSettings
+import com.chunbong.phoneagent.core.PairingState
+import com.chunbong.phoneagent.core.PairingStatusPolicy
 import com.chunbong.phoneagent.service.AgentController
 
 /**
@@ -119,7 +121,7 @@ fun SettingsTabScreen(
                 }
                 if (showAudit) Text(auditPreview, fontSize = 11.sp, color = LocalAurora.current.ink2Color)
                 Text(
-                    "페어링: ${if (paired) "완료 (지문 고정) · ${settings.bridgeHost}" else "미완료"}",
+                    "페어링: ${PairingStatusPolicy.label(if (paired) controller.pairingStatus() else PairingState.UNPAIRED, settings.bridgeHost)}",
                     fontSize = 12.sp,
                     color = LocalAurora.current.ink2Color,
                 )

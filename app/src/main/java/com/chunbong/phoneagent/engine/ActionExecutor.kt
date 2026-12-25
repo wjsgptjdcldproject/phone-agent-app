@@ -7,6 +7,7 @@ import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.AuditEntry
 import com.chunbong.phoneagent.core.AuditLog
 import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.PreviewLeadPolicy
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.security.KillSwitch
@@ -32,13 +33,15 @@ data class PreparedAction(
 
 /**
  * 리드타임 파이프라인(v1.2 §4·§6·§13-6):
- * `0.00` 검증 완료(STARTED) → 첫 프레임(리드타임 시작) → `0.05~0.10` 보안 확인 캡처 → `0.27` 재확인 →
- * `0.28~0.35` 실제 동작(ACTING) → `0.65` 후검증 → 결과(FINISHED_OK / FINISHED_UNVERIFIED).
+ * `0.00` 검증 완료(STARTED) → 첫 프레임 커밋(**커밋 시각 = 리드타임 시작**, v0.1.7 A03) →
+ * `+0.270` 보안 확인 캡처·재확인 → `+0.250 이후` 실제 동작(ACTING) → `+0.650` 후검증 → 결과.
  *
  * · 리드타임은 폰이 강제(250ms) — 원격 요청으로 줄이거나 표시를 생략할 수 없다.
- * · 표시를 못 하면(preview 예외) 탭하지 않는다.
+ * · 표시·첫 프레임 커밋을 못 하면(preview 가 null·커밋 시각 무효) 탭하지 않는다.
  * · STOP(킬 스위치 세대 무효화)이 감지되면 어떤 지점에서든 즉시 던지지 않고 STOPPED 결과를 돌려준다.
  *   기준: "STOP 후 새 동작 0건".
+ * · v0.1.7 A01: 마지막 suspend(재확인) 뒤 메인 스레드에서 [beforeDispatch] 로 세대·상태·서비스·화면·시각화를
+ *   한 번에 다시 확인하고, 통과했을 때만 `perform()` 으로 들어간다.
  */
 class ActionExecutor(
     private val backend: ActionBackend,
@@ -47,52 +50,59 @@ class ActionExecutor(
     private val emit: (ActionEvent) -> Unit,
     /** 설정 「감사 로그 기록」 토글(v0.1.4 후속) — false 면 감사 파일에 쓰지 않는다. */
     private val auditEnabled: () -> Boolean = { true },
+    /** 단조 시계(주입 가능 — 단위 테스트에서 가짜 시각 사용). */
+    private val now: () -> Long = { SystemClock.uptimeMillis() },
+    /** 대기 함수(주입 가능 — 단위 테스트에서 가짜 시계를 진행). */
+    private val sleeper: suspend (Long) -> Unit = { delay(it) },
 ) {
     suspend fun run(
         action: PreparedAction,
         generation: Long,
-        preview: suspend () -> Boolean,
+        /** 첫 프레임 커밋 단조 시각(uptimeMillis). 표시 실패·커밋 타임아웃이면 null. */
+        preview: suspend () -> Long?,
         recheck: suspend () -> StopReason?,
         postVerify: suspend () -> Boolean,
+        /** 마지막 suspend 뒤 메인 스레드에서 실행하는 최종 관문 — null 이면 허용(v0.1.7 A01). */
+        beforeDispatch: () -> StopReason? = { null },
     ): ActionResult {
-        val startedAt = SystemClock.uptimeMillis()
+        val startedAt = now()
         var phase: ActionPhase = ActionPhase.STARTED
 
         emit(ActionEvent(ActionPhase.STARTED, action.kind, action.appLabel, action.targetPackage, 0L, null, action.commandId))
 
-        // 0.02 — 첫 프레임. 표시하지 못하면 탭하지 않는다.
-        val previewShown = runCatching { preview() }.getOrDefault(false)
-        if (!previewShown) {
+        // 0.02 — 첫 프레임 커밋 대기. 표시·커밋하지 못하면 탭하지 않는다(v0.1.7 A03).
+        val commitAt = runCatching { preview() }.getOrNull()
+        if (!PreviewLeadPolicy.isAcceptableCommit(commitAt, requestedAtUptimeMs = startedAt)) {
             return finishDenied(action, StopReason.UNKNOWN, startedAt, "preview_failed")
         }
-        val leadStart = SystemClock.uptimeMillis()
+        val leadStart = commitAt!!
 
         // 0.05~0.10 — 보안 확인 캡처(신호만, 비트맵 즉시 폐기)는 recheck 안에서 수행
-        // 0.27 — STOP·전경 앱·대상 위치·창 목록 재확인
+        // +0.270 (커밋 기준) — STOP·전경 앱·대상 위치·창 목록 재확인
         delayUntil(leadStart, Guardrails.RECONFIRM_AT_MS)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
         recheck()?.let { reason -> return finishDenied(action, reason, startedAt, reason.key) }
 
-        // 0.28~0.35 — 실제 동작
+        // 커밋 뒤 최소 250ms 선행 노출 보장(v0.1.7 A03) — 재확인이 그보다 빨리 끝나도 이 시각 전엔 실행하지 않는다.
         delayUntil(leadStart, Guardrails.LEAD_TIME_MS)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
+        // 최종 관문(v0.1.7 A01) — 마지막 suspend 뒤 메인 스레드에서 세대·상태·서비스·화면·시각화 유지 재확인.
+        beforeDispatch()?.let { reason -> return finishDenied(action, reason, startedAt, reason.key) }
+        if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
+
+        // 0.28~0.35 — 실제 동작
         phase = ActionPhase.ACTING
-        emit(ActionEvent(ActionPhase.ACTING, action.kind, action.appLabel, action.targetPackage, SystemClock.uptimeMillis() - startedAt, null, action.commandId))
-        val result = if (action.sensitive) {
-            // 민감 동작은 폰 로컬 확인(CONFIRM)을 마친 뒤에만 여기 도달한다(컨트롤러가 라우팅).
-            perform(action)
-        } else {
-            perform(action)
-        }
+        emit(ActionEvent(ActionPhase.ACTING, action.kind, action.appLabel, action.targetPackage, now() - startedAt, null, action.commandId))
+        val result = perform(action)
 
         // 0.65 — 후검증
         phase = ActionPhase.VERIFYING
-        emit(ActionEvent(ActionPhase.VERIFYING, action.kind, action.appLabel, action.targetPackage, SystemClock.uptimeMillis() - startedAt, null, action.commandId))
+        emit(ActionEvent(ActionPhase.VERIFYING, action.kind, action.appLabel, action.targetPackage, now() - startedAt, null, action.commandId))
         delayUntil(leadStart, Guardrails.POST_VERIFY_AT_MS)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
-        val elapsed = SystemClock.uptimeMillis() - startedAt
+        val elapsed = now() - startedAt
         val verified = result.ok && runCatching { postVerify() }.getOrDefault(false)
         val finalResult = ActionResult(ok = result.ok, verified = verified, evidence = result.evidence, error = if (result.ok) "" else result.error)
         val endPhase = if (result.ok && verified) ActionPhase.FINISHED_OK else ActionPhase.FINISHED_UNVERIFIED
@@ -114,7 +124,7 @@ class ActionExecutor(
     }
 
     private fun finishDenied(action: PreparedAction, reason: StopReason, startedAt: Long, error: String): ActionResult {
-        val elapsed = SystemClock.uptimeMillis() - startedAt
+        val elapsed = now() - startedAt
         val phase = when (reason) {
             StopReason.KEYWORD_GUARD, StopReason.PASSWORD_FIELD, StopReason.CAPTURE_SECURE,
             StopReason.BLOCKED_APP, StopReason.HARD_BLOCKED -> ActionPhase.BLOCKED_SECURITY
@@ -127,7 +137,7 @@ class ActionExecutor(
     }
 
     private fun finishStopped(action: PreparedAction, startedAt: Long): ActionResult {
-        val elapsed = SystemClock.uptimeMillis() - startedAt
+        val elapsed = now() - startedAt
         emit(ActionEvent(ActionPhase.STOPPED, action.kind, action.appLabel, action.targetPackage, elapsed, StopReason.STOPPED_BY_USER, action.commandId))
         audit(action, "stopped", elapsed, StopReason.STOPPED_BY_USER.key)
         return ActionResult(ok = false, verified = false, error = "stopped")
@@ -153,7 +163,7 @@ class ActionExecutor(
     }
 
     private suspend fun delayUntil(startAt: Long, offsetMs: Long) {
-        val remaining = offsetMs - (SystemClock.uptimeMillis() - startAt)
-        if (remaining > 0) delay(remaining)
+        val remaining = offsetMs - (now() - startAt)
+        if (remaining > 0) sleeper(remaining)
     }
 }

@@ -12,8 +12,17 @@ python3 exec/phone_agent_exec.py open_app package=com.kakao.talk
 python3 exec/phone_agent_exec.py stop
 python3 exec/phone_agent_exec.py tap x=540 y=1200 --wait 8   # 폰 응답을 최대 8초 기다림(브리지 200/504)
 
-python3 -m unittest discover -s exec/tests -v   # 12 tests OK
+python3 -m unittest discover -s exec/tests -v   # 23 tests OK
 ```
+
+## v0.1.7 (2026-12-26 · A19) — 종료 코드·응답 판정
+- 이전: HTTP 200·202 이면 본문의 오류나 `result.ok=false`, id 누락과 무관하게 종료 코드 0 → 자동화가 실패 뒤로 진행했다.
+- 지금 `evaluate_response(status, parsed, expected_id, require_verified)`:
+  - **202** = 접수(accepted · id 일치 · 오류 없음) → 종료 0
+  - **200** = 결과 — JSON-RPC 오류 없음 · id 일치 · `result.ok is True` → 종료 0. `error`·`ok=false`·`result` 없음·id 누락/불일치 → **종료 1**
+  - `tap·tap_node·type_text·swipe·key·open_app·stop` 은 `result.verified is True` 도 요구(아니면 `not_verified` · 종료 1)
+  - 504 `result_unknown` · 502 `send_failed` · 네트워크 오류(status 0) → 종료 1 · 자동 재전송 없음
+- 출력 JSON 에 `ok`·`detail` 추가: `{"status":200,"ok":true,"detail":"ok","response":{...}}`
 
 ## v0.1.4 후속(2026-12-25 저녁 · 미배포)
 - **Windows 토큰 파일 권한 실측 수정**: Windows 의 `os.chmod(0o600)` 는 읽기전용 속성만 바꿔 `st_mode` 가 0o666 그대로다(DESKTOP-PN4EJCQ 실측) → POSIX 모드 검사만으로는 **Windows 에서 항상 거부**됐다. `os.name == "nt"` 면 `icacls` DACL 이 현재 사용자·SYSTEM·Administrators 뿐인지 본다(아니면 거부 · fail-closed).

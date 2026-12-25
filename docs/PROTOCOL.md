@@ -13,7 +13,7 @@
 - 주소: `wss://desktop-pn4ejcq.tail829baf.ts.net:<PORT>/ws` (MagicDNS 호스트명만. IP 직접 접속 금지)
 - TLS: 브리지 자체 서명 인증서. CN·DNS SAN = `desktop-pn4ejcq.tail829baf.ts.net` 하나만(IP SAN 없음)
 - 폰 검증(`TlsPin.verify`): **SHA-256 지문 고정(상수시간) + DNS SAN 완전 일치 + 호스트 화이트리스트**. TOFU 없음
-- heartbeat: 30초(OkHttp `pingInterval(30s)` / 브리지 ping)
+- heartbeat: 30초(OkHttp `pingInterval(30s)` / 브리지 ping) — **v0.1.7 A18**: 브리지 ping 에 식별 토큰을 실어 보내고 **pong 수신 시각으로만** `last_seen` 을 갱신한다(10초 안에 그 토큰의 pong 이 없으면 세션 무효화·`4001 pong_timeout`). 이전에는 ping 송신만으로 생존으로 판단했다.
 - 재연결: 폰 주도. 백오프 1→2→4→8→16→30초 상한 (`Guardrails.BACKOFF_SECONDS`)
 - 프레임 상한 4MiB (`Guardrails.MAX_FRAME_BYTES`) — 초과 시 close 1009
 - ON 세션(ARMED 계열) 동안만 연결. OFF·화면 꺼짐·잠금·STOP → 즉시 종료
@@ -29,7 +29,9 @@
   (`BridgeCore.complete_pairing`). 토큰 원문은 브리지에 저장하지 않는다(SHA-256 해시만).
   **구현(3단계 2차)**: `ReverseWssClient` → `HelloPayload.params(token, device, caps, pairCode)` 가 `PairingPayload`/`pairManual` 로 저장한 1회용 코드(Keystore 암호화 · 만료 시각 검사)를 `code`(대문자)로 싣는다. 브리지가 AUTHENTICATED 를 돌려주면 폰은 저장된 코드를 지운다. 이미 페어링된 뒤에는 `code` 키를 보내지 않는다(토큰 해시로만 인증).
 - **hello 응답 id(2026-12-25 후속)**: 브리지는 hello 요청의 `id` 를 그대로 응답에 돌려준다 — `id` 가 비지 않은 문자열 1~128자가 아니면 close `4001 bad_hello`(폰 `HelloAck` 은 `id == "hello-1"` 로 판별).
-- 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체.
+- 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(**v0.1.7 A18: 옛 소켓에 탐침 ping → 2초 안에 pong 이 와야 생존** · 무응답이면 교체하며 옛 소켓은 `4001 replaced`, 옛 대기자는 `RPC_ERR_RESULT_UNKNOWN` → HTTP 504) 확인 후 교체.
+- **페어 코드 발급(v0.1.7 A14)**: 실행 중인 브리지 인스턴스가 발급한다 — 서버 시작 시 stdout URI 또는 로컬 API `POST /pairing/new`(루프백 + 로컬 토큰) → `{ok, uri, code, fingerprint, expires_at, ttl_seconds}`. CLI `--print-pairing` 은 산출 후 종료되는 프로세스의 견본일 뿐 페어링되지 않는다(종료 코드 2).
+- **폰의 페어링 표시(v0.1.7 A14)**: 로컬 저장만으로 「완료」라 하지 않는다 — 미완료 · 등록 대기(첫 연결 확인 중) · 인증 완료(hello 인증 성공) · 재발급 필요(코드 만료) 로 나눈다.
 - 실패 잠금: 5회/60초 → 5분. **토큰 인증 실패만** 집계(`AuthGate`). 중복 연결 거부·네트워크 오류는 미산입.
 
 ## 3. 리플레이 가드 (v0.1.4 적용)

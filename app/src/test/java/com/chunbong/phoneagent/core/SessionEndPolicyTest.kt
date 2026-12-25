@@ -23,4 +23,18 @@ class SessionEndPolicyTest {
         assertNotNull(fresh)
         assertTrue(ks.isCurrent(fresh!!))
     }
+
+    @Test
+    fun screenOffOrLockAbortsInFlightWithoutStoppingSession() {
+        // v0.1.7 A01 — 화면 꺼짐·잠금은 세대만 올려 진행 중 동작을 끊는다(STOPPED 로 만들지 않아 재무장 불필요).
+        val ks = KillSwitch()
+        val gen = ks.beginAction()!!
+        SessionEndPolicy.abortInFlight(ks)
+        assertFalse(ks.isCurrent(gen))
+        assertFalse(ks.stopped)              // STOP 아님 — 화면이 돌아오면 계속 받는다
+        val fresh = ks.beginAction()
+        assertNotNull(fresh)
+        assertTrue(ks.isCurrent(fresh!!))
+        assertFalse(ks.isCurrent(gen))
+    }
 }

@@ -1,22 +1,37 @@
 # phone-agent-bridge — 메인 PC 브리지 (초안)
 
-```bash
-# 1) QR 페어링 문자열만 출력(폰 수동 페어링에 입력할 값)
-python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --print-pairing
-#   → phoneagent://pair?v=1&host=desktop-pn4ejcq.tail829baf.ts.net&port=8443&fp=<sha256 64>&code=<6자>&exp=<epoch>
-#   → fingerprint=...  expires_at=... (TTL 120초)
+> **v0.1.7 A14 주의 — 페어 코드는 「실행 중인 브리지 서버」가 발급한다.**
+> 예전 문서의 `--print-pairing` 은 출력 직후 프로세스가 종료되어 코드가 사라지므로 실행 중 서버와 무관하다
+> (지금은 견본 전용 · 비영 종료 2로 명시). **서버를 먼저 실행한 뒤** 아래 순서로 페어링한다.
 
-# 2) 서버 시작 — Tailscale 인터페이스 주소(100.64.0.0/10)에만 바인딩. 없으면 '시작 안 됨'으로 종료(코드 2)
+```bash
+# 1) 서버 시작 — Tailscale 인터페이스 주소(100.64.0.0/10)에만 바인딩. 없으면 '시작 안 됨'으로 종료(코드 2)
+#    시작 stdout 에 phoneagent://pair?... URI 와 fingerprint·expires_at(TTL 120초)이 출력된다 — 이 코드가 유효하다.
 python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --port 8443 --local-port 18765
+
+# 2) (선택) 실행 중에 새 페어 코드가 필요하면 — **같은 프로세스**가 새 1회용 코드를 발급(이전 코드는 폐기)
+curl -s -X POST -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/pairing/new
+#   → {"ok":true,"uri":"phoneagent://pair?...code=<6자>&exp=<epoch>","code":"...","fingerprint":"<sha256 64>","expires_at":...}
 
 # 3) 로컬 API 상태 확인(로컬 토큰은 state/local_token, 0600)
 curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
 
 # 4) 테스트
-python3 -m unittest discover -s bridge/tests -v   # 31 tests OK
+python3 -m unittest discover -s bridge/tests -v   # 46 tests OK
 ```
 
-## v0.1.4 후속(2026-12-25 저녁 · 미배포)
+`--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
+
+## v0.1.7 (2026-12-26 · A18·A10·A14)
+- **A18 실제 생존 확인**: heartbeat 가 pong(제어 프레임 0xA)을 버리던 것을 수집(`on_pong`)해 **pong 수신 시각으로만** `last_seen` 을 움직인다. ping 에 식별 토큰을 실어 보내고 `PONG_TIMEOUT_SECONDS(10s)` 안에 그 토큰의 pong 이 없으면 세션을 무효화·소켓을 닫는다(이전: ping 송신만으로 last_seen 갱신).
+- **A18 재연결 탐침**: 같은 기기의 새 hello 가 오면 옛 세션에 `probe-<uuid>` ping 을 보내고 `RECONNECT_PROBE_TIMEOUT_SECONDS(2s)` 안에 pong 이 와야 살아 있음(`old_session_alive` 거부). 없으면 죽은 연결로 보고 교체 — 옛 소켓을 `4001 replaced` 로 닫고, 옛 세션의 대기자(`wait_seconds`)는 `RPC_ERR_RESULT_UNKNOWN`(“session_replaced”)으로 깨워 HTTP 504 로 응답한다. 옛 수신 루프는 세션이 바뀌면 응답을 전달하지 않고 끝난다.
+- **A10 대기자 소유권**: `cancel_wait(id, fut)` 가 그 Future 가 아직 주인일 때만 지운다. `wait_seconds=0` 인 비대기 요청이 같은 id 로 와도 기존 대기자를 지우지 않고 409 `duplicate_id` 로 거절한다(`has_pending`).
+- **A14 페어 코드 발급 경로**: `POST /pairing/new`(루프백 + 로컬 토큰) — 실행 중 인스턴스가 코드·URI·지문·만료를 돌려준다.
+
+## v0.1.6 — PA-b1
+- `submit_command` 가 sender 의 awaitable(Future) 반환을 붙잡아 `_on_async_send_done` 으로 예외를 수집(세션 무효화·감사 `send_failed`·대기자 즉시 502 `send_failed`). `sender_task` 는 닫힘·4MiB 초과를 즉시 예외(502).
+
+## v0.1.4 후속(2026-12-25 저녁)
 - hello 프레임에 유효한 `id`(비지 않은 문자열 1~128자) 요구 — 없으면 close 4001 `bad_hello`(응답 id 를 그대로 돌려줘야 폰 `HelloAck` 이 인증을 알아본다).
 - 닫힌 소켓에 명령을 쓰면 502 `send_failed` · 세션 종료(`sender_task` 가 ws.closed 에서 예외).
 - `wait_seconds` 같은 `id` 로 이미 대기 중이면 409 `duplicate_id` — `begin_wait` 가 None 을 돌려쥐 대기자를 덮어쓰지 않는다.

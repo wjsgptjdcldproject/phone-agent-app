@@ -1,5 +1,85 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.7 — 교차 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10 (2026-12-26 · 서명 배포)
+
+`work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md`(90건 교차 감사 · **v0.1.5 기준**)를 v0.1.6(`fa2403b`) 소스와 **항목별 대조**해 미해소분만 수정. `versionCode 8` · `versionName 0.1.7`. 항목별 대조표는 `work/phone-agent-v017-cgp-fix-2026-12-26/REPORT.md`.
+
+### A01 [P0] OFF·페어링 해제·화면 꺼짐·잠금 뒤 대기하던 입력이 실행되지 않는다
+- **미해소 부분**: v0.1.6 PA-5 가 OFF·unpair 때 세대를 무효화했지만, (a) 화면 꺼짐·잠금은 세대를 무효화하지 않았고 (b) 재검사(`recheck` — 스크린샷 확인 캡처, suspend)가 돌아온 뒤에는 `killSwitch.isCurrent` 만 봤다 → 재검사 도중 꺼짐·잠금·상태 전이가 나면 그대로 `perform()`. `teardownSession` 경로도 세션 종료 후 잔여 대기를 정리하지 않는다.
+- **수정**: `core/DispatchGate.kt`(순수) `decide(generationCurrent, state, serviceSame, screenInteractive, keyguardLocked, previewVisible): StopReason?` — 하나라도 어긋나면 거부 사유. `core/SessionEndPolicy.abortInFlight(killSwitch) = cancelRunning()`(세대만 올림 · stopped 는 안 세움 → 화면이 돌아오면 다시 받는다). `AgentController.onScreenOff()` · `onScreenOn()` 의 LOCK 분기에서 `abortInFlight`. `ActionExecutor.run(preview, recheck, postVerify, beforeDispatch)` — 재확인 뒤 **최종 관문**: `beforeDispatch()` → 살아 있으면 다시 `isCurrent` → 통과했을 때만 `perform()`.
+- **테스트**: `DispatchGateTest` 8 · `SessionEndPolicyTest.screenOffOrLockAbortsInFlightWithoutStoppingSession` · `ActionExecutorTest.generationInvalidatedDuringRecheckAbortsBeforeDispatch` · `beforeDispatchGateDenialExecutesNothing` · `beforeDispatchGateRunsAfterRecheckAndBeforeActing`.
+
+### A02 [P0] STOP 창 부착 실패가 ON 을 막지 않음
+- **미해소**: `StopWindowController.show()` 가 Unit 반환(addView 실패·planner null·서비스 해제 중 조용히 반환), `resumeSession()` 이 결과와 무관하게 `connectWss()`.
+- **수정**: `show(): Boolean`(attached). `core/SessionStartPolicy.kt`(순수) `mayKeepSessionOn(stopWindowAttached, serviceUsable)` · `STOP_WINDOW_FAILED_MESSAGE`. `AgentController.resumeSession(): Boolean` — STOP 창이 **실제로 붙었을 때만** FGS·WSS 개시. 실패면 `abortSessionToOff()`(세대 무효화 · PHONE_TURN_OFF · teardown · agentOn=false) + `lastTurnOnError` → `HomeScreen` 이 그 문구 표시. `StopButtonView.onUnexpectedDetach`(스스로 제거 중이 아닐 때) → `onStopWindowLost()` → `stopAll(notifyIsland=false)`.
+- **테스트**: `SessionStartPolicyTest` 3.
+
+### A03 [P0] 미리보기 표시 실패·첫 프레임 지연을 성공으로 처리
+- **미해소**: `show()` 는 addView 직후 true(부착 실패는 PA-4 로 false 처리됨) · `GlassOverlayView.startedAt = start() 시각` · `ActionExecutor.leadStart = preview() 반환 시각` → **첫 프레임이 늦게 그려지면 선행 노출이 250ms 보다 짧아졌다**. 커밋 시각·타임아웃 없음.
+- **수정**: `core/PreviewLeadPolicy.kt`(순수) — `COMMIT_TIMEOUT_MS=500` · `isAcceptableCommit(commitAt, requestedAt)` · `recheckAt/dispatchAt(commit)` · `leadSatisfied(commit, now)` · `WINDOW_HOLD_MS=1000`. `GlassOverlayView`: 첫 Choreographer 프레임 콜백에서 `startedAt = SystemClock.uptimeMillis()`(커밋 시각) · `onCommitted` · `awaitFirstFrameCommit()`. `GlassOverlayController.showAndAwaitCommit(): Long?` — 부착 + 커밋 대기(`withTimeoutOrNull`), 실패·타임아웃이면 창 정리 후 null. 페이드아웃 완료 뒤 `WINDOW_HOLD_MS` 동안 창 유지(재확인 뒤 「표시 유지」 확인용) · `runExternalAction` 종료 시 `glass?.hide()`. `ActionExecutor`: `preview: suspend () -> Long?`(커밋 시각) — `leadStart = commitAt`, `RECONFIRM_AT_MS(270)`·`LEAD_TIME_MS(250)`·`POST_VERIFY_AT_MS(650)` 모두 커밋 기준, 무효 커밋은 `preview_failed`(탭 0). 시계·대기 주입(`now`, `sleeper`)으로 시간 조건 결정적 검증.
+- **테스트**: `PreviewLeadPolicyTest` 5 · `ActionExecutorTest` — `lateFirstFrameCommitBeyondTimeoutNeverExecutesGesture` · `commitBeforeRequestOrZeroIsRejected` · `leadTimeIsMeasuredFromCommitNotFromRequest` · `recheckIsScheduledFromCommitTime`.
+
+### A07 [P1] 이전 동작의 STOP 복귀 예약이 다음 이동 대기를 끊음(PREVIEW 고착)
+- **미해소**: `returnRunnable`(1.5s 뒤 기본 위치 복귀)을 `moveTo` 가 취소하지 않고, `moveGeneration` 이 올라간 옛 이동의 `onAnimationEnd` 가 안 불려 `suspendUntilMoved` 가 영원히 대기 → busy 고착. `hide()`·교체·타임아웃도 없음.
+- **수정**: `core/StopMovePolicy.kt` — `PendingMoveAwaiter`(대기 콜백을 정확히 한 번만 깨움 · 새 대기·supersede 는 이전 대기를 false 로) · `waitTimeoutMs(animateMs)=animateMs+400`. `StopWindowController.moveTo`: `cancelReturnToDefault()` → `moveAwaiter.supersede()` → `onEnd(Boolean)`. `hide()` 도 `supersede()`. `AgentController.suspendUntilMoved(): Boolean`(`withTimeoutOrNull`) → 미도착이면 preview null(탭 0).
+- **테스트**: `StopMovePolicyTest` 6.
+
+### A08 [P1] 잠금 해제 전후 재개 — 잔여 부분
+- v0.1.6 PA-3 로 `onScreenOn` 순서는 해소. **남은 문제**: `onUserPresent()` 가 상태가 ARMED 이기만 하면 매번 `resumeSession()` → 잠금 없이 SCREEN_ON 에서 이미 재개된 세션을 해제 브로드캐스트 때 다시 연결.
+- **수정**: `core/UserPresentPolicy.kt` `shouldResume(before, after) = before==PAUSED_LOCKED && after==ARMED`. `onUserPresent()` 가 `before` 를 캐쳐 후 한 번만 재개(재개 실패 시 A02 롤백).
+- **테스트**: `UserPresentPolicyTest` 4.
+
+### A13 [P1] 승인 후 실행 경로만 예외 복구 없음
+- `approveConfirm` 의 `scope.launch { runExternalAction(action) }` 를 `try/catch`(CancellationException 재전파 · 그 외 `recoverAfterInternalError()` + `INTERNAL_ERROR` 응답)로 감쌌다 — 일반 경로(`handleFrame` 의 runCatching)와 같은 수준.
+
+### A14 [P1] README 순서로 발급한 페어 코드가 서버에 전달되지 않음
+- 브리지 `POST /pairing/new`(루프백 + 로컬 토큰): 실행 중인 `BridgeCore.new_pair_code()` 로 `uri·code·fingerprint·expires_at·ttl_seconds` 반환. `--print-pairing` 은 `[SAMPLE ONLY]` 를 stderr 로 내고 종료 2. `bridge/README.md` 순서 수정(서버 먼저 → 시작 출력 또는 `/pairing/new`).
+- 앱: `core/PairingStatusPolicy.kt` — `UNPAIRED·AWAITING_VERIFY·VERIFIED·CODE_EXPIRED` · 라벨. `AgentController.pairingStatus()`(AUTHENTICATED 시 `pair_verified_v1=true` · 재페어링 시 false · unpair 시 삭제). `HomeScreen`·`SettingsTabScreen`·`PermissionsWizardScreen` 표시 교체.
+- **테스트**: 브리지 `BridgeA14PairingEndpointTest` 3 · `PairingStatusPolicyTest` 5.
+
+### A18 [P1] 브리지가 이전 연결을 실제로 확인하지 않고 교체
+- **수정**: `MinimalWebSocket.on_pong` (pong 0xA 수집 — 이전엔 `continue` 로 버림) · `BridgeCore.record_pong`(현재·생존 세션의 pong 만 · `last_seen`/`last_pong_at`/`pending_pings` discards · 탐침 future 해소) · `_heartbeat_loop` — 토큰 ping → `PONG_TIMEOUT_SECONDS(10s)` 안에 그 토큰 pong 없으면 세션 무효화 + `4001 pong_timeout` · `_probe_session_alive` — 새 hello 가 같은 기기면 옛 소켓에 `probe-…` ping → `RECONNECT_PROBE_TIMEOUT_SECONDS(2s)` pong 이 와야 `old_session_alive` · 교체 시 `_retire_old_session`(옛 소켓 `4001 replaced` · 옛 대기자 `fail_pending_for_session` → `RPC_ERR_RESULT_UNKNOWN` → HTTP 504) · 옛 수신 루프는 `core.session is not session` 이면 응답 전달 없이 종료.
+- **테스트**: `BridgeA18HeartbeatTest` 3 · `BridgeA18ReconnectProbeTest` 3 (pong 응답 → `old_session_alive` 거부 · 무응답 → 교체+옛 소켓 close · 교체 시 대기자 504 result_unknown).
+
+### A10 [P1] 동일 ID의 비대기 요청이 기존 대기자를 제거
+- `has_pending(id)` · `cancel_wait(id, fut=None)` — fut 를 주면 그 Future 가 아직 주인일 때만 제거. `_handle_http`: `wait_seconds=0` 이고 같은 id 대기자가 있으면 **409 duplicate_id**(전송하지 않는다) · 실패·타임아웃 정리는 자기 Future 만 · `fail_wait`/`deliver_phone_reply` 는 소유자 맵도 정리.
+- **테스트**: `BridgeWaiterOwnershipTest` · `BridgeA10HttpTest` 2.
+
+### A19 [P1] 실행기 종료 코드가 동작 실패도 성공으로 표시
+- `evaluate_response(status, parsed, expected_id, require_verified)`(순수) + `post_envelope` 분리. 202=접수 · 200=id 일치·오류 없음·`result.ok is True`(+`VERIFY_REQUIRED_METHODS` 는 `verified is True`) → 종료 0, 아니면 1. 출력에 `ok`·`detail` 추가.
+- **테스트**: `EvaluateResponseTest` 5 · `MainExitCodeTest` 6.
+
+### v0.1.7 감사 항목별 대조(요약 — 상세는 REPORT.md)
+| 항목 | v0.1.6 상태 | v0.1.7 |
+|---|---|---|
+| A01·A02·A03 (P0) | 미해소 | **수정** |
+| A04 | PA-1·PA-2 로 해소 | 이미 해소(변경 없음) |
+| A05 | 미해소 | 미수정(관찰 조건 정의 필요 — 남은 P1) |
+| A06 | 미해소 | 미수정(대상 동일성 지문 — 남은 P1) |
+| A07 | 미해소 | **수정** |
+| A08 | PA-3 로 일부 해소 | **잔여(중복 재연결) 수정** |
+| A09 | 미해소 | 미수정(연결 세대 actor — 남은 P1) |
+| A10 | 미해소 | **수정** |
+| A11 | PA-b1 로 대부분 해소(202 접수 구분은 별건) | 변경 없음 |
+| A12 | 미해소 | 미수정(프로토콜 이중 ID — 남은 P1) |
+| A13 | 미해소 | **수정** |
+| A14 | 미해소 | **수정** |
+| A15·A16·A17 | 미해소 | 미수정(남은 P1) |
+| A18 | 미해소 | **수정** |
+| A19 | 미해소 | **수정** |
+| A20~A38 (P2) | — | 이번 범위 아님 |
+
+### v0.1.7 검증 결과
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **238 tests, 0 failed, 0 skipped** (v0.1.6 199 + 39: ActionExecutor +7 · DispatchGate 8 · PreviewLeadPolicy 5 · SessionEndPolicy +1 · SessionStartPolicy 3 · StopMovePolicy 6 · UserPresentPolicy 4 · PairingStatusPolicy 5) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **46 tests OK** (34 + 12) |
+| `python3 -m unittest discover -s exec/tests` | **23 tests OK** (12 + 11) |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK — 차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 |
+| debug APK `aapt2` | versionCode 8 / 0.1.7 · 권한 v0.1.5 와 동일(SYSTEM_ALERT_WINDOW 없음) |
+| 실기기 SM_S928N | (릴리스 후 기록) |
+
 ## v0.1.6 — 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외) (2026-12-26 · 서명 배포)
 
 `work/dual-app-bug-hunt-2026-12-26/REPORT.md` 에서 확정된 `폰-에이전트-앱` 결함 7건을 전부 수정한 릴리스. `versionCode 7` · `versionName 0.1.6`. **SM_S928N 은 이 작업 환경에서 오프라인(`192.168.219.101:43125` 연결 불가)이라 실기기 `install -r`·QA 는 하지 못했고 빌드·CI·배포까지 검증했다.**

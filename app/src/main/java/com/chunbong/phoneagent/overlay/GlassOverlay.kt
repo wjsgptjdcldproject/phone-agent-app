@@ -14,18 +14,22 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.PreviewLeadPolicy
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.overlay.island.Easing
 import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.coroutines.resume
 
 /**
  * 「유리판」 — 터치 통과(`FLAG_NOT_TOUCHABLE`) 접근성 오버레이 창 1개.
  * 선행 시각화(리플·커서·배너·빛 테두리)만 그리고, 동작이 끝나면 페이드아웃 후 **창을 제거**한다(유휴 시 유리판 창 0개).
  * STOP 창은 별도 창(나중에 add → 위 z)이며 항상 터치 가능하다.
- * 리드타임 계산은 폰이 강제 — 이 View 의 애니메이션 진행이 아니라 첫 프레임 표시 시각이 기준이다.
+ * 리드타임 계산은 폰이 강제 — **첫 프레임이 실제로 커밋된 시각**(v0.1.7 A03)이 기준이다(요청 시각이 아니다).
  */
 class GlassOverlayView(context: Context) : View(context) {
     private val density: Float = context.resources.displayMetrics.density
@@ -47,16 +51,34 @@ class GlassOverlayView(context: Context) : View(context) {
     private var cursorFromY = 0f
     private var label = ""
     private var leadMs = Guardrails.LEAD_TIME_MS
+    /** 첫 프레임 커밋 시각(단조). 0 이면 아직 커밋 전 — 그 전에는 아무것도 그리지 않는다. */
     private var startedAt = 0L
+    private var committed = false
     private var running = false
 
+    /** 페이드아웃까지 끝났을 때(창 제거는 컨트롤러가 여유 시간 뒤에 한다). */
     var onFinished: (() -> Unit)? = null
+
+    /** 첫 프레임 커밋 직후 한 번 — 커밋 시각(단조 uptime ms)을 넘긴다. */
+    var onCommitted: ((Long) -> Unit)? = null
 
     private val frameCallback = Choreographer.FrameCallback {
         running = false
+        if (!committed) {
+            // v0.1.7 A03 — 이 프레임이 그려질 프레임이다. 이 시각부터 리드타임을 잰다.
+            committed = true
+            startedAt = SystemClock.uptimeMillis()
+            val cb = onCommitted
+            onCommitted = null
+            cb?.invoke(startedAt)
+        }
         invalidate()
         val elapsed = SystemClock.uptimeMillis() - startedAt
-        if (elapsed < leadMs + FADE_OUT_MS) scheduleFrame() else onFinished?.invoke()
+        if (elapsed < leadMs + FADE_OUT_MS) {
+            scheduleFrame()
+        } else {
+            onFinished?.invoke()
+        }
     }
 
     init {
@@ -73,14 +95,27 @@ class GlassOverlayView(context: Context) : View(context) {
         this.cursorFromX = fromX
         this.cursorFromY = fromY
         this.leadMs = leadMs
-        this.startedAt = SystemClock.uptimeMillis()
+        this.startedAt = 0L
+        this.committed = false
         invalidate()
         scheduleFrame()
+    }
+
+    /** 첫 프레임 커밋을 기다린다 — 커밋 전이면 커밋 콜백에서 깨어난다. */
+    suspend fun awaitFirstFrameCommit(): Long = suspendCancellableCoroutine { cont ->
+        if (committed) {
+            cont.resume(startedAt)
+        } else {
+            onCommitted = { t -> if (cont.isActive) cont.resume(t) }
+            cont.invokeOnCancellation { onCommitted = null }
+        }
     }
 
     fun stop() {
         running = false
         startedAt = 0L
+        committed = false
+        onCommitted = null
     }
 
     private fun scheduleFrame() {
@@ -160,6 +195,10 @@ class GlassOverlayView(context: Context) : View(context) {
 /**
  * 유리판 창 수명 관리 — 표시할 때만 `TYPE_ACCESSIBILITY_OVERLAY` 창을 add, 끝나면 remove(유휴 창 0).
  * `SYSTEM_ALERT_WINDOW` 미사용.
+ *
+ * v0.1.7 A03: `showAndAwaitCommit()` 이 **첫 프레임 커밋 시각**을 돌려준다(타임아웃·부착 실패면 null).
+ *  페이드아웃이 끝나도 창은 [PreviewLeadPolicy.WINDOW_HOLD_MS] 동안 붙여 두어, 실행 직전 「표시 유지」 확인이
+ *  느린 재확인(스크린샷 확인 캡처) 때문에 헛되이 실패하지 않게 한다. 이후 자동 제거(유휴 창 0).
  */
 class GlassOverlayController(private val service: AccessibilityService) {
     private val windowManager: WindowManager = service.getSystemService(WindowManager::class.java)
@@ -167,15 +206,24 @@ class GlassOverlayController(private val service: AccessibilityService) {
     private var attached = false
     private var lastCursorX = -1f
     private var lastCursorY = -1f
+    /** 자동 제거 예약 세대 — hide()·새 표시 때 이전 예약을 무효화한다. */
+    private var removeToken = 0
 
     val isShowing: Boolean get() = attached
 
     private fun ensureView(): GlassOverlayView {
         view?.let { return it }
         val v = GlassOverlayView(service)
-        v.onFinished = { removeWindow() }
+        v.onFinished = { scheduleAutoRemove() }
         view = v
         return v
+    }
+
+    /** 페이드아웃 완료 뒤 여유 시간([PreviewLeadPolicy.WINDOW_HOLD_MS]) 후 자동 제거. */
+    private fun scheduleAutoRemove() {
+        val v = view ?: return
+        val token = removeToken
+        v.postDelayed({ if (token == removeToken) removeWindow() }, PreviewLeadPolicy.WINDOW_HOLD_MS)
     }
 
     private fun addWindow(): Boolean {
@@ -212,6 +260,7 @@ class GlassOverlayController(private val service: AccessibilityService) {
     }
 
     private fun removeWindow() {
+        removeToken++
         val v = view ?: return
         v.stop()
         if (attached) {
@@ -221,9 +270,8 @@ class GlassOverlayController(private val service: AccessibilityService) {
     }
 
     /**
-     * 선행 시각화 첫 프레임을 표시한다(호출 시각 = 리드타임 시작).
-     * @param target 대상 노드 사각형(빛 테두리)
-     * @return 실제로 표시됐는지 — `addWindow()` 실패(토큰 무효·서비스 해제 중 등)면 false.
+     * 선행 시각화 첫 프레임을 표시한다.
+     * @return 실제로 창이 붙었는지 — `addWindow()` 실패(토큰 무효·서비스 해제 중 등)면 false.
      *   v0.1.6 PA-4: 컨트롤러의 preview 람다가 이 반환값을 그대로 돌려줘 "시각화 못 하면 탭 안 함"을 강제한다.
      */
     fun show(
@@ -242,6 +290,32 @@ class GlassOverlayController(private val service: AccessibilityService) {
         lastCursorX = tapX.toFloat()
         lastCursorY = tapY.toFloat()
         return true
+    }
+
+    /**
+     * v0.1.7 A03 — 창 부착 + **첫 프레임 커밋**까지 기다린다.
+     * @return 첫 프레임이 커밋된 단조 시각(uptime ms) · 부착 실패·커밋 타임아웃이면 null(창을 정리하고 거절).
+     */
+    suspend fun showAndAwaitCommit(
+        target: RectX,
+        tapX: Int,
+        tapY: Int,
+        label: String,
+        theme: ThemeModel,
+        leadMs: Long = Guardrails.LEAD_TIME_MS,
+    ): Long? {
+        if (!show(target, tapX, tapY, label, theme, leadMs)) return null
+        val v = view ?: run {
+            removeWindow()
+            return null
+        }
+        val commitAt = withTimeoutOrNull(PreviewLeadPolicy.COMMIT_TIMEOUT_MS) { v.awaitFirstFrameCommit() }
+        if (commitAt == null) {
+            Log.w(TAG, "first frame commit timeout (${PreviewLeadPolicy.COMMIT_TIMEOUT_MS}ms) — preview rejected")
+            removeWindow()
+            return null
+        }
+        return commitAt
     }
 
     /** 취소·STOP 시 즉시 제거. */

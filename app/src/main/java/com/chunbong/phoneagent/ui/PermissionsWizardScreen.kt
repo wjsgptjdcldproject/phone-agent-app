@@ -245,7 +245,8 @@ fun PermissionsWizardScreen(
                     OutlinedButton(onClick = { showPicker = true }) { Text("허용 앱 고르기 (${settings.allowlist.size})") }
                 }
                 Text(
-                    "페어링 상태: ${if (paired) "완료" else "미완료"} · 리플 체험은 에이전트를 켠 뒤 메인 PC에서 첫 동작을 보내면 0.25초 선행 리플이 화면에 표시됩니다.",
+                    // v0.1.7 A14 — 저장만으로 「완료」라 하지 않는다: 등록 대기·인증 완료·재발급 필요 구분.
+                    "페어링 상태: ${if (paired) controller.pairingStatus().let { com.chunbong.phoneagent.core.PairingStatusPolicy.label(it, settings.bridgeHost) } else "미완료"} · 리플 체험은 에이전트를 켠 뒤 메인 PC에서 첫 동작을 보내면 0.25초 선행 리플이 화면에 표시됩니다.",
                     fontSize = 12.sp, color = if (paired) LocalAurora.current.upColor else LocalAurora.current.downColor,
                 )
             }

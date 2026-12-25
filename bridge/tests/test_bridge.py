@@ -746,5 +746,402 @@ class BridgeWebSocketFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.core.session.alive)
 
 
+class BridgeWaiterOwnershipTest(unittest.TestCase):
+    """v0.1.7 A10 — 대기 Future 소유권 확인(비대기 요청·시간 초과 정리가 다른 대기자를 지우지 않는다)."""
+
+    def test_cancel_wait_only_removes_matching_future(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                core = bridge.BridgeCore(Path(tmp), clock=FakeClock())
+                loop = asyncio.get_running_loop()
+                f1 = core.begin_wait("cw-1", loop)
+                self.assertTrue(core.has_pending("cw-1"))
+                core.cancel_wait("cw-1", object())  # 남의 Future → 유지
+                self.assertIs(core._pending["cw-1"], f1)
+                self.assertTrue(core.has_pending("cw-1"))
+                core.cancel_wait("cw-1", f1)         # 내 Future → 제거
+                self.assertNotIn("cw-1", core._pending)
+                self.assertFalse(core.has_pending("cw-1"))
+                self.assertFalse(core.has_pending("never"))
+
+        asyncio.run(run())
+
+
+class BridgeA10HttpTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.7 A10 — HTTP: 같은 id 의 비대기 요청이 기존 대기자를 제거하지 않고 409 로 거절된다."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("cd" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _post(self, body: dict) -> tuple:
+        data = json.dumps(body).encode("utf-8")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = (
+            "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"X-Phone-Agent-Token: {self.token}\r\nContent-Length: {len(data)}\r\n\r\n"
+        )
+        writer.write(head.encode("ascii") + data)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    async def test_non_wait_request_with_same_id_keeps_existing_waiter(self):
+        fut = self.core.begin_wait("shared-id", asyncio.get_running_loop())
+        self.assertIsNotNone(fut)
+        status, res = await self._post({"id": "shared-id", "method": "tap", "params": {"x": 1, "y": 1}})
+        self.assertEqual(409, status)
+        self.assertEqual("duplicate_id", res["error"]["message"])
+        self.assertIs(self.core._pending["shared-id"], fut)   # 대기자 유지(이전에는 cancel_wait 이 지웠다)
+        self.assertEqual(0, len(self.sent))                    # 폰으로 보내지도 않았다
+        reply = {"jsonrpc": "2.0", "id": "shared-id", "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+        self.assertTrue(self.core.deliver_phone_reply(reply))
+        got = await asyncio.wait_for(fut, timeout=2)
+        self.assertTrue(got["result"]["ok"])
+
+    async def test_normal_non_wait_request_still_accepted(self):
+        status, res = await self._post({"id": "plain-1", "method": "tap", "params": {"x": 1, "y": 1}})
+        self.assertEqual(202, status)
+        self.assertEqual("plain-1", res["id"])
+        self.assertEqual(1, len(self.sent))
+
+
+class BridgeA18HeartbeatTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.7 A18 — heartbeat 는 pong 수신을 실제 생존 증거로 본다(ping 송신 시각 갱신 금지)."""
+
+    class FakeWs:
+        def __init__(self):
+            self.closed = False
+            self.pings = []
+            self.closes = []
+
+        async def ping(self, payload=b"hb"):
+            self.pings.append(payload)
+
+        async def close(self, code=1000, reason=""):
+            self.closes.append((code, reason))
+            self.closed = True
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    async def test_no_pong_drops_session_even_though_ping_was_sent(self):
+        ws = self.FakeWs()
+        ok, reason = self.core.register_session("cd" * 32, "Galaxy", lambda t: None)
+        self.assertTrue(ok, reason)
+        session = self.core.session
+        session.ws = ws
+        server = bridge.BridgeServer(
+            self.core, Path(self.tmp.name) / "x.pem", Path(self.tmp.name) / "y.pem", "100.108.55.25", 8443,
+            heartbeat_seconds=0.02, pong_timeout_seconds=0.05,
+        )
+        task = asyncio.create_task(server._heartbeat_loop())
+        try:
+            await asyncio.sleep(0.2)
+            self.assertGreaterEqual(len(ws.pings), 1)        # ping 은 보냈다
+            self.assertIsNone(self.core.session)              # 그러나 pong 이 없어 세션은 끊겼다
+            self.assertFalse(session.alive)
+            self.assertTrue(any(c == 4001 for c, _ in ws.closes))
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_pong_matching_ping_keeps_session_alive_and_moves_last_seen(self):
+        core = self.core
+        ws = self.FakeWs()
+        ok, reason = core.register_session("cd" * 32, "Galaxy", lambda t: None)
+        self.assertTrue(ok, reason)
+        session = core.session
+        session.ws = ws
+
+        async def ping_and_pong(payload=b"hb"):
+            ws.pings.append(payload)
+            asyncio.get_running_loop().call_later(0.005, lambda p=payload: core.record_pong(session, p))
+
+        ws.ping = ping_and_pong  # type: ignore
+        server = bridge.BridgeServer(
+            core, Path(self.tmp.name) / "x.pem", Path(self.tmp.name) / "y.pem", "100.108.55.25", 8443,
+            heartbeat_seconds=0.02, pong_timeout_seconds=0.05,
+        )
+        before = session.last_seen
+        self.clock.advance(3)
+        task = asyncio.create_task(server._heartbeat_loop())
+        try:
+            await asyncio.sleep(0.2)
+            self.assertGreaterEqual(len(ws.pings), 1)
+            self.assertIs(core.session, session)              # pong 을 받았으니 유지
+            self.assertTrue(session.alive)
+            self.assertGreater(session.last_seen, before)     # last_seen 은 pong 수신 시각으로만 움직인다
+            self.assertIsNotNone(session.last_pong_at)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def test_record_pong_ignores_replaced_session(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                core = bridge.BridgeCore(Path(tmp), clock=FakeClock())
+                code, _ = core.new_pair_code()
+                core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+                ok, _ = core.register_session("cd" * 32, "Galaxy", lambda t: None)
+                self.assertTrue(ok)
+                old = core.session
+                ok2, r2 = core.register_session("cd" * 32, "Galaxy", lambda t: None, old_alive_probe=lambda: False)
+                self.assertTrue(ok2, r2)
+                self.assertIsNot(core.session, old)
+                frozen = old.last_seen
+                core.record_pong(old, b"hb")   # 교체된 옛 세션의 pong 는 무시
+                self.assertEqual(frozen, old.last_seen)
+                self.assertIsNone(old.last_pong_token)
+                # 현재 세션의 pong 는 기록된다
+                core.record_pong(core.session, b"tok")
+                self.assertEqual("tok", core.session.last_pong_token)
+
+        asyncio.run(run())
+
+
+class BridgeA18ReconnectProbeTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.7 A18 — 재연결 시 옛 세션에 탐침 ping → pong 이 와야 살아 있음으로 보고 새 연결을 거부한다."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        cert_path, key_path, _fp = bridge.ensure_self_signed_cert(Path(self.tmp.name) / "tls", bridge.BRIDGE_HOST)
+        self.server = bridge.BridgeServer(self.core, cert_path, key_path, "100.108.55.25", 0, 0)
+        self.server.reconnect_probe_timeout_seconds = 0.2
+        self._orig_tailnet = bridge.is_tailnet_ipv4
+        bridge.is_tailnet_ipv4 = lambda ip: True
+        self.ws_srv = await asyncio.start_server(self.server._handle_ws, host="127.0.0.1", port=0)
+        self.port = self.ws_srv.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        bridge.is_tailnet_ipv4 = self._orig_tailnet
+        self.ws_srv.close()
+        await self.ws_srv.wait_closed()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _client_frame(text: str) -> bytes:
+        data = text.encode("utf-8")
+        mask = b"\x12\x34\x56\x78"
+        n = len(data)
+        head = bytes([0x81, 0x80 | n]) if n < 126 else bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
+        return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+    @staticmethod
+    def _client_control(opcode: int, payload: bytes) -> bytes:
+        mask = b"\x21\x43\x65\x87"
+        n = len(payload)
+        return bytes([0x80 | opcode, 0x80 | n]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+    @staticmethod
+    async def _server_frame(reader) -> tuple:
+        head = await asyncio.wait_for(reader.readexactly(2), timeout=5)
+        opcode = head[0] & 0x0F
+        n = head[1] & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", await reader.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await reader.readexactly(8))[0]
+        payload = await reader.readexactly(n)
+        return opcode, payload
+
+    async def _connect(self):
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        writer.write(
+            b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        await writer.drain()
+        resp = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+        self.assertIn(b"101 Switching Protocols", resp)
+        return reader, writer
+
+    async def _hello(self, writer, code, token="ab" * 32):
+        hello = {"jsonrpc": "2.0", "id": "hello-1", "method": "hello",
+                 "params": {"version": 1, "token": token, "device": "Galaxy", "code": code}}
+        writer.write(self._client_frame(json.dumps(hello)))
+        await writer.drain()
+
+    async def test_pong_answer_marks_old_session_alive_and_new_connection_is_refused(self):
+        code, _ = self.core.new_pair_code()
+        reader1, writer1 = await self._connect()
+        reader2 = writer2 = None
+        try:
+            await self._hello(writer1, code)
+            op, _ack = await self._server_frame(reader1)
+            self.assertEqual(0x1, op)
+            first = self.core.session
+            self.assertIsNotNone(first)
+            reader2, writer2 = await self._connect()
+            await self._hello(writer2, code)
+            # 옛 소켓에 탐침 ping 이 간다
+            op1, p1 = await self._server_frame(reader1)
+            self.assertEqual(0x9, op1)
+            self.assertTrue(p1.startswith(b"probe-"))
+            # 옛 연결이 같은 payload 의 pong 을 돌려주면 → 살아 있음 → 새 연결 4001 old_session_alive
+            writer1.write(self._client_control(0xA, p1))
+            await writer1.drain()
+            op2, p2 = await self._server_frame(reader2)
+            self.assertEqual(0x8, op2)
+            self.assertEqual(4001, struct.unpack(">H", p2[:2])[0])
+            self.assertIs(self.core.session, first)
+        finally:
+            for w in (writer2, writer1):
+                if w is not None:
+                    w.close()
+                    await w.wait_closed()
+
+    async def test_no_pong_replaces_old_session_and_closes_old_socket(self):
+        code, _ = self.core.new_pair_code()
+        reader1, writer1 = await self._connect()
+        reader2 = writer2 = None
+        try:
+            await self._hello(writer1, code)
+            op, _ack = await self._server_frame(reader1)
+            self.assertEqual(0x1, op)
+            first = self.core.session
+            reader2, writer2 = await self._connect()
+            await self._hello(writer2, code)
+            op1, p1 = await self._server_frame(reader1)   # 탐침 ping — pong 을 주지 않는다
+            self.assertEqual(0x9, op1)
+            # 기한(0.2s) 뒤 교체 → 새 연결은 hello ack 를 받는다
+            op2, payload2 = await self._server_frame(reader2)
+            self.assertEqual(0x1, op2)
+            ack = json.loads(payload2.decode("utf-8"))
+            self.assertEqual("hello-1", ack["id"])
+            self.assertIsNot(self.core.session, first)
+            self.assertFalse(first.alive)
+            # 옛 소켓은 닫힌다(교체 close 4001 replaced)
+            op3, payload3 = await asyncio.wait_for(self._server_frame(reader1), timeout=5)
+            self.assertEqual(0x8, op3)
+            self.assertEqual(4001, struct.unpack(">H", payload3[:2])[0])
+        finally:
+            for w in (writer2, writer1):
+                if w is not None:
+                    w.close()
+                    await w.wait_closed()
+
+    async def test_replaced_session_waiters_fail_with_result_unknown(self):
+        code, _ = self.core.new_pair_code()
+        reader1, writer1 = await self._connect()
+        reader2 = writer2 = None
+        try:
+            await self._hello(writer1, code)
+            op, _ack = await self._server_frame(reader1)
+            self.assertEqual(0x1, op)
+            fut = self.core.begin_wait("inflight-1", asyncio.get_running_loop())
+            status, _res = self.core.submit_command("tap", {"x": 1, "y": 1}, req_id="inflight-1")
+            self.assertEqual(202, status)
+            op_env, _env = await self._server_frame(reader1)   # 폰으로 간 명령 봉투
+            self.assertEqual(0x1, op_env)
+            reader2, writer2 = await self._connect()
+            await self._hello(writer2, code)
+            op1, _p1 = await self._server_frame(reader1)       # 탐침 ping, pong 없음
+            self.assertEqual(0x9, op1)
+            got = await asyncio.wait_for(fut, timeout=5)       # 옛 대기자는 결과 불명으로 깨운다
+            self.assertEqual(bridge.RPC_ERR_RESULT_UNKNOWN, got["error"]["code"])
+            self.assertEqual("session_replaced", got["error"]["message"])
+            op2, _payload2 = await self._server_frame(reader2)
+            self.assertEqual(0x1, op2)                          # 새 세션 hello ack
+        finally:
+            for w in (writer2, writer1):
+                if w is not None:
+                    w.close()
+                    await w.wait_closed()
+
+
+class BridgeA14PairingEndpointTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.7 A14 — 실행 중인 인스턴스가 POST /pairing/new 로 1회용 페어 코드를 발급한다."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        cert_path, key_path, fp = bridge.ensure_self_signed_cert(Path(self.tmp.name) / "tls", bridge.BRIDGE_HOST)
+        self.fp = fp
+        self.server = bridge.BridgeServer(self.core, cert_path, key_path, "100.108.55.25", 8443, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _post(self, path: str, token=None) -> tuple:
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        headers = ["Host: 127.0.0.1", "Content-Length: 0"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        writer.write((f"POST {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    async def test_pairing_new_issues_a_useful_code_from_the_running_instance(self):
+        status, body = await self._post("/pairing/new", token=self.token)
+        self.assertEqual(200, status)
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.core.pair_code, body["code"])
+        self.assertEqual(6, len(body["code"]))
+        self.assertIn("phoneagent://pair?", body["uri"])
+        self.assertIn("code=" + body["code"], body["uri"])
+        self.assertIn("fp=" + self.fp, body["uri"])
+        self.assertEqual(int(self.clock() + bridge.PAIR_CODE_TTL_SECONDS), body["expires_at"])
+        # 이 코드는 지금 실행 중인 인스턴스의 상태로 실제 페어링된다(문서 순서: 서버 먼저 → 코드 발급)
+        ok, reason = self.core.complete_pairing(body["code"], "ab" * 32, "Galaxy", self.fp)
+        self.assertTrue(ok, reason)
+
+    async def test_pairing_new_requires_local_token(self):
+        status, body = await self._post("/pairing/new")
+        self.assertEqual(403, status)
+        status2, _ = await self._post("/pairing/new", token="0" * 64)
+        self.assertEqual(403, status2)
+        self.assertIsNone(self.core.pair_code)
+
+    def test_print_pairing_cli_is_sample_only_and_exits_nonzero(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = bridge.main(["--state-dir", str(Path(tmp) / "state"), "--print-pairing"])
+            self.assertEqual(2, rc)  # 출력 전용 코드는 실행 중 서버에 전달되지 않는다 → 견본으로만 표시
+            self.assertIn("SAMPLE ONLY", err.getvalue())
+            self.assertIn("phoneagent://pair?", out.getvalue())
+            self.assertIn("/pairing/new", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

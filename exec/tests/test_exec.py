@@ -150,6 +150,8 @@ class MockBridge(BaseHTTPRequestHandler):
     require_no_tunnel = True
     responded = {"ok": True}
     reply_id_override = None
+    # v0.1.7 A19 — 응답 종류 선택: accepted(202) | result_ok(200) | result_fail(200) | rpc_error(200) | no_id(200) | not_verified(200)
+    respond_kind = "accepted"
 
     def log_message(self, *args):
         return
@@ -165,12 +167,25 @@ class MockBridge(BaseHTTPRequestHandler):
         if not self.headers.get("X-Phone-Agent-Token"):
             self.send_response(403); self.end_headers(); return
         rid = MockBridge.reply_id_override or body["id"]
-        out = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}).encode("utf-8")
-        self.send_response(202)
+        kind = MockBridge.respond_kind
+        if kind == "result_ok":
+            status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+        elif kind == "not_verified":
+            status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "verified": False, "evidence": "gesture_completed", "error": ""}}
+        elif kind == "result_fail":
+            status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": False, "verified": False, "evidence": "", "error": "stopped"}}
+        elif kind == "rpc_error":
+            status, out = 200, {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal_error"}}
+        elif kind == "no_id":
+            status, out = 200, {"jsonrpc": "2.0", "result": {"ok": True, "verified": True}}
+        else:
+            status, out = 202, {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
+        payload = json.dumps(out).encode("utf-8")
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(out)
+        self.wfile.write(payload)
 
 
 class SendCommandTest(unittest.TestCase):
@@ -188,6 +203,7 @@ class SendCommandTest(unittest.TestCase):
     def setUp(self):
         MockBridge.seen_headers.clear()
         MockBridge.reply_id_override = None
+        MockBridge.respond_kind = "accepted"
 
     def test_wait_seconds_is_added_only_when_requested(self):
         env = pexec.build_envelope("tap", {"x": 1}, seq=1, now=1000.0, wait_seconds=8)
@@ -233,6 +249,131 @@ class SendCommandTest(unittest.TestCase):
         with self.assertRaises(pexec.ExecError):
             pexec.send_command(f"http://127.0.0.1:{self.port}", "ab" * 32, "shell", {"cmd": "id"})
         self.assertEqual(before, len(MockBridge.seen_headers))
+
+
+class EvaluateResponseTest(unittest.TestCase):
+    """v0.1.7 A19 — HTTP 200·202 여도 본문 오류·ok=false·미검증·id 누락이면 성공이 아니다."""
+
+    EID = "cmd-eval-1"
+
+    def test_202_is_accepted(self):
+        parsed = {"jsonrpc": "2.0", "id": self.EID, "result": {"accepted": True, "seq": 1, "command_id": self.EID}}
+        self.assertEqual((True, "accepted"), pexec.evaluate_response(202, parsed, self.EID))
+        # accepted=false 는 접수 실패
+        bad = {"jsonrpc": "2.0", "id": self.EID, "result": {"accepted": False}}
+        self.assertEqual((False, "not_accepted"), pexec.evaluate_response(202, bad, self.EID))
+
+    def test_200_success_requires_ok_and_verified_when_required(self):
+        good = {"jsonrpc": "2.0", "id": self.EID, "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+        self.assertEqual((True, "ok"), pexec.evaluate_response(200, good, self.EID, require_verified=True))
+        unverified = {"jsonrpc": "2.0", "id": self.EID, "result": {"ok": True, "verified": False, "evidence": "", "error": ""}}
+        self.assertEqual((False, "not_verified"), pexec.evaluate_response(200, unverified, self.EID, require_verified=True))
+        # 검증이 필요 없는 조회(tree 등)는 verified 없이도 ok=true 면 성공
+        self.assertTrue(pexec.evaluate_response(200, unverified, self.EID, require_verified=False)[0])
+
+    def test_200_rpc_error_or_ok_false_is_failure(self):
+        rpc_err = {"jsonrpc": "2.0", "id": self.EID, "error": {"code": -32603, "message": "internal_error"}}
+        self.assertEqual((False, "internal_error"), pexec.evaluate_response(200, rpc_err, self.EID))
+        failed = {"jsonrpc": "2.0", "id": self.EID, "result": {"ok": False, "verified": False, "error": "stopped"}}
+        self.assertEqual((False, "stopped"), pexec.evaluate_response(200, failed, self.EID, require_verified=True))
+        missing_result = {"jsonrpc": "2.0", "id": self.EID}
+        self.assertEqual((False, "missing_result"), pexec.evaluate_response(200, missing_result, self.EID))
+
+    def test_id_missing_or_mismatch_or_non_object_fails(self):
+        no_id = {"jsonrpc": "2.0", "result": {"ok": True, "verified": True}}
+        self.assertEqual((False, "response_mismatch"), pexec.evaluate_response(200, no_id, self.EID))
+        other = {"jsonrpc": "2.0", "id": "other", "result": {"ok": True, "verified": True}}
+        self.assertEqual((False, "response_mismatch"), pexec.evaluate_response(200, other, self.EID))
+        self.assertEqual((False, "invalid_response"), pexec.evaluate_response(200, "not json", self.EID))
+        self.assertEqual((False, "invalid_response"), pexec.evaluate_response(200, None, self.EID))
+
+    def test_non_success_http_status_and_network_errors_fail(self):
+        self.assertEqual((False, "result_unknown"), pexec.evaluate_response(0, {"error": "result_unknown", "detail": "x"}, self.EID))
+        send_failed = {"jsonrpc": "2.0", "id": self.EID, "error": {"code": -32001, "message": "send_failed"}}
+        self.assertEqual((False, "send_failed"), pexec.evaluate_response(502, send_failed, self.EID))
+        timeout = {"jsonrpc": "2.0", "id": self.EID, "error": {"code": -32003, "message": "result_unknown"}}
+        self.assertEqual((False, "result_unknown"), pexec.evaluate_response(504, timeout, self.EID))
+
+
+class MainExitCodeTest(unittest.TestCase):
+    """v0.1.7 A19 — 실행기 종료 코드: 200 본문 오류·ok=false 면 비영(1), 접수(202)·성공(200 ok)이면 0."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), MockBridge)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.token_file = Path(cls.tmp.name) / "local_token"
+        cls.token_file.write_text("ab" * 32, encoding="utf-8")
+        os.chmod(cls.token_file, 0o600)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        MockBridge.reply_id_override = None
+        MockBridge.respond_kind = "accepted"
+        os.environ[pexec.CALLER_ENV] = pexec.ALLOWED_CALLER
+
+    def tearDown(self):
+        os.environ.pop(pexec.CALLER_ENV, None)
+
+    def _run(self, method="tap"):
+        import contextlib
+        import io
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = pexec.main([
+                method, "x=1", "y=2",
+                "--base-url", f"http://127.0.0.1:{self.port}",
+                "--token-file", str(self.token_file),
+                "--wait", "1",
+            ])
+        return rc, json.loads(out.getvalue())
+
+    def test_202_accepted_exits_zero(self):
+        rc, out = self._run()
+        self.assertEqual(0, rc)
+        self.assertTrue(out["ok"])
+        self.assertEqual("accepted", out["detail"])
+
+    def test_200_ok_verified_exits_zero(self):
+        MockBridge.respond_kind = "result_ok"
+        rc, out = self._run()
+        self.assertEqual(0, rc)
+        self.assertEqual("ok", out["detail"])
+
+    def test_200_rpc_error_exits_nonzero(self):
+        MockBridge.respond_kind = "rpc_error"
+        rc, out = self._run()
+        self.assertEqual(1, rc)
+        self.assertEqual("internal_error", out["detail"])
+
+    def test_200_ok_false_exits_nonzero(self):
+        MockBridge.respond_kind = "result_fail"
+        rc, out = self._run()
+        self.assertEqual(1, rc)
+        self.assertEqual("stopped", out["detail"])
+
+    def test_200_unverified_action_exits_nonzero(self):
+        MockBridge.respond_kind = "not_verified"
+        rc, out = self._run("tap")
+        self.assertEqual(1, rc)
+        self.assertEqual("not_verified", out["detail"])
+        # 검증이 필요 없는 조회 메서드는 verified=false 여도 ok=true 면 성공
+        rc2, out2 = self._run("tree")
+        self.assertEqual(0, rc2)
+
+    def test_200_missing_id_exits_nonzero(self):
+        MockBridge.respond_kind = "no_id"
+        rc, out = self._run()
+        self.assertEqual(1, rc)
+        self.assertEqual("response_mismatch", out["detail"])
 
 
 if __name__ == "__main__":

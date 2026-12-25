@@ -22,9 +22,13 @@ import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
 import com.chunbong.phoneagent.core.ConfirmScreenPolicy
 import com.chunbong.phoneagent.core.ConfirmWatchPolicy
+import com.chunbong.phoneagent.core.DispatchGate
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.KeepScreenOnPolicy
 import com.chunbong.phoneagent.core.ObservationActivity
+import com.chunbong.phoneagent.core.PairingState
+import com.chunbong.phoneagent.core.PairingStatusPolicy
+import com.chunbong.phoneagent.core.PreviewLeadPolicy
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.RpcError
@@ -32,7 +36,10 @@ import com.chunbong.phoneagent.core.RpcRequest
 import com.chunbong.phoneagent.core.RpcResponse
 import com.chunbong.phoneagent.core.ScreenOnPolicy
 import com.chunbong.phoneagent.core.SessionEndPolicy
+import com.chunbong.phoneagent.core.SessionStartPolicy
+import com.chunbong.phoneagent.core.StopMovePolicy
 import com.chunbong.phoneagent.core.StopReason
+import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeTarget
 import com.chunbong.phoneagent.engine.PreparedAction
@@ -62,6 +69,7 @@ import com.chunbong.phoneagent.security.KeystoreVault
 import com.chunbong.phoneagent.security.KillSwitch
 import com.chunbong.phoneagent.security.RateLimiter
 import com.chunbong.phoneagent.security.ScreenGuard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -117,6 +126,10 @@ class AgentController(private val context: Context) {
     private var confirmWatchJob: Job? = null
     @Volatile
     private var lastForegroundPackage: String? = null
+    /** v0.1.7 A02 — ON 실패(예: STOP 창 부착 실패) 시 홈 화면에 보여 줄 오류 문구. */
+    @Volatile
+    var lastTurnOnError: String? = null
+        private set
 
     val state: AgentState get() = stateMachine.state
 
@@ -180,7 +193,10 @@ class AgentController(private val context: Context) {
             plannerProvider = { service.stopSnapPlanner() },
             onStop = { stopFromOverlay() },
             colorProvider = { com.chunbong.phoneagent.ui.AuroraLooks.byId(themeRepository.load().lookId).down.toInt() },
-        )
+        ).also { sw ->
+            // v0.1.7 A02 — STOP 창이 예기치 않게 떨어지면(부착 성공 뒤 강제 제거 등) ON 세션을 유지하지 않는다.
+            sw.onUnexpectedDetach = { onStopWindowLost() }
+        }
         island = IslandOverlayController(service) { themeRepository.load().islandConfig() }
         service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g)) }
         executor = ActionExecutor(
@@ -239,7 +255,7 @@ class AgentController(private val context: Context) {
     private fun isLandscape(g: ScreenGeometry): Boolean = com.chunbong.phoneagent.overlay.island.IslandGeometry.isLandscape(g.screenW, g.screenH)
 
     // ------------------------------------------------------------ ON/OFF (폰 스위치)
-    /** 폰 스위치 — ON 은 서비스·페어링이 준비됐을 때만. OFF 는 언제나 가능. */
+    /** 폰 스위치 — ON 은 서비스·페어링이 준비됐고 STOP 창이 실제로 붙었을 때만. OFF 는 언제나 가능. */
     fun setAgentOn(on: Boolean): Boolean {
         if (!on) {
             // v0.1.6 PA-5 — 「에이전트 끄기」도 STOP 과 같은 규칙으로 진행 중 동작 세대를 무효화한다(리드타임 도중 제스처 0).
@@ -247,6 +263,7 @@ class AgentController(private val context: Context) {
             stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
             teardownSession()
             settingsStore.update { it.copy(agentOn = false) }
+            lastTurnOnError = null
             notifyState()
             return true
         }
@@ -259,20 +276,55 @@ class AgentController(private val context: Context) {
         stateMachine.onEvent(AgentEvent.PHONE_TURN_ON)
         settingsStore.update { it.copy(agentOn = true) }
         stateMachine.markActivity()
-        if (state == AgentState.ARMED) resumeSession(svc)
+        if (state == AgentState.ARMED && !resumeSession(svc)) {
+            // v0.1.7 A02 — STOP 창 부착 실패: ON 롤백 + 오류 표시.
+            lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+            abortSessionToOff()
+            return false
+        }
+        lastTurnOnError = null
         notifyState()
         return true
     }
 
-    private fun resumeSession(svcArg: AgentAccessibilityService? = null) {
-        val svc = svcArg ?: service ?: return
-        AgentForegroundService.start(context)
+    /**
+     * v0.1.7 A02 — STOP 창 부착 실패 시 ON 롤백(세대 무효화 · 상태 OFF · 세션 정리 · agentOn=false).
+     */
+    private fun abortSessionToOff() {
+        SessionEndPolicy.invalidateInFlight(killSwitch)
+        stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
+        teardownSession()
+        settingsStore.update { it.copy(agentOn = false) }
+        notifyState()
+    }
+
+    /**
+     * v0.1.7 A02 — STOP 창이 **실제로 부착됐을 때만** 세션을 개시한다.
+     * @return STOP 창 부착 + 서비스 생존 확인 성공 여부. false 면 호출자가 ON 을 롤백한다.
+     */
+    private fun resumeSession(svcArg: AgentAccessibilityService? = null): Boolean {
+        val svc = svcArg ?: service ?: return false
         svc.refreshGeometry()
         svc.lastGeometry?.let { g ->
             island?.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g))
         }
-        stopWindow?.show()
+        val stopAttached = stopWindow?.show() ?: false
+        if (!SessionStartPolicy.mayKeepSessionOn(stopAttached, svc.isUsable())) {
+            Log.w(TAG, "resumeSession — STOP 창 부착 실패: ON 세션을 시작하지 않는다(stopAttached=$stopAttached usable=${svc.isUsable()})")
+            return false
+        }
+        AgentForegroundService.start(context)
         connectWss()
+        return true
+    }
+
+    /** v0.1.7 A02 — STOP 창이 예기치 않게 떨어졌다: 세션을 정리하고 오류를 남긴다. */
+    private fun onStopWindowLost() {
+        Log.w(TAG, "STOP 창 예기치 않은 detach — 세션 정리(state=$state)")
+        lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+        if (state != AgentState.OFF) {
+            stopAll(notifyIsland = false)
+        }
     }
 
     private fun teardownSession() {
@@ -313,6 +365,8 @@ class AgentController(private val context: Context) {
                             replayGuard.reset()
                             // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
                             clearPendingPairCode()
+                            // v0.1.7 A14 — 서버 hello 인증 성공을 「인증 완료」로 기록한다.
+                            setPairVerified(true)
                         }
                         notifyState()
                     }
@@ -435,6 +489,8 @@ class AgentController(private val context: Context) {
     }
 
     private fun onScreenOff() {
+        // v0.1.7 A01 — 화면 꺼짐도 진행 중 동작을 즉시 무효화한다(재검사 도중 캡처 콜백이 돌아와도 실행 0).
+        SessionEndPolicy.abortInFlight(killSwitch)
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
         pendingConfirmAction = null
@@ -452,8 +508,16 @@ class AgentController(private val context: Context) {
         //  v0.1.5 는 ARMED 를 먼저 검사해 잠금화면에서도 resumeSession()(STOP 창 + FLAG_KEEP_SCREEN_ON + WSS)을
         //  실행하고 LOCKED 이벤트를 영원히 보내지 않았다 → 잠금화면에서 화면이 꺼지지 않고 PAUSED_LOCKED 도달 불가.
         when (ScreenOnPolicy.afterScreenOn(state, isKeyguardLocked())) {
-            ScreenOnPolicy.Action.LOCK -> stateMachine.onEvent(AgentEvent.LOCKED)
-            ScreenOnPolicy.Action.RESUME -> resumeSession()
+            ScreenOnPolicy.Action.LOCK -> {
+                // v0.1.7 A01 — 잠금 전이도 진행 중 동작을 무효화.
+                SessionEndPolicy.abortInFlight(killSwitch)
+                stateMachine.onEvent(AgentEvent.LOCKED)
+            }
+            ScreenOnPolicy.Action.RESUME -> if (!resumeSession()) {
+                // v0.1.7 A02 — STOP 창 부착 실패: ON 롤백 + 오류 표시.
+                lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+                abortSessionToOff()
+            }
             ScreenOnPolicy.Action.NONE -> Unit
         }
         notifyState()
@@ -461,8 +525,15 @@ class AgentController(private val context: Context) {
 
     private fun onUserPresent() {
         if (isKeyguardLocked()) return
+        val before = state
         stateMachine.onEvent(AgentEvent.UNLOCKED)
-        if (state == AgentState.ARMED && service != null) resumeSession()
+        // v0.1.7 A08 — 잠금 대기 → ARMED 로 올라온 그 한 번에만 세션을 재개한다(중복 재연결 0).
+        if (UserPresentPolicy.shouldResume(before, state) && service != null) {
+            if (!resumeSession()) {
+                lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+                abortSessionToOff()
+            }
+        }
         notifyState()
     }
 
@@ -475,6 +546,8 @@ class AgentController(private val context: Context) {
         savePairToken(token)
         // 1회용 페어 코드는 hello 첫 프레임에 싣는다 — 인증되면 폰에서도 지운다.
         savePendingPairCode(payload.code, payload.expiresAtSec)
+        // v0.1.7 A14 — 새로 페어링했으면 서버 인증은 아직이다(등록 대기).
+        setPairVerified(false)
         settingsStore.update {
             it.copy(bridgeHost = payload.host, bridgePort = payload.port, pinnedSha256 = payload.fingerprintSha256.lowercase())
         }
@@ -530,6 +603,29 @@ class AgentController(private val context: Context) {
 
     fun isPaired(): Boolean = !settingsStore.get().pinnedSha256.isEmpty() && loadPairToken() != null
 
+    /** v0.1.7 A14 — 서버 hello 인증까지 통과했는가(폰 로컬 저장만으로 「완료」라 하지 않는다). */
+    fun isPairVerified(): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PAIR_VERIFIED, false)
+
+    private fun setPairVerified(verified: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_PAIR_VERIFIED, verified).apply()
+    }
+
+    /** 만료 전 1회용 페어 코드가 아직 남아 있는가(상태 표시 전용 — 지우지 않는다). */
+    private fun hasValidPendingPairCode(nowSec: Long): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_PAIR_CODE, null) == null) return false
+        return prefs.getLong(KEY_PAIR_CODE_EXP, 0L) > nowSec
+    }
+
+    /** v0.1.7 A14 — 페어링 진행 상태: 미완료 · 등록 대기 · 인증 완료 · 재발급 필요. */
+    fun pairingStatus(nowSec: Long = System.currentTimeMillis() / 1000L): PairingState =
+        PairingStatusPolicy.resolve(
+            hasCredentials = isPaired(),
+            verified = isPairVerified(),
+            pendingCodeValid = hasValidPendingPairCode(nowSec),
+        )
+
     /**
      * v0.1.5 — 페어링 해제(초기화). QA 브리지·서버 교체 시 앱 데이터 삭제 없이 다시 페어링할 수 있게 한다.
      *  · 지문 고정(pinnedSha256) · 페어 토큰(Keystore 암호화) · 1회용 페어 코드 삭제
@@ -552,6 +648,7 @@ class AgentController(private val context: Context) {
             .remove(KEY_PAIR_TOKEN)
             .remove(KEY_PAIR_CODE)
             .remove(KEY_PAIR_CODE_EXP)
+            .remove(KEY_PAIR_VERIFIED)
             .apply()
         settingsStore.update {
             it.copy(
@@ -623,7 +720,16 @@ class AgentController(private val context: Context) {
         pendingConfirmAction = null
         if (action != null) {
             scope.launch {
-                val resp = runExternalAction(action)
+                // v0.1.7 A13 — 승인 뒤 실행 경로도 일반 경로(handleFrame)와 같은 예외 복구로 감싼다.
+                val resp = try {
+                    runExternalAction(action)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w(TAG, "approved action failed", t)
+                    recoverAfterInternalError()
+                    Protocol.error(action.commandId, Protocol.Errors.INTERNAL_ERROR, "internal_error")
+                }
                 if (resp != null) wss?.send(Protocol.encodeResponse(resp))
             }
         }
@@ -988,23 +1094,27 @@ class AgentController(private val context: Context) {
                         bufferPx = Guardrails.STOP_BUFFER_DP * density,
                     )
                     when (decision) {
-                        is SnapDecision.CancelAction -> return@run false
-                        is SnapDecision.MoveTo -> suspendUntilMoved(stopWin, decision.position, decision.animateMs)
+                        is SnapDecision.CancelAction -> return@run null
+                        is SnapDecision.MoveTo -> {
+                            // v0.1.7 A07 — 복귀 예약 취소·대기 교체·미도착/타임아웃이면 동작을 거절한다(탭 0).
+                            if (!suspendUntilMoved(stopWin, decision.position, decision.animateMs)) return@run null
+                        }
                         else -> Unit
                     }
                 }
                 val theme = themeRepository.load()
                 // v0.1.6 PA-4 — "시각화 못 하면 탭 안 함" 불변식: glass 가 없거나 addWindow 가 실패하면 false 를
                 //  그대로 돌려줘 ActionExecutor 가 preview_failed 로 중단하게 한다(v0.1.5 는 무조건 true).
-                val shown = glass?.show(
+                // v0.1.7 A03 — 창 부착 + **첫 프레임 커밋**까지 기다려 그 커밋 시각을 리드타임 시작으로 넘긴다.
+                //  부착 실패·커밋 타임아웃이면 null → preview_failed(탭 0).
+                glass?.showAndAwaitCommit(
                     target = prepared.targetRect,
                     tapX = prepared.x,
                     tapY = prepared.y,
                     label = bannerLabel(prepared.appLabel, prepared.kind),
                     theme = theme,
                     leadMs = Guardrails.LEAD_TIME_MS,
-                ) ?: false
-                shown
+                ) ?: return@run null
             },
             recheck = {
                 if (!isInteractive() || isKeyguardLocked()) return@run StopReason.SCREEN_OFF
@@ -1028,7 +1138,20 @@ class AgentController(private val context: Context) {
             postVerify = {
                 state == AgentState.VERIFYING
             },
+            // v0.1.7 A01 — 마지막 suspend(재확인) 뒤 메인 스레드에서 세대·상태·서비스·화면·표시 유지를 한 번에 재확인.
+            beforeDispatch = {
+                DispatchGate.decide(
+                    generationCurrent = killSwitch.isCurrent(generation),
+                    state = state,
+                    serviceSame = service === svc,
+                    screenInteractive = isInteractive(),
+                    keyguardLocked = isKeyguardLocked(),
+                    previewVisible = glass?.isShowing == true,
+                )
+            },
         )
+        // v0.1.7 A03 — 동작 뒤 유리판 정리(자동 제거보다 먼저 확실히 내린다).
+        glass?.hide()
 
         val payload = buildJsonObject {
             put("ok", JsonPrimitive(result.ok))
@@ -1040,12 +1163,16 @@ class AgentController(private val context: Context) {
         return Protocol.ok(prepared.commandId, payload)
     }
 
-    private suspend fun suspendUntilMoved(stopWin: StopWindowController, pos: StopPosition, animateMs: Int) {
-        suspendCancellableCoroutine<Unit> { cont ->
-            stopWin.moveTo(pos, animateMs) {
-                if (cont.isActive) cont.resume(Unit)
+    /** v0.1.7 A07 — STOP 스냅 이동 완료를 기다린다. 도착·제한 시간 초과·대기 취소(미도착)면 false. */
+    private suspend fun suspendUntilMoved(stopWin: StopWindowController, pos: StopPosition, animateMs: Int): Boolean {
+        val arrived = withTimeoutOrNull(StopMovePolicy.waitTimeoutMs(animateMs)) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                stopWin.moveTo(pos, animateMs) { ok ->
+                    if (cont.isActive) cont.resume(ok)
+                }
             }
-        }
+        } ?: false
+        return StopMovePolicy.mayDispatchAfterMove(arrived)
     }
 
     private fun onActionEvent(event: ActionEvent) {
@@ -1185,6 +1312,8 @@ class AgentController(private val context: Context) {
         private const val KEY_PAIR_TOKEN = "pair_token_enc_v1"
         private const val KEY_PAIR_CODE = "pending_pair_code_enc_v1"
         private const val KEY_PAIR_CODE_EXP = "pending_pair_code_exp_v1"
+        /** v0.1.7 A14 — 서버 hello 인증 성공 여부. */
+        private const val KEY_PAIR_VERIFIED = "pair_verified_v1"
         private const val ALIAS_TOKEN = "phone_agent_pair_token_key"
         /** 카드 펼침 예상 높이 계산용 최대 행 수(§13-3 최근 액션 3줄). */
         private const val CARD_PREDICTED_ROWS = 3

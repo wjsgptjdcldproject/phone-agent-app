@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AppSettings
+import com.chunbong.phoneagent.core.PairingState
+import com.chunbong.phoneagent.core.PairingStatusPolicy
 import com.chunbong.phoneagent.core.PermissionSnapshot
 import com.chunbong.phoneagent.overlay.island.ActionPhrases
 import com.chunbong.phoneagent.service.AgentAccessibilityService
@@ -195,7 +197,8 @@ fun HomeScreen(
                     val turningOn = isOff
                     if (turningOn) {
                         val ok = controller.setAgentOn(true)
-                        message = if (ok) null else "접근성 서비스와 QR 페어링을 먼저 마쳐 주세요"
+                        // v0.1.7 A02 — STOP 창 부착 실패 같은 구체 사유가 있으면 그 문구를 보여 준다.
+                        message = if (ok) null else (controller.lastTurnOnError ?: "접근성 서비스와 QR 페어링을 먼저 마쳐 주세요")
                         if (ok) onSettingsChanged(controller.settingsStore.get())
                     } else {
                         controller.setAgentOn(false)
@@ -241,7 +244,17 @@ fun HomeScreen(
                 },
                 if (controller.linkState == com.chunbong.phoneagent.net.ReverseWssClient.LinkState.AUTHENTICATED) look.accent2Color else look.ink2Color,
             )
-            StatusRow("페어링", if (controller.isPaired()) "지문 고정 완료 · ${settings.bridgeHost}" else "미완료 — QR 또는 수동 코드", if (controller.isPaired()) look.upColor else look.accent4Color)
+            // v0.1.7 A14 — 등록 대기·인증 완료·재발급 필요·미완료를 나눠 보여 준다.
+            val pairState = controller.pairingStatus()
+            StatusRow(
+                "페어링",
+                PairingStatusPolicy.label(pairState, settings.bridgeHost),
+                when (pairState) {
+                    PairingState.VERIFIED -> look.upColor
+                    PairingState.CODE_EXPIRED -> look.downColor
+                    PairingState.AWAITING_VERIFY, PairingState.UNPAIRED -> look.accent4Color
+                },
+            )
             StatusRow("자동 OFF", "${settings.autoOffMinutes}분 무동작", look.inkColor)
             StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)", look.inkColor)
         }

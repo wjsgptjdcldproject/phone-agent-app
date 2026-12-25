@@ -52,6 +52,9 @@ AUTH_LOCKOUT_SECONDS = 300
 HANDSHAKE_TIMEOUT_SECONDS = 10.0
 MAX_COMMAND_TTL_SECONDS = 30.0
 MAX_WAIT_SECONDS = 30.0
+# v0.1.7 A18 — heartbeat ping 에 대한 pong 수신 기한 · 재연결 전 옛 세션 생존 탐침 기한
+PONG_TIMEOUT_SECONDS = 10.0
+RECONNECT_PROBE_TIMEOUT_SECONDS = 2.0
 # JSON-RPC 애플리케이션 오류 대역(로컬 API 응답)
 RPC_ERR_PHONE_NOT_CONNECTED = -32000
 RPC_ERR_SEND_FAILED = -32001
@@ -168,6 +171,13 @@ class ActiveSession:
     sender: Callable[[str], Any]
     last_seen: float
     alive: bool = True
+    # v0.1.7 A18 — 실제 생존 확인(pong) 기반 필드
+    ws: Any = None
+    pending_pings: Any = dataclasses.field(default_factory=set)
+    last_pong_token: Optional[str] = None
+    last_pong_at: Optional[float] = None
+    probe_token: Optional[str] = None
+    probe_future: Any = None
 
     def send(self, text: str) -> Any:
         """전송한다. sender 의 반환값을 그대로 돌려준다 — 비동기 전송(send_text 태스크)이면 그 awaitable 이라
@@ -197,6 +207,8 @@ class BridgeCore:
         self._locked_until: float = 0.0
         self._next_seq: int = 0
         self._pending: Dict[str, asyncio.Future] = {}
+        # v0.1.7 A18 — 대기 Future 를 만든(전송한) 세션 소유자. 세션 교체 시 옛 대기자를 결과 불명으로 깨우기 위함.
+        self._pending_owner: Dict[str, str] = {}
         self.forwarded_commands = 0  # 테스트용 카운터
         self.rejected_requests = 0
         self._load_core_state()
@@ -389,6 +401,9 @@ class BridgeCore:
         self._next_seq += 1
         seq = self._next_seq
         command_id = req_id or uuid.uuid4().hex
+        # v0.1.7 A18 — 이 명령을 기다리는 대기자가 있으면 어느 세션의 것인지 기록한다.
+        if str(command_id) in self._pending:
+            self._pending_owner[str(command_id)] = sess.session_id
         envelope = {
             "jsonrpc": "2.0",
             "id": command_id,
@@ -426,8 +441,48 @@ class BridgeCore:
         # 이 명령을 기다리는 로컬 호출자가 있으면 타임아웃(504 result_unknown)까지 기다리지 않고 send_failed 로 깨운다.
         self.fail_wait(command_id, RPC_ERR_SEND_FAILED, "send_failed")
 
+    def record_pong(self, session: "ActiveSession", payload: Any) -> None:
+        """v0.1.7 A18 — pong 수신 = **실제 생존 증거**.
+
+        이전에는 heartbeat 가 ping 을 '보낸' 시각으로 last_seen 을 갱신해, 응답 없는(frozen) 소켓도 살아 있다고 봤다.
+        지금은 pong 을 받았을 때만 last_seen 을 옮긴다. 같은 토큰의 생존 탐침 대기자(probe_future)도 깨운다.
+        교체된 옛 세션의 pong 는 무시한다.
+        """
+        if self.session is not session or not session.alive:
+            return
+        now = self.clock()
+        session.last_seen = now
+        session.last_pong_at = now
+        token = payload.decode("utf-8", errors="replace") if isinstance(payload, (bytes, bytearray)) else str(payload)
+        session.last_pong_token = token
+        try:
+            session.pending_pings.discard(token)  # 이 ping 에 대한 pong 이 왔다
+        except Exception:
+            pass
+        fut = session.probe_future
+        if fut is not None and not fut.done() and session.probe_token == token:
+            fut.set_result(True)
+
+    def has_pending(self, command_id: str) -> bool:
+        """v0.1.7 A10 — 이 id 로 지금 응답을 기다리는 호출자가 있는가."""
+        fut = self._pending.get(str(command_id))
+        return fut is not None and not fut.done()
+
+    def fail_pending_for_session(self, session_id: str, code: int, message: str) -> int:
+        """v0.1.7 A18 — 세션이 교체됐을 때 그 세션의 명령을 기다리던 호출자를 결과 불명으로 깨운다(남은 대기 0)."""
+        owners = [cid for cid, owner in self._pending_owner.items() if owner == session_id]
+        count = 0
+        for cid in owners:
+            self._pending_owner.pop(cid, None)
+            fut = self._pending.pop(cid, None)
+            if fut is not None and not fut.done():
+                fut.set_result(rpc_error(cid, code, message))
+                count += 1
+        return count
+
     def fail_wait(self, command_id: str, code: int, message: str) -> bool:
         """대기 중인 호출자에게 JSON-RPC 오류 응답을 즉시 넘긴다(없으면 False)."""
+        self._pending_owner.pop(str(command_id), None)
         fut = self._pending.pop(str(command_id), None)
         if fut is None or fut.done():
             return False
@@ -449,14 +504,23 @@ class BridgeCore:
         self._pending[key] = fut
         return fut
 
-    def cancel_wait(self, command_id: str) -> None:
-        self._pending.pop(str(command_id), None)
+    def cancel_wait(self, command_id: str, fut: Optional[asyncio.Future] = None) -> None:
+        """대기 제거. fut 를 주면 **그 Future 가 아직 그 자리의 주인일 때만** 지운다(v0.1.7 A10).
+
+        이전에는 시간 초과 정리·실패 정리가 Future 소유자를 확인하지 않아, 같은 id 의 다른 호출자 대기를 지울 수 있었다.
+        """
+        key = str(command_id)
+        if fut is not None and self._pending.get(key) is not fut:
+            return
+        self._pending.pop(key, None)
+        self._pending_owner.pop(key, None)
 
     def deliver_phone_reply(self, reply: Dict[str, Any]) -> bool:
         """폰이 보낸 JSON-RPC 응답을 기다리던 Future 에 넘긴다. 해당 id 대기자가 없으면 False."""
         rid = reply.get("id") if isinstance(reply, dict) else None
         if rid is None:
             return False
+        self._pending_owner.pop(str(rid), None)
         fut = self._pending.pop(str(rid), None)
         if fut is None or fut.done():
             return False
@@ -578,6 +642,8 @@ class MinimalWebSocket:
         self.reader = reader
         self.writer = writer
         self.closed = False
+        # v0.1.7 A18 — 수신한 pong(제어 프레임 0xA)을 서버에 알린다(이전에는 버렸다 → 실제 생존 확인 불가).
+        self.on_pong: Optional[Callable[[bytes], None]] = None
 
     @staticmethod
     def accept_key(key: str) -> str:
@@ -653,6 +719,11 @@ class MinimalWebSocket:
                 await self._send(0xA, data)
                 continue
             if opcode == 0xA:  # pong
+                if self.on_pong is not None:
+                    try:
+                        self.on_pong(data)
+                    except Exception:
+                        pass
                 continue
             if opcode in (0x1, 0x2):
                 return data.decode("utf-8", errors="replace")
@@ -670,8 +741,8 @@ class MinimalWebSocket:
             raise WebSocketClosed("frame too large")
         await self._send(0x1, data)
 
-    async def ping(self) -> None:
-        await self._send(0x9, b"hb")
+    async def ping(self, payload: bytes = b"hb") -> None:
+        await self._send(0x9, payload)
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         if self.closed:
@@ -691,13 +762,28 @@ class MinimalWebSocket:
 class BridgeServer:
     """WSS(아웃바운드 폰 연결 수용) + 로컬 127.0.0.1 HTTP API."""
 
-    def __init__(self, core: BridgeCore, cert_path: Path, key_path: Path, bind_host: str, port: int, local_port: int = 18765):
+    def __init__(
+        self,
+        core: BridgeCore,
+        cert_path: Path,
+        key_path: Path,
+        bind_host: str,
+        port: int,
+        local_port: int = 18765,
+        heartbeat_seconds: float = HEARTBEAT_SECONDS,
+        pong_timeout_seconds: float = PONG_TIMEOUT_SECONDS,
+        reconnect_probe_timeout_seconds: float = RECONNECT_PROBE_TIMEOUT_SECONDS,
+    ):
         self.core = core
         self.cert_path = cert_path
         self.key_path = key_path
         self.bind_host = bind_host
         self.port = port
         self.local_port = local_port
+        # v0.1.7 A18 — heartbeat·pong 기한·재연결 생존 탐침 기한(테스트에서 짧게 주입 가능)
+        self.heartbeat_seconds = heartbeat_seconds
+        self.pong_timeout_seconds = pong_timeout_seconds
+        self.reconnect_probe_timeout_seconds = reconnect_probe_timeout_seconds
         self.ssl_ctx: Optional[ssl.SSLContext] = None
         self._ws_server: Optional[asyncio.AbstractServer] = None
         self._http_server: Optional[asyncio.AbstractServer] = None
@@ -727,16 +813,75 @@ class BridgeServer:
             self.core.unregister_session(self.core.session.session_id)
 
     async def _heartbeat_loop(self) -> None:
+        """v0.1.7 A18 — heartbeat: ping 을 보내고 **pong 을 받았을 때만** 살아 있다고 본다.
+
+        이전에는 `await ws.ping(); sess.last_seen = clock()` — ping 을 보내기만 해도 last_seen 을 갱신해서
+        응답이 멈춘(frozen) 소켓도 살아 있는 것으로 판별했다. 지금은:
+          · ping 에 식별 토큰을 실어 보내고
+          · [pong_timeout_seconds] 안에 그 토큰의 pong(record_pong)을 받지 못하면 세션을 무효화하고 소켓을 닫는다.
+          · last_seen 은 pong(또는 폰 메시지) 수신 시각으로만 움직인다.
+        """
         while True:
-            await asyncio.sleep(HEARTBEAT_SECONDS)
+            await asyncio.sleep(self.heartbeat_seconds)
             sess = self.core.session
-            ws = getattr(sess, "ws", None) if sess else None
-            if sess and sess.alive and ws is not None:
-                try:
-                    await ws.ping()
-                    sess.last_seen = self.core.clock()
-                except Exception:
-                    self.core.unregister_session(sess.session_id)
+            ws = sess.ws if sess else None
+            if not (sess and sess.alive and ws is not None):
+                continue
+            token = uuid.uuid4().hex
+            sess.pending_pings.add(token)
+            try:
+                await ws.ping(token.encode("utf-8"))
+            except Exception:
+                self.core.unregister_session(sess.session_id)
+                continue
+            asyncio.create_task(self._verify_pong(sess, token))
+
+    async def _verify_pong(self, sess: ActiveSession, token: str) -> None:
+        await asyncio.sleep(self.pong_timeout_seconds)
+        if self.core.session is not sess or not sess.alive:
+            return
+        if token not in sess.pending_pings:
+            return  # 이번 ping 에 대한 실제 pong 을 받았다(record_pong 이 토큰을 지웠다)
+        # pong 없음 → 끊긴(응답 멈춘) 연결로 본다. 폰이 다시 연결하면 새 세션으로 교체된다.
+        sess.pending_pings.discard(token)
+        self.core.unregister_session(sess.session_id)
+        if sess.ws is not None:
+            try:
+                await sess.ws.close(4001, "pong_timeout")
+            except Exception:
+                pass
+
+    async def _probe_session_alive(self, sess: ActiveSession) -> bool:
+        """v0.1.7 A18 — 새 연결이 같은 기기일 때, 옛 세션에 탐침 ping 을 보내고 pong 을 기한 안에 기다린다."""
+        ws = sess.ws
+        if ws is None or getattr(ws, "closed", False):
+            return False
+        token = "probe-" + uuid.uuid4().hex
+        fut = asyncio.get_running_loop().create_future()
+        sess.probe_token = token
+        sess.probe_future = fut
+        try:
+            await ws.ping(token.encode("utf-8"))
+            await asyncio.wait_for(fut, timeout=self.reconnect_probe_timeout_seconds)
+            return True
+        except Exception:
+            return False
+        finally:
+            sess.probe_token = None
+            if sess.probe_future is fut:
+                sess.probe_future = None
+
+    def _retire_old_session(self, old: ActiveSession) -> None:
+        """v0.1.7 A18 — 교체된 옛 세션의 소켓·대기자를 함께 정리한다(옛 결과가 뒤늦게 전달되지 않게)."""
+        old.alive = False
+        old_ws = old.ws
+        old.ws = None
+        self.core.fail_pending_for_session(old.session_id, RPC_ERR_RESULT_UNKNOWN, "session_replaced")
+        if old_ws is not None:
+            try:
+                asyncio.create_task(old_ws.close(4001, "replaced"))
+            except Exception:
+                pass
 
     async def _handle_ws(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
@@ -801,19 +946,34 @@ class BridgeServer:
                     raise ConnectionError("frame too large")
                 return asyncio.create_task(ws.send_text(text))
 
-            # 같은 기기 재연결: 옛 세션 생존 확인(≤2초) — 여기서는 옛 last_seen 기준으로 판단
-            ok, reason = self.core.register_session(token, device, sender_task)
+            # 같은 기기 재연결이면 옛 세션 생존을 **실제로 탐침**한다(v0.1.7 A18):
+            #  옛 소켓에 ping 을 보내 pong 을 기한([reconnect_probe_timeout_seconds]) 안에 받으면 살아 있음 → 거부.
+            #  받지 못하면 죽은 연결로 보고 교체한다(옛 소켓·옛 대기자도 함께 정리).
+            old = self.core.session
+            old_alive_probe = None
+            if old is not None and old.alive and old.ws is not None:
+                same_device_candidate = constant_time_equals(old.token_hash, hash_token(token)) and old.device_id == device
+                if same_device_candidate:
+                    probed_alive = await self._probe_session_alive(old)
+                    old_alive_probe = (lambda alive=probed_alive: alive)
+            ok, reason = self.core.register_session(token, device, sender_task, old_alive_probe=old_alive_probe)
             if not ok:
                 await ws.close(4001, reason)
                 return
             session = self.core.session
-            session.ws = ws  # type: ignore[attr-defined]
+            session.ws = ws
+            ws.on_pong = lambda payload, s=session: self.core.record_pong(s, payload)
+            if old is not None and old is not session:
+                self._retire_old_session(old)
             await ws.send_text(json.dumps(rpc_ok(hello_id, result_object(True, True, "authenticated"))))
 
             # 폰 → 브리지 응답을 로컬 API 대기자에게 전달
             while True:
                 text = await ws.recv_text()
                 if text is None:
+                    break
+                # v0.1.7 A18 — 교체된 옛 세션의 늦은 응답은 새 세션의 대기자에게 전달하지 않는다.
+                if self.core.session is not session:
                     break
                 session.last_seen = self.core.clock()
                 try:
@@ -875,6 +1035,26 @@ class BridgeServer:
                     "host": BRIDGE_HOST,
                 })
                 return
+            if method == "POST" and path == "/pairing/new":
+                # v0.1.7 A14 — **실행 중인 서버 인스턴스**가 1회용 페어 코드를 발급한다.
+                #  (이전 README 는 별도 프로세스에서 --print-pairing 으로 코드를 만들라고 했지만,
+                #   그 프로세스가 종료되며 코드도 사라져 실행 중 서버에는 전달되지 않았다.)
+                code, exp = self.core.new_pair_code()
+                fp = ""
+                try:
+                    fp = cert_fingerprint(self.cert_path)
+                except Exception:
+                    fp = ""
+                uri = pairing_uri(BRIDGE_HOST, self.port, fp, code, exp)
+                await self._respond(writer, 200, {
+                    "ok": True,
+                    "uri": uri,
+                    "code": code,
+                    "fingerprint": fp,
+                    "expires_at": exp,
+                    "ttl_seconds": PAIR_CODE_TTL_SECONDS,
+                })
+                return
             if method == "POST" and path == "/command":
                 try:
                     payload = json.loads(body.decode("utf-8") or "{}")
@@ -896,30 +1076,41 @@ class BridgeServer:
                     await self._respond(writer, 400, rpc_error(raw_id or "", -32602, "invalid_wait")); return
                 wait_seconds = min(float(wait_seconds), MAX_WAIT_SECONDS)
                 command_id = raw_id or uuid.uuid4().hex
-                fut = self.core.begin_wait(command_id, asyncio.get_running_loop()) if wait_seconds > 0 else None
-                if wait_seconds > 0 and fut is None:
+                fut = None
+                if wait_seconds > 0:
+                    fut = self.core.begin_wait(command_id, asyncio.get_running_loop())
+                    if fut is None:
+                        await self._respond(writer, 409, rpc_error(command_id, -32600, "duplicate_id"))
+                        return
+                elif self.core.has_pending(command_id):
+                    # v0.1.7 A10 — 비대기(wait_seconds=0) 요청이라도 같은 id 로 이미 대기 중인 호출자가 있으면 거절한다.
+                    #  (이전에는 cancel_wait 이 그 대기자를 지워 정상 응답을 잃었다.)
                     await self._respond(writer, 409, rpc_error(command_id, -32600, "duplicate_id"))
                     return
                 status, res = self.core.submit_command(
                     name, params or {}, req_id=command_id, expires_at_ms=payload.get("expiresAtMs"),
                 )
-                if status != 202 or fut is None:
-                    self.core.cancel_wait(command_id)
+                if status != 202:
+                    if fut is not None:
+                        self.core.cancel_wait(command_id, fut)  # 내가 만든 대기만 정리(v0.1.7 A10)
                     await self._respond(writer, status, res)
+                    return
+                if fut is None:
+                    await self._respond(writer, 202, res)
                     return
                 try:
                     reply = await asyncio.wait_for(fut, timeout=wait_seconds)
-                    # v0.1.6 PA-b1 — 비동기 전송 실패로 깨운 대기자는 오류 응답(502 send_failed)으로 돌려준다.
-                    if (
-                        isinstance(reply, dict)
-                        and isinstance(reply.get("error"), dict)
-                        and reply["error"].get("code") == RPC_ERR_SEND_FAILED
-                    ):
+                    err_code = reply.get("error", {}).get("code") if isinstance(reply, dict) and isinstance(reply.get("error"), dict) else None
+                    if err_code == RPC_ERR_SEND_FAILED:
+                        # v0.1.6 PA-b1 — 비동기 전송 실패로 깨운 대기자는 502 send_failed.
                         await self._respond(writer, 502, reply)
+                    elif err_code == RPC_ERR_RESULT_UNKNOWN:
+                        # v0.1.7 A18 — 세션 교체로 결과를 알 수 없게 된 대기자 → 504 result_unknown.
+                        await self._respond(writer, 504, reply)
                     else:
                         await self._respond(writer, 200, reply)
                 except asyncio.TimeoutError:
-                    self.core.cancel_wait(command_id)
+                    self.core.cancel_wait(command_id, fut)
                     await self._respond(writer, 504, rpc_error(command_id, RPC_ERR_RESULT_UNKNOWN, "result_unknown"))
                 return
             await self._respond(writer, 404, {"error": "not_found"})
@@ -966,11 +1157,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     core = BridgeCore(state_dir)
 
     if args.print_pairing:
+        # v0.1.7 A14 — 이 프로세스는 출력 직후 종료되므로 여기서 만든 코드는 **실행 중인 서버에 전달되지 않는다**.
+        #  예전 README 는 이 출력을 실제 페어링에 쓰라고 안내해 최초 연결이 실패했다.
+        #  → 견본임을 명시하고 비영 코드(2)로 끝낸다.
+        #  실제 코드: ① 서버 시작 시 stdout 으로 출력되는 URI(유효 120초)
+        #             ② 실행 중 재발급: POST http://127.0.0.1:<local-port>/pairing/new (로컬 토큰 필요)
         code, exp = core.new_pair_code()
+        print("[SAMPLE ONLY — 이 코드로는 실행 중인 브리지에 페어링되지 않습니다]", file=sys.stderr)
         print(pairing_uri(BRIDGE_HOST, args.port, fp, code, exp))
         print(f"fingerprint={fp}")
         print(f"expires_at={exp} (TTL {PAIR_CODE_TTL_SECONDS}s)")
-        return 0
+        print("실제 페어 코드는 ① 브리지 서버를 실행하면 시작 시 출력되는 URI(유효 120초),", file=sys.stderr)
+        print(f"  또는 ② 실행 중 새 코드: curl -s -X POST -H \"X-Phone-Agent-Token: <state/local_token>\" http://127.0.0.1:{args.local_port}/pairing/new", file=sys.stderr)
+        return 2
 
     bind_host = args.bind_host or detect_tailscale_ipv4()
     if not bind_host or not is_allowed_bind_address(bind_host):

@@ -1,9 +1,25 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.6 핫픽스 PA-1~PA-6·PA-b1 (CONFIRM 고착·승인 지문·잠금화면 화면유지·시각화 불변식·세대 무효화·관찰 활동·브리지 send 예외)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.7 (CGPT·Codex 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.7 (2026-12-26) — 교차 감사 P0 A01~A03 + 핵심 P1 (versionCode 8)
+
+`work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md`(90건 교차 감사 · v0.1.5 기준)를 **최신 `main`(v0.1.6) 소스와 항목별로 대조**해 미해소분만 수정했다. 상세·테스트 수: `docs/TESTING.md` v0.1.7 절 · 항목별 대조표: `work/phone-agent-v017-cgp-fix-2026-12-26/REPORT.md`.
+
+- **A01 [P0] 종료 뒤 대기 중 입력 실행** — `core/DispatchGate.kt` + `core/SessionEndPolicy.abortInFlight`: 화면 꺼짐·잠금도 진행 세대를 무효화하고(`cancelRunning` — STOP 아님), `ActionExecutor.run` 이 마지막 suspend(재확인) 뒤 메인 스레드에서 `beforeDispatch` 로 **세대·상태(PREVIEW)·서비스 동일성·화면 켜짐·잠금 아님·유리판 표시 유지**를 한 번에 재확인한 뒤에만 `perform()`. `GlassOverlayController.isShowing` = 마지막 조건.
+- **A02 [P0] STOP 창 부착 실패가 ON 을 막지 않음** — `StopWindowController.show(): Boolean`(실제 부착 결과) · `core/SessionStartPolicy.kt` · `AgentController.resumeSession(): Boolean`. 부착 실패면 `abortSessionToOff()` 로 ON 롤백 + `lastTurnOnError` 문구 홈 표시. STOP 창이 예기치 않게 떨어져도(`StopButtonView.onUnexpectedDetach`) 세션 정리.
+- **A03 [P0] 미리보기 표시 실패·첫 프레임 지연을 성공 처리** — `core/PreviewLeadPolicy.kt` · `GlassOverlayView` 첫 프레임 커밋(Choreographer) 시각을 `startedAt` 으로 · `GlassOverlayController.showAndAwaitCommit(): Long?`(부착+커밋 대기, 500ms 타임아웃 → 창 정리 후 null). `ActionExecutor` 리드타임·재확인 시각을 **커밋 시각 기준**으로 계산(커밋 뒤 최소 250ms 보장 · 지연/무효 커밋은 `preview_failed` 탭 0). 유리판은 페이드아웃 뒤 `WINDOW_HOLD_MS(1s)` 동안 창을 유지해 「표시 유지」 확인을 보장.
+- **A07 [P1] STOP 복귀 예약이 다음 이동 대기를 끊어 PREVIEW 고착** — `core/StopMovePolicy.kt`(`PendingMoveAwaiter` · `StopMovePolicy.waitTimeoutMs`) · `StopWindowController.moveTo(cancelReturnToDefault → 이전 대기 정확히 한 번 false → onEnd(Boolean))` · `hide()` 도 대기 해제 · `suspendUntilMoved` 타임아웃.
+- **A08 [P1] 잠금 해제 때 중복 재연결** — `core/UserPresentPolicy.kt`: `PAUSED_LOCKED → ARMED` 한 번에만 `resumeSession()`(PA-3 의 잠금 우선 판정은 그대로).
+- **A13 [P1] 승인 뒤 실행 경로 예외 복구** — `approveConfirm` 의 launch 도 `try/catch`(CancellationException 재전파 · 내부 오류 복구 + INTERNAL_ERROR 응답).
+- **A14 [P1] README 순서 페어 코드 미전달** — 브리지 `POST /pairing/new`(루프백+로컬 토큰)로 실행 중 인스턴스가 코드·URI·지문·만료를 발급 · `--print-pairing` 은 견본 전용(종료 2) · 앱은 `core/PairingStatusPolicy.kt` 로 **등록 대기 · 인증 완료 · 재발급 필요 · 미완료** 분리(예전에는 로컬 저장만으로 「완료」).
+- **A18 [P1] 브리지가 이전 연결 미확인 교체** — `MinimalWebSocket.on_pong` · `BridgeCore.record_pong`(pong 수신 시각으로만 `last_seen`) · `_heartbeat_loop` 토큰 ping + `PONG_TIMEOUT_SECONDS` pong 기한 · `_probe_session_alive`(교체 전 2초 탐침 ping → pong 이 와야 `old_session_alive`) · 교체 시 옛 소켓 `4001 replaced` + 옛 대기자 `RPC_ERR_RESULT_UNKNOWN`(504) + 옛 루프 응답 차단.
+- **A10 [P1] 동일 ID 비대기 요청이 기존 대기자를 제거** — `cancel_wait(id, fut)` 소유권 확인 · 비대기 요청도 대기 중 id 면 409 `duplicate_id` · `has_pending`.
+- **A19 [P1] 실행기 종료 코드** — `evaluate_response()`: 202 접수 / 200 은 id·오류·`result.ok`(+검증 필요 동작은 `verified`) 확인 → 아니면 종료 1. `post_envelope()` 분리.
+- 검증: **238 Kotlin + 46 브리지 + 23 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
 
 ## v0.1.6 (2026-12-26) — 핫픽스 PA-1~PA-6·PA-b1 (versionCode 7)
 

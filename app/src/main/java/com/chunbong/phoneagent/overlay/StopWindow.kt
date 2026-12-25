@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.KeepScreenOnPolicy
+import com.chunbong.phoneagent.core.PendingMoveAwaiter
 import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
 import kotlin.math.min
 
@@ -41,12 +42,20 @@ class StopButtonView(
 
     var onStopPressed: () -> Unit = {}
 
+    /** v0.1.7 A02 — 창이 예기치 않게 떨어졌을 때(컨트롤러가 스스로 제거한 경우 제외). */
+    var onUnexpectedDetach: (() -> Unit)? = null
+
     init {
         isClickable = true
         isFocusable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         contentDescription = "STOP — 즉시 중단"
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        onUnexpectedDetach?.invoke()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -116,6 +125,12 @@ class StopWindowController(
     private var animator: ValueAnimator? = null
     /** 취소·대체된 애니메이션의 onAnimationEnd 가 옛 onEnd 콜백을 부르지 않게 하는 세대 번호(v0.1.4). */
     private var moveGeneration = 0
+    /** v0.1.7 A07 — 대기 중인 스냅 이동 완료 콜백을 정확히 한 번만 깨우는 홀더. */
+    private val moveAwaiter = PendingMoveAwaiter()
+    /** v0.1.7 A02 — 스스로 제거하는 중(예기치 않은 detach 아님). */
+    private var removing = false
+    /** v0.1.7 A02 — STOP 창이 예기치 않게 떨어졌을 때 알림(ON 세션 롤백용). */
+    var onUnexpectedDetach: (() -> Unit)? = null
     /** v0.1.5 — 활성 작동 중 화면 켜짐 유지(FLAG_KEEP_SCREEN_ON) 원하는 상태. */
     private var keepScreenOn = false
     private val returnRunnable = Runnable {
@@ -129,14 +144,18 @@ class StopWindowController(
 
     val isShowing: Boolean get() = attached
 
-    fun show() {
-        if (attached) return
+    /**
+     * v0.1.7 A02 — 부착 결과를 돌려준다.
+     * @return 실제로 창이 붙어 있는가. addView 실패·좌표 계획 없음·서비스 해제 중이면 false.
+     */
+    fun show(): Boolean {
+        if (attached) return true
         // v0.1.5 F-B — 접근성 서비스가 해제 중이면 토큰이 무효라 addView 하지 않는다.
         if ((service as? com.chunbong.phoneagent.service.AgentAccessibilityService)?.isUsable() == false) {
             Log.i(TAG, "show skipped — accessibility service unbinding")
-            return
+            return false
         }
-        val planner = plannerProvider() ?: return
+        val planner = plannerProvider() ?: return false
         val rect = planner.rectFor(position)
         val v = view ?: StopButtonView(service) {
             colorProvider()
@@ -144,6 +163,9 @@ class StopWindowController(
             it.onStopPressed = {
                 cancelReturnToDefault()
                 onStop()
+            }
+            it.onUnexpectedDetach = {
+                if (!removing) onUnexpectedDetach?.invoke()
             }
             view = it
         }
@@ -171,10 +193,11 @@ class StopWindowController(
             attached = false
             layoutParams = null
             view = null
-            return
+            return false
         }
         layoutParams = lp
         attached = true
+        return true
     }
 
     /** 창 참조까지 놓는다 — 접근성 서비스 해제 시 호출(v0.1.5). */
@@ -217,11 +240,14 @@ class StopWindowController(
     fun hide() {
         cancelReturnToDefault()
         moveGeneration++ // 진행 중 이동 애니메이션의 onEnd 콜백 무효화
+        moveAwaiter.supersede() // v0.1.7 A07 — 대기 중인 이동 완료를 미도착(false)으로 정확히 한 번 깨운다
         animator?.cancel()
         animator = null
         val v = view
         if (attached && v != null) {
+            removing = true
             runCatching { windowManager.removeViewImmediate(v) }.onFailure { Log.w(TAG, "removeView failed", it) }
+            removing = false
         }
         attached = false
         layoutParams = null
@@ -243,10 +269,19 @@ class StopWindowController(
             .onFailure { Log.w(TAG, "refreshGeometry updateViewLayout failed", it) }
     }
 
-    /** 스냅 이동(≤120ms). 도착 후 [onEnd]. 취소·대체된 이전 이동의 [onEnd] 는 부르지 않는다. */
-    fun moveTo(pos: StopPosition, animateMs: Int = Guardrails.STOP_SNAP_ANIM_MS.toInt(), onEnd: (() -> Unit)? = null) {
+    /**
+     * 스냅 이동(≤120ms). 도착 후 [onEnd](true).
+     * v0.1.7 A07 —
+     *  · 이동을 시작하면 예약된 「기본 위치 복귀」([returnRunnable]) 를 먼저 취소한다.
+     *  · 대기 중이던 이전 이동의 완료 콜백은 **미도착(false)으로 정확히 한 번** 깨운다(영원히 안 끝나는 대기 0).
+     *  · 도착하지 못하면(취소·대체·미부착) [onEnd](false).
+     */
+    fun moveTo(pos: StopPosition, animateMs: Int = Guardrails.STOP_SNAP_ANIM_MS.toInt(), onEnd: ((Boolean) -> Unit)? = null) {
+        cancelReturnToDefault()
+        moveAwaiter.supersede()
+        if (onEnd != null) moveAwaiter.await(onEnd)
         if (pos == position) {
-            onEnd?.invoke()
+            moveAwaiter.complete(true)
             return
         }
         position = pos
@@ -255,7 +290,7 @@ class StopWindowController(
         val v = view
         val lp = layoutParams
         if (planner == null || v == null || lp == null || !attached) {
-            onEnd?.invoke()
+            moveAwaiter.complete(false)
             return
         }
         val rect = planner.rectFor(pos)
@@ -282,7 +317,7 @@ class StopWindowController(
                 override fun onAnimationEnd(animation: Animator) {
                     if (gen != moveGeneration) return
                     v.alpha = 1f
-                    onEnd?.invoke()
+                    moveAwaiter.complete(true)
                 }
             })
             start()
