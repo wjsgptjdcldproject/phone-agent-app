@@ -30,6 +30,7 @@ DEFAULT_NOTES = [
     "v0.1.5 — 치명 크래시 F-A 수정: 자동 권한 온보딩 첫 실행이 IllegalArgumentException(Can only use lower 16 bits for requestCode)로 죽던 문제 — androidx.fragment 1.8.9 를 명시 고정해 FragmentActivity 의 requestCode 검증을 제거(activity 1.9.3 호환). 알림→카메라→배터리→접근성 권한 대화상자가 한 단계씩 순차 표시",
     "치명 크래시 F-B 수정: 접근성 서비스가 시스템에 의해 해제(onUnbind/onDestroy)되는 순간 STOP 알약 창을 새로 addView 하던 BadTokenException 제거 — 해제 중에는 새 창을 절대 addView 하지 않고 기존 창만 안전 제거(addView/updateViewLayout try/catch · 서비스 해제 가드 · lifecycle 로그)",
     "설정 화면에 「페어링 해제 (초기화)」 버튼 추가 — QA 브리지·서버 교체 시 앱 데이터 삭제 없이 다시 페어링(지문·토큰·페어코드만 삭제, 허용 앱·테마·설정 유지)",
+    "에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게: 활성 작동 중(ON·동작·CONFIRM)에만 STOP 오버레이 창에 FLAG_KEEP_SCREEN_ON 을 켜고 STOP·OFF·화면 꺼짐·잠금·접근성 서비스 해제 순간 즉시 해제(별도 권한 없음 · 대기 중 배터리 소모 0)",
     "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 6 / 0.1.5 — SM_S928N 실기기 재검증(권한 revoke 후 첫 실행 크래시 0 · 에이전트 ON 후 브리지 AUTHENTICATED 유지 · STOP·가로 회전·원격 stop)",
 ]
 

@@ -16,6 +16,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.KeepScreenOnPolicy
 import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
 import kotlin.math.min
 
@@ -115,6 +116,8 @@ class StopWindowController(
     private var animator: ValueAnimator? = null
     /** 취소·대체된 애니메이션의 onAnimationEnd 가 옛 onEnd 콜백을 부르지 않게 하는 세대 번호(v0.1.4). */
     private var moveGeneration = 0
+    /** v0.1.5 — 활성 작동 중 화면 켜짐 유지(FLAG_KEEP_SCREEN_ON) 원하는 상태. */
+    private var keepScreenOn = false
     private val returnRunnable = Runnable {
         if (attached && position != StopPosition.DEFAULT) {
             moveTo(StopPosition.DEFAULT, Guardrails.STOP_SNAP_ANIM_MS.toInt())
@@ -148,9 +151,12 @@ class StopWindowController(
             rect.width.toInt().coerceAtLeast(1),
             rect.height.toInt().coerceAtLeast(1),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            KeepScreenOnPolicy.withFlag(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                keepScreenOn,
+            ),
             PixelFormat.TRANSLUCENT,
         )
         lp.gravity = Gravity.TOP or Gravity.START
@@ -177,6 +183,37 @@ class StopWindowController(
         view = null
     }
 
+    /**
+     * v0.1.5 — 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」.
+     * STOP 오버레이 창의 `LayoutParams.flags` 에 `FLAG_KEEP_SCREEN_ON` 을 토글한다(별도 권한 0 · 창 제거 시 자동 해제).
+     * `updateViewLayout` 은 `isAttachedToWindow` + try/catch 안에서만 호출한다(해제 순간 BadTokenException 방지).
+     */
+    fun setKeepScreenOn(enabled: Boolean) {
+        if (keepScreenOn == enabled) return
+        keepScreenOn = enabled
+        val lp = layoutParams ?: return
+        val v = view ?: return
+        val next = KeepScreenOnPolicy.withFlag(lp.flags, enabled)
+        if (next == lp.flags) return
+        lp.flags = next
+        if (!attached) return
+        if (v.isAttachedToWindow) {
+            try {
+                windowManager.updateViewLayout(v, lp)
+            } catch (t: Throwable) {
+                Log.w(TAG, "keepScreenOn=$enabled updateViewLayout failed", t)
+            }
+        } else {
+            // addView 직후 첫 레이아웃 전 — 다음 프레임에 한 번 더 시도한다(가드 안).
+            v.post {
+                if (attached && view === v && layoutParams === lp && v.isAttachedToWindow) {
+                    runCatching { windowManager.updateViewLayout(v, lp) }
+                        .onFailure { Log.w(TAG, "keepScreenOn=$enabled deferred updateViewLayout failed", it) }
+                }
+            }
+        }
+    }
+
     fun hide() {
         cancelReturnToDefault()
         moveGeneration++ // 진행 중 이동 애니메이션의 onEnd 콜백 무효화
@@ -196,6 +233,7 @@ class StopWindowController(
         if (!attached) return
         val lp = layoutParams ?: return
         val v = view ?: return
+        if (!v.isAttachedToWindow) return
         val rect = plannerProvider()?.rectFor(position) ?: return
         lp.x = rect.left.toInt()
         lp.y = rect.top.toInt()

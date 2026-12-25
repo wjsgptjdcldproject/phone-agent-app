@@ -21,6 +21,7 @@ import com.chunbong.phoneagent.core.AgentStateMachine
 import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
 import com.chunbong.phoneagent.core.Guardrails
+import com.chunbong.phoneagent.core.KeepScreenOnPolicy
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.RpcError
@@ -147,8 +148,19 @@ class AgentController(private val context: Context) {
     }
 
     private fun notifyState() {
+        applyKeepScreenOn()
         val s = state
         for (l in stateListeners) l(s)
+    }
+
+    /**
+     * v0.1.5 — 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」.
+     * 활성 작동 상태(ON=ARMED · PREVIEW · ACTING · VERIFYING · CONFIRM)에서만 STOP 오버레이 창에
+     * `FLAG_KEEP_SCREEN_ON` 을 켜고, OFF·STOPPED·화면 꺼짐/잠금 대기·서비스 해제 순간에는 즉시 끈다.
+     */
+    private fun applyKeepScreenOn() {
+        val hold = KeepScreenOnPolicy.shouldHold(state, service?.isUsable() ?: false)
+        stopWindow?.setKeepScreenOn(hold)
     }
 
     // ------------------------------------------------------------ 수명·연결
