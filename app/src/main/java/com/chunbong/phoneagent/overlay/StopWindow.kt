@@ -113,6 +113,8 @@ class StopWindowController(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var attached = false
     private var animator: ValueAnimator? = null
+    /** 취소·대체된 애니메이션의 onAnimationEnd 가 옛 onEnd 콜백을 부르지 않게 하는 세대 번호(v0.1.4). */
+    private var moveGeneration = 0
     private val returnRunnable = Runnable {
         if (attached && position != StopPosition.DEFAULT) {
             moveTo(StopPosition.DEFAULT, Guardrails.STOP_SNAP_ANIM_MS.toInt())
@@ -157,6 +159,7 @@ class StopWindowController(
 
     fun hide() {
         cancelReturnToDefault()
+        moveGeneration++ // 진행 중 이동 애니메이션의 onEnd 콜백 무효화
         animator?.cancel()
         animator = null
         val v = view
@@ -181,23 +184,18 @@ class StopWindowController(
         windowManager.updateViewLayout(v, lp)
     }
 
-    /** 스냅 이동(≤120ms). 도착 후 [onEnd]. */
+    /** 스냅 이동(≤120ms). 도착 후 [onEnd]. 취소·대체된 이전 이동의 [onEnd] 는 부르지 않는다. */
     fun moveTo(pos: StopPosition, animateMs: Int = Guardrails.STOP_SNAP_ANIM_MS.toInt(), onEnd: (() -> Unit)? = null) {
         if (pos == position) {
             onEnd?.invoke()
             return
         }
         position = pos
+        val gen = ++moveGeneration
         val planner = plannerProvider()
         val v = view
         val lp = layoutParams
         if (planner == null || v == null || lp == null || !attached) {
-            if (attached && planner != null && lp != null && v != null) {
-                val rect = planner.rectFor(pos)
-                lp.x = rect.left.toInt()
-                lp.y = rect.top.toInt()
-                windowManager.updateViewLayout(v, lp)
-            }
             onEnd?.invoke()
             return
         }
@@ -206,12 +204,14 @@ class StopWindowController(
         val fromY = lp.y
         val toX = rect.left.toInt()
         val toY = rect.top.toInt()
+        // 이전 애니메이션 취소는 세대를 올린 뒤에 한다 → 그 onAnimationEnd 는 gen 불일치로 무시된다.
         animator?.cancel()
         v.alpha = 0.6f
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = animateMs.toLong().coerceAtLeast(1L)
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
+                if (gen != moveGeneration) return@addUpdateListener
                 val t = anim.animatedValue as Float
                 lp.x = fromX + ((toX - fromX) * t).toInt()
                 lp.y = fromY + ((toY - fromY) * t).toInt()
@@ -220,6 +220,7 @@ class StopWindowController(
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    if (gen != moveGeneration) return
                     v.alpha = 1f
                     onEnd?.invoke()
                 }

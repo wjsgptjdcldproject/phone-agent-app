@@ -16,6 +16,31 @@ object IslandGeometry {
     const val STATUS_BAR_CENTER_RATIO = 0.53f
     const val FALLBACK_STATUS_BAR_DP = 30f
 
+    /** 컷아웃 사각형(px) — Android `Rect` 를 순수 Kotlin 으로 옮긴 값(단위 테스트용). */
+    data class CutoutRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = right - left
+        val height: Float get() = bottom - top
+        val centerX: Float get() = (left + right) / 2f
+    }
+
+    /**
+     * 세로/가로 판정(v0.1.4) — 가로 모드·넓은 분할 화면은 아일랜드 숨김 기본(마스터 플랜 [미확인 22]).
+     * STOP 버튼은 가로에서도 기하를 다시 읽어 계속 동작한다.
+     */
+    fun isLandscape(screenW: Int, screenH: Int): Boolean = screenW > screenH && screenH > 0
+
+    /**
+     * 컷아웃 사각형 여러 개(가로 모드의 가장자리 컷아웃 등) 중 **위쪽 가운데** 컷아웃 하나를 고른다(v0.1.4).
+     * 중심이 화면 중앙 ±10dp 안인 것만 후보이고, 그중 중앙에 가장 가까운 것. 없으면 null(=홀 없음 취급).
+     */
+    fun pickTopCutout(rects: List<CutoutRect>, screenW: Int, density: Float): CutoutRect? {
+        val middle = screenW / 2f
+        val tolerance = CUTOUT_CENTER_TOLERANCE_DP * density
+        return rects
+            .filter { it.width > 0f && it.height > 0f && abs(it.centerX - middle) <= tolerance }
+            .minByOrNull { abs(it.centerX - middle) }
+    }
+
     /**
      * 카메라 홀 지름: 컷아웃 사각형이 있고 중심이 화면 중앙 ±10dp 이면 **컷아웃 사각형의** min(w,h)×0.78, 아니면 0.
      * (원본 `cameraHoleDiameter` 는 `getBoundingRectTop()` 의 폭·높이를 쓴다 — 화면 폭·높이가 아니다.
@@ -123,6 +148,13 @@ class IslandMetrics(val density: Float) {
     /** 상태바 아래 끝(px) — HANGING(홀 아래) 폴백이 이 아래에서 시작한다. */
     val statusBarBottom: Float get() = cy / IslandGeometry.STATUS_BAR_CENTER_RATIO
 
+    /**
+     * 알약 중심 y(px) — `HANGING`(홀 아래 폴백)이면 상태바 아래 끝 + 2dp + 알약 반높이, 아니면 상태바 중심 `cy`.
+     * v0.1.4: 이전에는 Director 만 이 값을 써서 카드 위치만 내려가고 정작 알약은 `cy`(상태바)에 그려졌다.
+     */
+    fun pillCenterY(): Float =
+        if (placement == IslandPlacement.HANGING && holeD > 0f) statusBarBottom + dp(2f) + pillH / 2f else cy
+
     /** TOP_RIGHT 에서 알약이 오른쪽으로 쓸 수 있는 폭(px) — 오른쪽 마진까지. */
     fun rightRoom(): Float = (screenW - cardMargin - anchorLeft).coerceAtLeast(minPillW)
 
@@ -200,13 +232,14 @@ class IslandMetrics(val density: Float) {
     }
 
     /** 첫 카드의 top. */
-    fun stackTop(): Float = cy + pillH / 2f + dp(8f)
+    fun stackTop(): Float = pillCenterY() + pillH / 2f + dp(8f)
 
     /** 알약 + 바운스 여유를 담는 창 높이. TOP_RIGHT 는 알약 오른쪽 아래로 떨어지는 결과 버블까지 포함. */
     fun compactWindowHeight(): Int {
-        val base = cy + pillH / 2f + windowMargin
+        val pillCy = pillCenterY()
+        val base = pillCy + pillH / 2f + windowMargin
         if (placement == IslandPlacement.TOP_RIGHT) {
-            val bubbleBottom = cy + pillH / 2f + bubbleGap + 2f * bubbleR + dp(8f)
+            val bubbleBottom = pillCy + pillH / 2f + bubbleGap + 2f * bubbleR + dp(8f)
             return Math.round(maxOf(base, bubbleBottom))
         }
         return Math.round(base)

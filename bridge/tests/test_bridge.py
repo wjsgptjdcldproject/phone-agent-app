@@ -103,26 +103,26 @@ class BridgeCoreTest(unittest.TestCase):
     # ---- 단일 연결·재연결
     def _paired_core(self):
         code, _ = self.core.new_pair_code()
-        self.core.complete_pairing(code, "t" * 64, "Galaxy", "f" * 64)
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
         return self.core
 
     def test_single_authenticated_connection_and_same_device_reconnect(self):
         core = self._paired_core()
         sent = []
-        ok, reason = core.register_session("t" * 64, "Galaxy", sent.append)
+        ok, reason = core.register_session("cd" * 32, "Galaxy", sent.append)
         self.assertTrue(ok, reason)
         first = core.session
         # 다른 기기 토큰 → 거부(busy), 실패 카운트 미산입
-        ok2, reason2 = core.register_session("x" * 64, "Other", sent.append)
+        ok2, reason2 = core.register_session("cf" * 32, "Other", sent.append)
         self.assertFalse(ok2)
         self.assertEqual("bad_token", reason2)  # 토큰이 다르면 토큰 인증 실패
         # 같은 기기 재연결: 옛 세션이 살아 있으면 거부
-        ok3, reason3 = core.register_session("t" * 64, "Galaxy", sent.append, old_alive_probe=lambda: True)
+        ok3, reason3 = core.register_session("cd" * 32, "Galaxy", sent.append, old_alive_probe=lambda: True)
         self.assertFalse(ok3)
         self.assertEqual("old_session_alive", reason3)
         self.assertIs(core.session, first)
         # 옛 세션이 죽었으면(≤2초 무응답) 교체
-        ok4, reason4 = core.register_session("t" * 64, "Galaxy", sent.append, old_alive_probe=lambda: False)
+        ok4, reason4 = core.register_session("cd" * 32, "Galaxy", sent.append, old_alive_probe=lambda: False)
         self.assertTrue(ok4, reason4)
         self.assertIsNot(core.session, first)
         self.assertFalse(first.alive)
@@ -140,15 +140,15 @@ class BridgeCoreTest(unittest.TestCase):
         self.assertTrue(core.auth_locked())
         self.assertAlmostEqual(300.0, core.auth_lock_remaining(), delta=0.01)
         # 잠금 중에는 올바른 토큰도 거부
-        self.assertFalse(core.verify_phone_token("t" * 64))
+        self.assertFalse(core.verify_phone_token("cd" * 32))
         # 5분 뒤 해제 → 정상 토큰 통과
         self.clock.advance(300)
         self.assertFalse(core.auth_locked())
-        self.assertTrue(core.verify_phone_token("t" * 64))
+        self.assertTrue(core.verify_phone_token("cd" * 32))
         # 60초 창 밖 실패는 누적되지 않는다
         core2 = bridge.BridgeCore(Path(self.tmp.name) / "gate2", clock=self.clock)
         code, _ = core2.new_pair_code()
-        core2.complete_pairing(code, "z" * 64, "Galaxy", "f" * 64)
+        core2.complete_pairing(code, "ce" * 32, "Galaxy", "f" * 64)
         for _ in range(4):
             core2.verify_phone_token("wrong")
             self.clock.advance(20)
@@ -158,7 +158,7 @@ class BridgeCoreTest(unittest.TestCase):
     def test_command_forwarded_only_when_connected_and_no_resend(self):
         core = self._paired_core()
         sent = []
-        ok, _ = core.register_session("t" * 64, "Galaxy", sent.append)
+        ok, _ = core.register_session("cd" * 32, "Galaxy", sent.append)
         self.assertTrue(ok)
         status, body = core.submit_command("tap", {"x": 540, "y": 1200})
         self.assertEqual(202, status)
@@ -182,7 +182,7 @@ class BridgeCoreTest(unittest.TestCase):
 
     def test_audit_log_records_command_id_and_result_only(self):
         core = self._paired_core()
-        core.register_session("t" * 64, "Galaxy", lambda _: None)
+        core.register_session("cd" * 32, "Galaxy", lambda _: None)
         # 무작위 uuid command_id 가 우연히 "540" 을 포함하면 간헐 실패하므로 고정 req_id 를 쓴다(v0.1.3 CI 안정화).
         core.submit_command("tap", {"x": 540, "y": 1200}, req_id="auditreq0001")
         lines = core.audit_path.read_text(encoding="utf-8").strip().splitlines()
@@ -195,6 +195,83 @@ class BridgeCoreTest(unittest.TestCase):
         self.assertEqual("", entry["detail"])
         self.assertNotIn("540", json.dumps(entry))  # 좌표·화면 내용 미저장
         self.assertNotIn("1200", json.dumps(entry))
+
+    # ------------------------------------------------------------ v0.1.4 프로토콜·오류 응답·타임아웃
+    def test_submit_command_enforces_exec_expiry_and_validates_params(self):
+        core = self._paired_core()
+        sent = []
+        core.register_session("cd" * 32, "Galaxy", sent.append)
+        # params 가 객체가 아니면 400 -32602, 전송 0
+        status, body = core.submit_command("tap", ["x", 1])
+        self.assertEqual(400, status)
+        self.assertEqual(-32602, body["error"]["code"])
+        self.assertEqual(0, core.forwarded_commands)
+        # 이미 지난 실행기 마감(expiresAtMs) → 400 command_expired, 전송 0
+        status, body = core.submit_command("tap", {"x": 1, "y": 2}, expires_at_ms=(self.clock() - 1) * 1000)
+        self.assertEqual(400, status)
+        self.assertEqual(bridge.RPC_ERR_COMMAND_EXPIRED, body["error"]["code"])
+        self.assertEqual("command_expired", body["error"]["message"])
+        self.assertEqual(0, core.forwarded_commands)
+        # 형식 오류
+        status, body = core.submit_command("tap", {"x": 1}, expires_at_ms="soon")
+        self.assertEqual(400, status)
+        self.assertEqual(-32602, body["error"]["code"])
+        status, body = core.submit_command("tap", {"x": 1}, req_id="   ")
+        self.assertEqual(400, status)
+        self.assertEqual(-32600, body["error"]["code"])
+        # 실행기 마감이 브리지 TTL(30초)보다 이르면 그 시각을 쓴다
+        exp = self.clock() + 5
+        status, _ = core.submit_command("tap", {"x": 1, "y": 2}, req_id="cmd-exp-1", expires_at_ms=exp * 1000)
+        self.assertEqual(202, status)
+        env = json.loads(sent[-1])
+        self.assertEqual(int(exp * 1000), env["params"]["_expires_at_ms"])
+        self.assertEqual("cmd-exp-1", env["params"]["_command_id"])
+        # 더 긴 마감은 브리지 TTL 30초로 캡
+        now = self.clock()
+        status, _ = core.submit_command("tap", {"x": 1, "y": 2}, expires_at_ms=(now + 3600) * 1000)
+        self.assertEqual(202, status)
+        env = json.loads(sent[-1])
+        self.assertEqual(int((now + 30) * 1000), env["params"]["_expires_at_ms"])
+
+    def test_complete_pairing_rejects_malformed_token_without_burning_code(self):
+        code, _ = self.core.new_pair_code()
+        ok, reason = self.core.complete_pairing(code, "zz", "Galaxy", "f" * 64)
+        self.assertFalse(ok)
+        self.assertEqual("bad_token_format", reason)
+        self.assertIsNone(self.core.pairing.token_hash)
+        self.assertTrue(bridge.is_valid_phone_token("ab" * 32))
+        self.assertFalse(bridge.is_valid_phone_token("g" * 64))
+        self.assertFalse(bridge.is_valid_phone_token("ab" * 31))
+        # 형식이 틀린 토큰은 코드를 태우지 않는다 → 올바른 토큰으로 같은 코드 재시도 성공
+        ok2, reason2 = self.core.complete_pairing(code, "a" * 64, "Galaxy", "f" * 64)
+        self.assertTrue(ok2, reason2)
+
+    def test_phone_reply_resolves_waiter_and_timeout_leaves_result_unknown(self):
+        async def run():
+            core = self._paired_core()
+            core.register_session("cd" * 32, "Galaxy", lambda _: None)
+            loop = asyncio.get_running_loop()
+            fut = core.begin_wait("cmd-wait-1", loop)
+            status, _ = core.submit_command("tap", {"x": 1, "y": 2}, req_id="cmd-wait-1")
+            self.assertEqual(202, status)
+            # 다른 id 응답은 무시
+            self.assertFalse(core.deliver_phone_reply({"jsonrpc": "2.0", "id": "other", "result": {"ok": True}}))
+            self.assertFalse(fut.done())
+            reply = {"jsonrpc": "2.0", "id": "cmd-wait-1", "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+            self.assertTrue(core.deliver_phone_reply(reply))
+            got = await asyncio.wait_for(fut, timeout=1.0)
+            self.assertEqual("cmd-wait-1", got["id"])
+            self.assertTrue(got["result"]["ok"])
+            # 같은 응답이 또 와도 대기자가 없으면 False(중복 전달 0)
+            self.assertFalse(core.deliver_phone_reply(reply))
+            # 폰이 응답을 안 보내면 타임아웃 → result_unknown, 대기 맵에서 제거
+            fut2 = core.begin_wait("cmd-wait-2", loop)
+            core.submit_command("tap", {"x": 1, "y": 2}, req_id="cmd-wait-2")
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(fut2, timeout=0.05)
+            core.cancel_wait("cmd-wait-2")
+            self.assertNotIn("cmd-wait-2", core._pending)
+        asyncio.run(run())
 
 
 class BridgePureFunctionsTest(unittest.TestCase):

@@ -84,6 +84,35 @@ class ProtocolTest {
     }
 
     @Test
+    fun detailedRequestParseReturnsJsonRpcErrorCodesAndId() {
+        val ok = Protocol.parseRequestDetailed("""{"jsonrpc":"2.0","id":"c1","method":"tap","params":{"x":1}}""")
+        assertTrue(ok is Protocol.RequestParse.Ok)
+        assertEquals("tap", (ok as Protocol.RequestParse.Ok).request.method)
+        // 모르는 메서드(shell) → -32601 · id 를 그대로 돌려준다
+        val shell = Protocol.parseRequestDetailed("""{"jsonrpc":"2.0","id":"c2","method":"shell"}""")
+        assertEquals(Protocol.RequestParse.Error("c2", Protocol.Errors.METHOD_NOT_FOUND, "method_not_found"), shell)
+        // 깨진 JSON → -32700 · id 없음
+        val broken = Protocol.parseRequestDetailed("not json")
+        assertEquals(Protocol.RequestParse.Error(null, Protocol.Errors.PARSE_ERROR, "parse_error"), broken)
+        // 버전 틀림 · id 없음 → -32600
+        assertEquals(
+            Protocol.RequestParse.Error("c3", Protocol.Errors.INVALID_REQUEST, "invalid_request"),
+            Protocol.parseRequestDetailed("""{"jsonrpc":"1.0","id":"c3","method":"tap"}"""),
+        )
+        assertEquals(
+            Protocol.RequestParse.Error(null, Protocol.Errors.INVALID_REQUEST, "invalid_id"),
+            Protocol.parseRequestDetailed("""{"jsonrpc":"2.0","method":"tap"}"""),
+        )
+        // params 가 객체가 아니면 -32602
+        assertEquals(
+            Protocol.RequestParse.Error("c4", Protocol.Errors.INVALID_PARAMS, "invalid_params"),
+            Protocol.parseRequestDetailed("""{"jsonrpc":"2.0","id":"c4","method":"tap","params":[1,2]}"""),
+        )
+        // params 없음은 허용(status 등)
+        assertTrue(Protocol.parseRequestDetailed("""{"jsonrpc":"2.0","id":"c5","method":"status"}""") is Protocol.RequestParse.Ok)
+    }
+
+    @Test
     fun guardrailsMatchMasterPlanNumbers() {
         assertEquals(250L, Guardrails.LEAD_TIME_MS)
         assertEquals(200L, Guardrails.LEAD_TIME_MIN_MS)

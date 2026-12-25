@@ -10,9 +10,14 @@ python3 exec/phone_agent_exec.py tap x=540 y=1200
 python3 exec/phone_agent_exec.py tap_node text=검색
 python3 exec/phone_agent_exec.py open_app package=com.kakao.talk
 python3 exec/phone_agent_exec.py stop
+python3 exec/phone_agent_exec.py tap x=540 y=1200 --wait 8   # 폰 응답을 최대 8초 기다림(브리지 200/504)
 
-python3 -m unittest discover -s exec/tests -v   # 7 tests OK
+python3 -m unittest discover -s exec/tests -v   # 9 tests OK
 ```
+
+## v0.1.4 보강
+- `--wait 초` — 봉투에 `wait_seconds` 를 싣고 HTTP 타임아웃을 그만큼 늘린다(브리지가 폰 응답을 기다렸다가 200 윌은 504 `result_unknown`).
+- 응답 `id` 가 보낸 봉투 `id` 와 다르면 `response_mismatch` 로 처리(결과 불명 · 재전송 없음).
 
 ## 호출 주체 규칙
 

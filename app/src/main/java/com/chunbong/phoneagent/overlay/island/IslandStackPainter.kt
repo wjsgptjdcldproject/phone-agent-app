@@ -84,7 +84,7 @@ class IslandStackPainter(
         val right = rect.right - pad
         val maxTextW = (right - left).coerceAtLeast(1f)
 
-        // 헤더: 아바타 + 이름
+        // 헤더: 아바타 + 이름 (우상단 경과 몫을 먼저 빼고 말줄임 — 겹침 방지 v0.1.4)
         val headerTop = rect.top + pad
         val painter = IslandPillPainter(m, paints, avatars)
         painter.drawAvatar(canvas, data.actor, left, headerTop, avatarSize, contentAlpha, avatarRing)
@@ -92,16 +92,20 @@ class IslandStackPainter(
         paints.body.textSize = paints.sp(14.5f)
         val nameX = left + avatarSize + m.dp(10f)
         val headerText = "${data.actor.cardName()}$SEP${IslandCardData.HEADER_SUFFIX}"
+        val elapsedText = "${ActionPhrases.formatElapsed(elapsedMs)}$ELAPSED_UNIT"
+        val fmSmall = paints.small.fontMetrics
+        val elapsedW = paints.small.measureText(elapsedText)
+        val headerAvail = headerTextMaxWidth(maxTextW, nameX - left, elapsedW, m.dp(HEADER_ELAPSED_GAP_DP))
         paints.trail.textSize = paints.sp(14.5f)
         paints.trail.color = IslandColors.withAlpha(IslandColors.WHITE, contentAlpha * 0.95f)
         val nameBaseline = headerTop + avatarSize / 2f - (paints.trail.fontMetrics.ascent + paints.trail.fontMetrics.descent) / 2f
-        canvas.drawText(TextUtils.ellipsize(headerText, paints.trail, maxTextW - (nameX - left), TextUtils.TruncateAt.END).toString(), nameX, nameBaseline, paints.trail)
+        if (headerAvail > 1f) {
+            canvas.drawText(TextUtils.ellipsize(headerText, paints.trail, headerAvail, TextUtils.TruncateAt.END).toString(), nameX, nameBaseline, paints.trail)
+        }
 
         // 우상단 경과
         paints.small.color = IslandColors.withAlpha(IslandColors.TEXT_SECONDARY, contentAlpha)
-        val elapsedText = "${ActionPhrases.formatElapsed(elapsedMs)}$ELAPSED_UNIT"
-        val fmSmall = paints.small.fontMetrics
-        canvas.drawText(elapsedText, right - paints.small.measureText(elapsedText), headerTop + 4f - fmSmall.ascent * 0.55f, paints.small)
+        canvas.drawText(elapsedText, right - elapsedW, headerTop + 4f - fmSmall.ascent * 0.55f, paints.small)
 
         // 제목 18sp 700
         var y = headerTop + avatarSize + m.dp(14f)
@@ -158,8 +162,17 @@ class IslandStackPainter(
         const val MAX_ROWS = 3
         const val AVATAR_DP = 36f
         const val CARD_PAD_DP = 16f
+        /** 헤더 말줄임 폭에서 경과 글자 옆에 남기는 간격(v0.1.4). */
+        const val HEADER_ELAPSED_GAP_DP = 8f
         const val ELAPSED_UNIT = "초"
         const val SEP = " · "
+
+        /**
+         * 헤더 텍스트(`춘봉 · 폰-에이전트`) 가 쓸 수 있는 최대 폭(px) — 우상단 경과(`1.2초`) 몫과 간격을 먼저 뺀다(v0.1.4).
+         * v0.1.3 은 경과 폭을 빼지 않아 TOP_RIGHT 좁은 카드(165dp)에서 헤더 말줄임이 경과 글자와 겹쳤다.
+         */
+        fun headerTextMaxWidth(maxTextW: Float, nameOffset: Float, elapsedWidth: Float, gapPx: Float): Float =
+            (maxTextW - nameOffset - elapsedWidth - gapPx).coerceAtLeast(0f)
 
         /**
          * 카드 높이(px) — 패드 16 + 아바타 36 + 간격 14 + 제목 24 + 부제 20 + 간격 12 + 행 22×rows + 간격 + 하단 18.

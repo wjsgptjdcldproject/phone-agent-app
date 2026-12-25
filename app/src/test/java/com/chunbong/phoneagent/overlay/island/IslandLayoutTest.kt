@@ -1,8 +1,12 @@
 package com.chunbong.phoneagent.overlay.island
 
+import com.chunbong.phoneagent.core.ActionEvent
+import com.chunbong.phoneagent.core.ActionKind
+import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.RectX
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -407,5 +411,127 @@ class IslandLayoutTest {
         assertFalse(director.isActive(0L))
         assertFalse(director.step(16L, 0.016f))
         assertEquals(0f, scene.visibleAlpha, 0f)
+    }
+
+    // ------------------------------------------------------------ v0.1.4 배치·컷아웃·오버플로우
+    @Test
+    fun landscapeIsDetectedAndSideCutoutIsNotUsedAsCameraHole() {
+        val d = 3.75f
+        // SM_S928N 세로 1440×3120 → 세로, 가로 3120×1440 → 가로(아일랜드 숨김 기본)
+        assertFalse(IslandGeometry.isLandscape(1440, 3120))
+        assertTrue(IslandGeometry.isLandscape(3120, 1440))
+        assertFalse(IslandGeometry.isLandscape(1440, 0)) // 기하 미확인은 세로 취급
+        // 분할 화면처럼 반듯한 정사각형도 가로로 보지 않는다
+        assertFalse(IslandGeometry.isLandscape(1440, 1440))
+
+        // 컷아웃 여러 개: 가로 모드 왼쪽 가장자리 컷아웃(0,600-128,668)은 중심에서 멀어 버린다
+        val leftEdge = IslandGeometry.CutoutRect(0f, 600f, 128f, 668f)
+        assertNull(IslandGeometry.pickTopCutout(listOf(leftEdge), 3120, d))
+        // 세로: 위쪽 가운데 컷아웃 Rect(686,0-754,128) 하나 → 그대로 선택
+        val topCenter = IslandGeometry.CutoutRect(686f, 0f, 754f, 128f)
+        val picked = IslandGeometry.pickTopCutout(listOf(leftEdge, topCenter), 1440, d)
+        assertEquals(topCenter, picked)
+        // 빈 목록·0 크기 → null
+        assertNull(IslandGeometry.pickTopCutout(emptyList(), 1440, d))
+        assertNull(IslandGeometry.pickTopCutout(listOf(IslandGeometry.CutoutRect(700f, 0f, 700f, 128f)), 1440, d))
+        // 선택된 컷아웃으로 홀 지름·중심 계산이 그대로 맞는다
+        val hole = IslandGeometry.holeDiameter(1440, picked!!.left, picked.top, picked.right, picked.bottom, d)
+        assertEquals(68f * 0.78f, hole, 0.01f)
+    }
+
+    @Test
+    fun hangingPlacementDropsPillAndCardBelowStatusBar() {
+        val d = 3.75f
+        val m = IslandMetrics(d)
+        val hole = IslandGeometry.holeDiameter(1440, 686f, 0f, 754f, 128f, d)
+        val cy = IslandGeometry.centerY(131f, d) // 69.43
+        m.update(1440, 720f, cy, hole, false)
+        assertTrue(m.applyPlacement(IslandPlacement.HANGING))
+        val statusBarBottom = 131f
+        val expectedCy = statusBarBottom + 2f * d + m.pillH / 2f
+        assertEquals(expectedCy, m.pillCenterY(), 0.01f)
+        assertEquals(cy, IslandGeometry.centerY(131f, d), 0.01f)
+        // v0.1.3 회귀: shapes.pill 은 placement 와 무관하게 cy(상태바)에 그렸다
+        val shapes = IslandShapes(m)
+        val springs = IslandSprings()
+        springs.width.snapTo(400f)
+        springs.height.snapTo(m.pillH)
+        val pill = shapes.pill(springs)
+        assertEquals(expectedCy, pill.centerY, 0.01f)
+        assertEquals(statusBarBottom + 2f * d, pill.top, 0.01f)
+        // 카드 top·창 높이도 내려간 알약 기준
+        assertEquals(expectedCy + m.pillH / 2f + 8f * d, m.stackTop(), 0.01f)
+        assertEquals(Math.round(expectedCy + m.pillH / 2f + 40f * d), m.compactWindowHeight())
+        // 기본 HOLE_CENTER·TOP_RIGHT 는 종전과 같다(cy 그대로)
+        m.applyPlacement(IslandPlacement.TOP_RIGHT)
+        assertEquals(cy, m.pillCenterY(), 0.01f)
+        m.applyPlacement(IslandPlacement.HOLE_CENTER)
+        assertEquals(cy, m.pillCenterY(), 0.01f)
+    }
+
+    @Test
+    fun topRightLongTextIsClippedAndCardHeaderLeavesRoomForElapsed() {
+        val d = 3.75f
+        val m = IslandMetrics(d)
+        val hole = IslandGeometry.holeDiameter(1440, 686f, 0f, 754f, 128f, d)
+        m.update(1440, 720f, IslandGeometry.centerY(131f, d), hole, false)
+        m.applyPlacement(IslandPlacement.TOP_RIGHT)
+        val c = IslandCompactContent(m)
+        val lead = m.leadSize
+        // 아주 긴 문구(10000px)도 최대 폭(maxPillW 618.5px)으로 캡 — 알약이 오른쪽 마진을 넘지 않는다
+        val w = c.desiredWidth(lead, 10_000f)
+        assertEquals(618.5f, w, 0.01f)
+        assertEquals(618.5f, m.maxPillW, 0.01f)
+        // 알약 안 문구 가용 폭 ≥ 0 이고, 가용 폭을 넘는 문구는 말줄임 전제(maxTrailing)와 일치
+        val avail = c.maxTrailingWidth(lead)
+        assertTrue(avail > 0f)
+        assertEquals(618.5f - m.padding * 2f - lead - m.innerGap, avail, 0.01f)
+        // 알약 왼쪽 끝 고정 → 오른쪽 끝은 화면 오른쪽 마진(12dp=45px) 안
+        assertEquals(776.5f, m.pillLeft(w), 0.01f)
+        assertTrue(m.pillLeft(w) + w <= 1440f - 45f + 0.01f)
+
+        // 카드 헤더: 우상단 경과 글자 몫을 뺀 폭만 헤더에 쓴다(165dp 좁은 카드에서 겹침 방지)
+        val maxTextW = m.cardWidth() - 2f * 16f * d // 618.5 - 120 = 498.5px
+        val nameOffset = (36f + 10f) * d // 아바타 36dp + 간격 10dp = 172.5px
+        val elapsedW = 60f
+        val gap = 8f * d
+        val headerAvail = IslandStackPainter.headerTextMaxWidth(maxTextW, nameOffset, elapsedW, gap)
+        assertEquals(maxTextW - nameOffset - elapsedW - gap, headerAvail, 0.01f)
+        assertTrue(headerAvail > 0f)
+        // 헤더 끝(nameX + headerAvail) + 간격 ≤ 경과 시작(right - elapsedW)
+        val nameX = 32f * d + nameOffset
+        val elapsedLeft = 32f * d + maxTextW - elapsedW
+        assertTrue(nameX + headerAvail + gap <= elapsedLeft + 0.01f)
+        // 공간이 모자라면 0 이하로 내려가지 않는다
+        assertEquals(0f, IslandStackPainter.headerTextMaxWidth(100f, 90f, 60f, 8f), 0f)
+    }
+
+    @Test
+    fun autoExpandDecisionAppliesToElapsedNormalResultForStopSnap() {
+        val cfg = IslandConfig(cardAutoExpandMs = 1500)
+        val okFast = ActionEvent(ActionPhase.FINISHED_OK, kind = ActionKind.TAP, elapsedMs = 500)
+        val okSlow = ActionEvent(ActionPhase.FINISHED_OK, kind = ActionKind.TAP, elapsedMs = 2100)
+        assertFalse(IslandAutoExpand.decide(cfg, okFast))
+        // 경과 초과(①) — v0.1.4 에서도 컨트롤러가 미리 알아야 STOP 을 먼저 옮긴다
+        assertTrue(IslandAutoExpand.decide(cfg, okSlow))
+        // 강제 펌침(차단·CONFIRM·실패·STOP)은 경과와 무관
+        assertTrue(IslandAutoExpand.isForced(ActionEvent(ActionPhase.CONFIRM_REQUIRED, elapsedMs = 0)))
+        assertTrue(IslandAutoExpand.isForced(ActionEvent(ActionPhase.BLOCKED_SECURITY, elapsedMs = 0)))
+        assertTrue(IslandAutoExpand.isForced(ActionEvent(ActionPhase.NOT_ALLOWED, elapsedMs = 0)))
+        assertTrue(IslandAutoExpand.isForced(ActionEvent(ActionPhase.FINISHED_UNVERIFIED, elapsedMs = 0)))
+        assertFalse(IslandAutoExpand.isForced(okFast))
+        assertTrue(IslandAutoExpand.decide(cfg, ActionEvent(ActionPhase.STOPPED, elapsedMs = 0)))
+        // STOP 충돌로 카드만 접기로 하면 펼치지 않는다
+        assertFalse(IslandAutoExpand.decide(cfg, okSlow, allowCard = false))
+        // 진행 중(ACTING)·시작(STARTED)은 카드 없음
+        assertFalse(IslandAutoExpand.decide(cfg, ActionEvent(ActionPhase.ACTING, kind = ActionKind.TAP, elapsedMs = 5000)))
+        assertFalse(IslandAutoExpand.decide(cfg, ActionEvent(ActionPhase.STARTED, kind = ActionKind.TAP, elapsedMs = 5000)))
+        // Director 인스턴스 판정과 같은 값
+        val m = IslandMetrics(density)
+        m.update(1080, 540f, 16f, 200f, false)
+        val director = IslandDirector(IslandScene(), m, density, { 0f }, { 0f })
+        director.configure(cfg)
+        assertEquals(director.shouldAutoExpand(elapsedMs = 2100), IslandAutoExpand.decide(cfg, okSlow))
+        assertEquals(director.shouldAutoExpand(elapsedMs = 500), IslandAutoExpand.decide(cfg, okFast))
     }
 }

@@ -13,8 +13,15 @@ python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --port 8443 --lo
 curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
 
 # 4) 테스트
-python3 -m unittest discover -s bridge/tests -v   # 15 tests OK
+python3 -m unittest discover -s bridge/tests -v   # 18 tests OK
 ```
+
+## v0.1.4 보강
+- `POST /command` 에 `expiresAtMs`(이미 지났으면 400 `command_expired` -32002), `wait_seconds`(0~30 — 폰 응답을 기다려 200, 타임아웃 504 `result_unknown` -32003) 추가.
+- 본문 비객체·잘못된 id·params 비객체·잘못된 만료/wait → JSON-RPC 오류 400(-32700/-32600/-32601/-32602) · 본문 1MiB 상한 · 핸드셰이크 읽기 10초 상한.
+- 페어링 토큰은 64자 hex 만 허용(`bad_token_format` · 형식 오류는 페어 코드를 소모하지 않음). 헤더 파싱 실패 JSON 은 close 4001 `bad_hello`.
+- WS 핸들러가 예외로 끝나도 세션을 finally 에서 확실히 해제 · 폰 응답은 `BridgeCore.deliver_phone_reply(id)` 로 대기자에게 전달.
+- `_respond` 를 async + drain 으로 바꿔 응답이 닫히기 전에 플러시되도록 함.
 
 ## 보안 동작 요약
 
@@ -26,4 +33,4 @@ python3 -m unittest discover -s bridge/tests -v   # 15 tests OK
 - 로컬 API: 루프백 + 로컬 토큰 + **`CF-Connecting-IP`/`CF-Ray` 헤더가 하나라도 있으면 403** (터널 경유 요청 전부 거부)
 - 명령: 폰 연결이 살아 있을 때만 전달(202), 없으면 503 — **큐 없음**. 전송 실패는 502, 자동 재전송 없음
 - 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만
-- 알려진 한계: WebSocket 구현은 최소 RFC6455(핑/텍스트/클로즈)만, 대용량 스트리밍 없음. 첫 hello 의 `code` 제출은 폰 앱 쪽 2차 보완 예정(브리지·코어 테스트는 완비). Windows 서비스 설치 스크립트·자동 재바인드(Tailscale IP 변경 감시)는 4단계에서 추가.
+- 알려진 한계: WebSocket 구현은 최소 RFC6455(핑/텍스트/클로즈)만, 대용량 스트리밍 없음. Windows 서비스 설치 스크립트·자동 재바인드(Tailscale IP 변경 감시)는 4단계에서 추가.

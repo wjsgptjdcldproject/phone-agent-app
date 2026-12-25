@@ -89,6 +89,39 @@ object Protocol {
         req
     }
 
+    /** 상세 파싱 결과 — 수신 핸들러가 상황에 맞는 JSON-RPC 오류 응답을 돌려주기 위해 쓴다(v0.1.4). */
+    sealed interface RequestParse {
+        data class Ok(val request: RpcRequest) : RequestParse
+        data class Error(val id: String?, val code: Int, val message: String) : RequestParse
+    }
+
+    /**
+     * `parseRequest` 와 같은 규칙(JSON-RPC 2.0 · id 1~128자 · v1 메서드)이지만, 실패 원인과 id 를 알려 준다.
+     * · JSON 이 깨졌으면 -32700(parse_error, id 없음)
+     * · jsonrpc 버전·id·method 형식이 틀렸으면 -32600(invalid_request)
+     * · 모르는 메서드(`shell` 포함)는 -32601(method_not_found)
+     * · params 가 객체가 아니면 -32602(invalid_params)
+     */
+    fun parseRequestDetailed(text: String): RequestParse {
+        val el = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
+            ?: return RequestParse.Error(null, Errors.PARSE_ERROR, "parse_error")
+        val id = (el["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.isNotBlank() && it.length <= 128 }
+        val version = (el["jsonrpc"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (version != JSONRPC) return RequestParse.Error(id, Errors.INVALID_REQUEST, "invalid_request")
+        if (id == null) return RequestParse.Error(null, Errors.INVALID_REQUEST, "invalid_id")
+        val method = (el["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: return RequestParse.Error(id, Errors.INVALID_REQUEST, "invalid_method")
+        if (method !in METHODS) return RequestParse.Error(id, Errors.METHOD_NOT_FOUND, "method_not_found")
+        val paramsEl = el["params"]
+        val params = when (paramsEl) {
+            null -> null
+            is JsonObject -> paramsEl
+            else -> return RequestParse.Error(id, Errors.INVALID_PARAMS, "invalid_params")
+        }
+        return RequestParse.Ok(RpcRequest(id = id, method = method, params = params))
+    }
+
     fun encodeRequest(req: RpcRequest): String = json.encodeToString(req)
 
     fun parseResponse(text: String): Result<RpcResponse> = runCatching {

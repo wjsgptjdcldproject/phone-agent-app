@@ -31,9 +31,12 @@
 - 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체.
 - 실패 잠금: 5회/60초 → 5분. **토큰 인증 실패만** 집계(`AuthGate`). 중복 연결 거부·네트워크 오류는 미산입.
 
-## 3. 리플레이 가드
+## 3. 리플레이 가드 (v0.1.4 적용)
 
 - `ReplayGuard`: 세션 순번(엄격히 증가) · 명령 ID(최근 512개) · 만료시간(now > expiresAtMs 거부)
+- **수신 경로 적용(v0.1.4)**: 브리지는 명령 `params` 에 `_seq` · `_command_id` · `_expires_at_ms` 를 붙이고, 폰은 `BridgeReplayFieldsParser` 로 세 필드를 요구해 `ReplayGuard.accept` 로 검사한다(필드 누락·만료·중복·역순 → `-4002 replay_rejected`). 새 세션 `AUTHENTICATED` 시 가드를 초기화한다.
+- **hello 응답 판별(v0.1.4)**: 폰은 `HelloAck.classify` 로 JSON 파싱해 `id == "hello-1"` · `error` 유무를 본다(이전 문자열 검사가 Python `json.dumps` 공백과 성공 `result` 의 `"error":""` 키 때문에 실패·오인이 냈다). 인증 응답이 10초 안에 없으면 소켓을 끊고 백오프 재연결한다(`AUTH_TIMEOUT_SECONDS`).
+- **파싱 오류 응답(v0.1.4)**: 깨진 JSON/-32700, 형식 틀림/-32600, 모르는 메서드/-32601, params 비객체/-32602 를 `Protocol.parseRequestDetailed` 로 구분해 id 가 있으면 JSON-RPC 오류로 답한다.
 - 브리지는 명령 큐가 없다 — 폰 연결이 없으면 503. 결과 불명 변이는 자동 재전송하지 않는다.
 
 ## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 11개)
@@ -78,8 +81,12 @@
 
 - 인증: 256bit 로컬 토큰 헤더 `X-Phone-Agent-Token` (파일 `state/local_token`, 0600 — **전용 실행기만 보유**)
 - 거부: 비루프백 · `CF-Connecting-IP`/`CF-Ray` 헤더가 하나라도 있음 · 토큰 불일치 → 403
-- `GET /status` · `POST /command` (`{method, params, id}`)
+- `GET /status` · `POST /command` (`{method, params, id, expiresAtMs?, wait_seconds?}`)
 - 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
+- **만료(v0.1.4)**: 실행기가 보낸 `expiresAtMs` 가 이미 지났으면 400 `command_expired`(-32002), 아니면 브리지 TTL(최대 30초)과 실행기 마감 중 이른 쪽을 `_expires_at_ms` 로 쓴다.
+- **응답 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`).
+- **형식 오류 응답(v0.1.4)**: JSON 깨짐 -32700 · 비객체/잘못된 id -32600 · 모르는 메서드 -32601 · params 비객체·잘못된 만료/wait -32602 · 본문 1MiB 초과 400.
+- 페어링 토큰은 64자 hex 만 허용(아니면 `bad_token_format` · 페어 코드는 소모하지 않는다). 핸드셰이크 헤더·hello 읽기에 10초 상한.
 - 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만(좌표·화면 내용 없음).
 
 ## 7. 시험 기준 대응

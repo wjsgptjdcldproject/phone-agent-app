@@ -22,7 +22,7 @@ class IslandShapes(private val m: IslandMetrics) {
         w *= 1f - stretch
         h = min(h, w)
         val left = m.pillLeft(w) + sp.offsetX.value()
-        val top = m.cy - h / 2f
+        val top = m.pillCenterY() - h / 2f
         return RectX(left, top, left + w, top + h)
     }
 

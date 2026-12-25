@@ -140,4 +140,69 @@ class NetSecurityTest {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", AuthGate.hashToken("abc"))
         assertNotNull(token)
     }
+
+    // ------------------------------------------------------------ v0.1.4 hello 응답·브리지 봉투
+    @Test
+    fun helloAckParsesCompactAndPythonSpacedResponses() {
+        val helloId = ReverseWssClient.HELLO_ID
+        // 브리지 성공 응답 — compact(구현체)와 Python json.dumps 기본 공백 형식 둘 다
+        val compact = """{"jsonrpc":"2.0","id":"hello-1","result":{"ok":true,"verified":true,"evidence":"authenticated","error":""}}"""
+        val spaced = """{"jsonrpc": "2.0", "id": "hello-1", "result": {"ok": true, "verified": true, "evidence": "authenticated", "error": ""}}"""
+        assertTrue(HelloAck.classify(compact, helloId) is HelloAckResult.Ack)
+        assertTrue(HelloAck.classify(spaced, helloId) is HelloAckResult.Ack)
+        // v0.1.3 문자열 검사(`"id":"hello-1"` · `"error"` 포함)가 실패했던 두 경우의 회귀 방지
+        assertFalse(spaced.contains("\"id\":\"$helloId\""))
+        assertTrue(spaced.contains("\"error\"")) // 성공 result 에도 error 키가 있다
+
+        val authError = """{"jsonrpc": "2.0", "id": "hello-1", "error": {"code": 4001, "message": "bad_token"}}"""
+        val err = HelloAck.classify(authError, helloId) as HelloAckResult.AuthError
+        assertEquals(4001, err.code)
+        assertEquals("bad_token", err.message)
+
+        // 다른 id 의 일반 명령 응답·깨진 문자열은 hello 응답이 아니다
+        val cmdResp = """{"jsonrpc":"2.0","id":"cmd-1","result":{"ok":true,"error":""}}"""
+        assertEquals(HelloAckResult.NotHello, HelloAck.classify(cmdResp, helloId))
+        assertEquals(HelloAckResult.NotHello, HelloAck.classify("not json", helloId))
+        assertEquals(HelloAckResult.NotHello, HelloAck.classify("{}", helloId))
+        // id 가 숫자여도 hello 응답으로 보지 않는다
+        assertEquals(HelloAckResult.NotHello, HelloAck.classify("""{"jsonrpc":"2.0","id":1,"result":{}}""", helloId))
+    }
+
+    @Test
+    fun bridgeReplayFieldsRequireSeqCommandIdAndExpiry() {
+        val params = kotlinx.serialization.json.buildJsonObject {
+            put("_seq", kotlinx.serialization.json.JsonPrimitive(7))
+            put("_command_id", kotlinx.serialization.json.JsonPrimitive("cmd-abc"))
+            put("_expires_at_ms", kotlinx.serialization.json.JsonPrimitive(1_800_000_000_000L))
+            put("x", kotlinx.serialization.json.JsonPrimitive(540))
+        }
+        val fields = BridgeReplayFieldsParser.parse(params)
+        assertNotNull(fields)
+        assertEquals(7L, fields!!.seq)
+        assertEquals("cmd-abc", fields.commandId)
+        assertEquals(1_800_000_000_000L, fields.expiresAtMs)
+        assertTrue(BridgeReplayFieldsParser.hasAny(params))
+
+        fun obj(build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) =
+            kotlinx.serialization.json.buildJsonObject { build() }
+        // 하나라도 빠지면 null(거부)
+        assertNull(BridgeReplayFieldsParser.parse(obj { put("_seq", kotlinx.serialization.json.JsonPrimitive(1)) }))
+        assertNull(BridgeReplayFieldsParser.parse(obj {
+            put("_seq", kotlinx.serialization.json.JsonPrimitive(1))
+            put("_command_id", kotlinx.serialization.json.JsonPrimitive("c"))
+        }))
+        // 타입 오류·빈 commandId 도 거부
+        assertNull(BridgeReplayFieldsParser.parse(obj {
+            put("_seq", kotlinx.serialization.json.JsonPrimitive("1"))
+            put("_command_id", kotlinx.serialization.json.JsonPrimitive("c"))
+            put("_expires_at_ms", kotlinx.serialization.json.JsonPrimitive(1L))
+        }))
+        assertNull(BridgeReplayFieldsParser.parse(obj {
+            put("_seq", kotlinx.serialization.json.JsonPrimitive(1))
+            put("_command_id", kotlinx.serialization.json.JsonPrimitive("  "))
+            put("_expires_at_ms", kotlinx.serialization.json.JsonPrimitive(1L))
+        }))
+        assertNull(BridgeReplayFieldsParser.parse(null))
+        assertFalse(BridgeReplayFieldsParser.hasAny(null))
+    }
 }

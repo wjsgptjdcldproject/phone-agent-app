@@ -53,6 +53,9 @@ class ReverseWssClient(
     @Volatile
     private var stopped: Boolean = true
     private var retryTask: ScheduledFuture<*>? = null
+    private var authTimeoutTask: ScheduledFuture<*>? = null
+    @Volatile
+    private var awaitingHello: Boolean = false
     private var authSentAt: Long = 0L
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -78,6 +81,8 @@ class ReverseWssClient(
         attempt = 0
         retryTask?.cancel(false)
         retryTask = null
+        cancelAuthTimeout()
+        awaitingHello = false
         // 이전 소켓이 남아 있으면 정리한 뒤 새로 연다(중복 소켓 0).
         val previous = ws
         ws = null
@@ -93,6 +98,8 @@ class ReverseWssClient(
         if (stopped) return
         retryTask?.cancel(false)
         retryTask = null
+        cancelAuthTimeout()
+        awaitingHello = false
         attempt = 0
         val previous = ws
         ws = null
@@ -115,6 +122,8 @@ class ReverseWssClient(
         stopped = true
         retryTask?.cancel(false)
         retryTask = null
+        cancelAuthTimeout()
+        awaitingHello = false
         runCatching { ws?.close(NORMAL_CLOSE, "off") }
         ws = null
         setState(LinkState.STOPPED)
@@ -132,8 +141,29 @@ class ReverseWssClient(
         ws = client.newWebSocket(request, listener)
     }
 
+    /**
+     * hello 응답 대기 상한(v0.1.4) — 브리지에 TCP가 붙어도 hello 응답이 안 오면
+     * 상태가 CONNECTING 에서 영원히 머물렀다(`authSentAt` 만 기록되고 쓰이지 않음).
+     * 10초 안에 응답이 없으면 소켓을 끊고 백오프 재연결로 넘긴다.
+     */
+    private fun armAuthTimeout(webSocket: WebSocket) {
+        cancelAuthTimeout()
+        authTimeoutTask = scheduler.schedule({
+            if (awaitingHello && ws === webSocket) {
+                awaitingHello = false
+                runCatching { webSocket.cancel() }
+            }
+        }, AUTH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun cancelAuthTimeout() {
+        authTimeoutTask?.cancel(false)
+        authTimeoutTask = null
+    }
+
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (ws !== webSocket) return
             val token = tokenProvider()
             if (token.isNullOrEmpty()) {
                 webSocket.close(4001, "no_token")
@@ -147,23 +177,38 @@ class ReverseWssClient(
             )
             val hello = RpcRequest(id = HELLO_ID, method = "hello", params = params)
             authSentAt = System.currentTimeMillis()
+            awaitingHello = true
+            armAuthTimeout(webSocket)
             webSocket.send(Protocol.encodeRequest(hello))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (ws !== webSocket) return // 교체·정리된 옛 소켓의 프레임은 무시
             if (text.toByteArray(Charsets.UTF_8).size > Guardrails.MAX_FRAME_BYTES) {
                 webSocket.close(1009, "frame_too_large")
                 return
             }
-            if (text.contains("\"id\":\"$HELLO_ID\"")) {
-                if (text.contains("\"error\"")) {
-                    webSocket.close(4001, "auth_failed")
-                } else {
-                    attempt = 0
-                    setState(LinkState.AUTHENTICATED)
+            if (awaitingHello) {
+                // 인증 전에는 hello 응답만 처리한다 — JSON 파싱으로 판별(v0.1.4).
+                when (val ack = HelloAck.classify(text, HELLO_ID)) {
+                    is HelloAckResult.Ack -> {
+                        awaitingHello = false
+                        cancelAuthTimeout()
+                        attempt = 0
+                        setState(LinkState.AUTHENTICATED)
+                    }
+
+                    is HelloAckResult.AuthError -> {
+                        awaitingHello = false
+                        cancelAuthTimeout()
+                        webSocket.close(4001, "auth_failed")
+                    }
+
+                    HelloAckResult.NotHello -> Unit // 인증 전 다른 프레임은 버린다
                 }
                 return
             }
+            if (state != LinkState.AUTHENTICATED) return
             onFrame(text)
         }
 
@@ -182,12 +227,16 @@ class ReverseWssClient(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (ws !== webSocket) return // 이미 교체·정리된 옛 소켓의 콜백은 무시
             ws = null
+            awaitingHello = false
+            cancelAuthTimeout()
             scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (ws !== webSocket) return
             ws = null
+            awaitingHello = false
+            cancelAuthTimeout()
             scheduleReconnect()
         }
     }
@@ -208,6 +257,8 @@ class ReverseWssClient(
     companion object {
         const val HELLO_ID = "hello-1"
         const val NORMAL_CLOSE = 1000
+        /** hello 응답 대기 상한(초) — 넘으면 소켓을 끊고 백오프 재연결. */
+        const val AUTH_TIMEOUT_SECONDS = 10L
 
         fun pinnedTrustManager(host: String, pinnedSha256: String): X509TrustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {

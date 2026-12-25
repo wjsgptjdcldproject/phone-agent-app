@@ -43,10 +43,19 @@ PROTOCOL_VERSION = 1
 PAIR_CODE_TTL_SECONDS = 120
 WS_PATH = "/ws"
 MAX_FRAME_BYTES = 4 * 1024 * 1024
+MAX_LOCAL_BODY_BYTES = 1024 * 1024
 HEARTBEAT_SECONDS = 30
 AUTH_MAX_FAILURES = 5
 AUTH_FAILURE_WINDOW_SECONDS = 60
 AUTH_LOCKOUT_SECONDS = 300
+HANDSHAKE_TIMEOUT_SECONDS = 10.0
+MAX_COMMAND_TTL_SECONDS = 30.0
+MAX_WAIT_SECONDS = 30.0
+# JSON-RPC 애플리케이션 오류 대역(로컬 API 응답)
+RPC_ERR_PHONE_NOT_CONNECTED = -32000
+RPC_ERR_SEND_FAILED = -32001
+RPC_ERR_COMMAND_EXPIRED = -32002
+RPC_ERR_RESULT_UNKNOWN = -32003
 TUNNEL_HEADERS = ("cf-connecting-ip", "cf-ray")
 SUPPORTED_METHODS = {
     "hello", "status", "tree", "screenshot",
@@ -67,6 +76,15 @@ def hash_token(token_hex: str) -> str:
 
 def constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def is_valid_phone_token(token: str) -> bool:
+    """폰이 만든 256bit 토큰 형식(64자 hex)인지 — 페어링 때 이상한 토큰 등록을 막는다."""
+    return isinstance(token, str) and len(token) == 64 and all(c in "0123456789abcdefABCDEF" for c in token)
+
+
+def is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def new_local_token() -> str:
@@ -293,6 +311,8 @@ class BridgeCore:
         """페어링 전 첫 hello — 1회용 코드 확인 후 토큰 해시·지문 저장."""
         if self.pairing.token_hash:
             return False, "already_paired"
+        if not is_valid_phone_token(token):
+            return False, "bad_token_format"
         if not self.consume_pair_code(code):
             return False, "bad_pair_code"
         self.pairing = PairingState(
@@ -318,22 +338,46 @@ class BridgeCore:
         return constant_time_equals(presented_token, self.local_token)
 
     # ---- 명령 전달(큐 없음)
-    def submit_command(self, method: str, params: Optional[Dict[str, Any]], expires_in_seconds: float = 30.0, req_id: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
-        """로컬 API → 폰. 폰이 인증된 연결로 살아 있을 때만 전송. 없으면 503(큐에 쌓지 않는다)."""
+    def submit_command(
+        self,
+        method: str,
+        params: Optional[Dict[str, Any]],
+        expires_in_seconds: float = 30.0,
+        req_id: Optional[str] = None,
+        expires_at_ms: Optional[float] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """로컬 API → 폰. 폰이 인증된 연결로 살아 있을 때만 전송. 없으면 503(큐에 넣지 않는다).
+
+        v0.1.4: 실행기가 보낸 만료 시각(`expiresAtMs` · `--wait`)을 존중한다.
+         · 이미 지난 명령은 보내지 않고 400 `command_expired`(재전송 없음)
+         · 브리지의 자체 TTL 은 최대 30초, 실행기의 만료가 더 이르면 그 시각을 쓴다.
+        """
         if method not in SUPPORTED_METHODS:
             return 400, rpc_error(req_id or "", -32601, "method_not_found")
+        if params is not None and not isinstance(params, dict):
+            return 400, rpc_error(req_id or "", -32602, "invalid_params")
+        if req_id is not None and (not isinstance(req_id, str) or not req_id.strip() or len(req_id) > 128):
+            return 400, rpc_error("", -32600, "invalid_id")
+        if expires_at_ms is not None and not is_number(expires_at_ms):
+            return 400, rpc_error(req_id or "", -32602, "invalid_expires")
         sess = self.session
         if sess is None or not sess.alive:
-            return 503, rpc_error(req_id or "", -32000, "phone_not_connected")
+            return 503, rpc_error(req_id or "", RPC_ERR_PHONE_NOT_CONNECTED, "phone_not_connected")
+        now = self.clock()
+        ttl = max(0.1, min(float(expires_in_seconds), MAX_COMMAND_TTL_SECONDS))
+        deadline_ms = int((now + ttl) * 1000)
+        if expires_at_ms is not None:
+            if expires_at_ms <= now * 1000:
+                return 400, rpc_error(req_id or "", RPC_ERR_COMMAND_EXPIRED, "command_expired")
+            deadline_ms = min(deadline_ms, int(expires_at_ms))
         self._next_seq += 1
         seq = self._next_seq
         command_id = req_id or uuid.uuid4().hex
-        now = self.clock()
         envelope = {
             "jsonrpc": "2.0",
             "id": command_id,
             "method": method,
-            "params": dict(params or {}, _seq=seq, _expires_at_ms=int((now + expires_in_seconds) * 1000), _command_id=command_id),
+            "params": dict(params or {}, _seq=seq, _expires_at_ms=deadline_ms, _command_id=command_id),
         }
         self.forwarded_commands += 1
         try:
@@ -341,9 +385,30 @@ class BridgeCore:
         except Exception as exc:  # 소켓 오류 → 결과 불명, 자동 재전송 안 함
             sess.alive = False
             self._audit(command_id, method, "send_failed", str(exc)[:80])
-            return 502, rpc_error(command_id, -32001, "send_failed")
+            return 502, rpc_error(command_id, RPC_ERR_SEND_FAILED, "send_failed")
         self._audit(command_id, method, "forwarded", "")
         return 202, {"jsonrpc": "2.0", "id": command_id, "result": {"accepted": True, "seq": seq, "command_id": command_id}}
+
+    # ---- 폰 응답 대기(로컬 API `wait_seconds` — 타임아웃하면 result_unknown)
+    def begin_wait(self, command_id: str, loop: asyncio.AbstractEventLoop) -> asyncio.Future:
+        """폰 응답을 기다릴 Future 를 등록한다. 반드시 `submit_command` 전에 불러야 경합이 없다."""
+        fut = loop.create_future()
+        self._pending[str(command_id)] = fut
+        return fut
+
+    def cancel_wait(self, command_id: str) -> None:
+        self._pending.pop(str(command_id), None)
+
+    def deliver_phone_reply(self, reply: Dict[str, Any]) -> bool:
+        """폰이 보낸 JSON-RPC 응답을 기다리던 Future 에 넘긴다. 해당 id 대기자가 없으면 False."""
+        rid = reply.get("id") if isinstance(reply, dict) else None
+        if rid is None:
+            return False
+        fut = self._pending.pop(str(rid), None)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(reply)
+        return True
 
     def _audit(self, command_id: str, method: str, result: str, detail: str) -> None:
         line = {"ts": self.clock(), "command_id": command_id, "method": method, "result": result, "detail": detail[:80]}
@@ -610,15 +675,17 @@ class BridgeServer:
             writer.close()
             return
         ws = MinimalWebSocket(reader, writer)
+        session: Optional[ActiveSession] = None
         try:
-            request_line = await reader.readline()
+            # 핸드셰이크 읽기에도 상한(v0.1.4) — 연결만 걸어 두고 아무것도 안 보내는 클라이언트가 태스크를 붙잡지 않게
+            request_line = await asyncio.wait_for(reader.readline(), timeout=HANDSHAKE_TIMEOUT_SECONDS)
             if not request_line:
                 writer.close(); return
             parts = request_line.decode("latin1").split()
             path = parts[1] if len(parts) > 1 else ""
             headers: Dict[str, str] = {}
             while True:
-                line = await reader.readline()
+                line = await asyncio.wait_for(reader.readline(), timeout=HANDSHAKE_TIMEOUT_SECONDS)
                 if line in (b"\r\n", b"\n", b""):
                     break
                 k, _, v = line.decode("latin1").partition(":")
@@ -628,13 +695,18 @@ class BridgeServer:
             await ws.handshake(headers)
 
             # 첫 프레임 = hello (인증 전 명령 차단)
-            first = await ws.recv_text(timeout=10.0)
+            first = await ws.recv_text(timeout=HANDSHAKE_TIMEOUT_SECONDS)
             if not first:
                 await ws.close(4001, "no_hello"); return
-            msg = json.loads(first)
-            if msg.get("method") != "hello":
+            try:
+                msg = json.loads(first)
+            except Exception:
+                await ws.close(4001, "bad_hello"); return
+            if not isinstance(msg, dict) or msg.get("method") != "hello":
                 await ws.close(4001, "hello_required"); return
             params = msg.get("params") or {}
+            if not isinstance(params, dict):
+                await ws.close(4001, "bad_hello"); return
             token = str(params.get("token") or "")
             device = str(params.get("device") or "unknown")
             code = str(params.get("code") or "")
@@ -666,16 +738,16 @@ class BridgeServer:
                     reply = json.loads(text)
                 except Exception:
                     continue
-                rid = reply.get("id")
-                fut = self.core._pending.pop(str(rid), None) if rid is not None else None
-                if fut is not None and not fut.done():
-                    fut.set_result(reply)
-            self.core.unregister_session(session.session_id)
+                if isinstance(reply, dict):
+                    self.core.deliver_phone_reply(reply)
         except WebSocketClosed:
             pass
         except Exception:
             pass
         finally:
+            # 예외로 끝났을 때도 세션을 확실히 놓는다(v0.1.4) — 남으면 재연결이 "old_session_alive" 로 거부된다
+            if session is not None:
+                self.core.unregister_session(session.session_id)
             try:
                 writer.close()
             except Exception:
@@ -686,29 +758,35 @@ class BridgeServer:
         peer = writer.get_extra_info("peername")
         remote_host = str(peer[0]) if peer else None
         try:
-            request_line = await reader.readline()
+            request_line = await asyncio.wait_for(reader.readline(), timeout=HANDSHAKE_TIMEOUT_SECONDS)
             if not request_line:
                 writer.close(); return
             parts = request_line.decode("latin1").split()
             method, path = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
             headers: Dict[str, str] = {}
             while True:
-                line = await reader.readline()
+                line = await asyncio.wait_for(reader.readline(), timeout=HANDSHAKE_TIMEOUT_SECONDS)
                 if line in (b"\r\n", b"\n", b""):
                     break
                 k, _, v = line.decode("latin1").partition(":")
                 headers[k.strip().lower()] = v.strip()
-            length = int(headers.get("content-length", "0") or 0)
+            try:
+                length = int(headers.get("content-length", "0") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_LOCAL_BODY_BYTES:
+                await self._respond(writer, 400, {"error": "bad_content_length"})
+                return
             body = await reader.readexactly(length) if length > 0 else b""
             token = headers.get("x-phone-agent-token")
 
             if not self.core.local_api_allowed(remote_host, headers.keys(), token):
                 self.core.rejected_requests += 1
-                self._respond(writer, 403, {"error": "forbidden"})
+                await self._respond(writer, 403, {"error": "forbidden"})
                 return
 
             if method == "GET" and path == "/status":
-                self._respond(writer, 200, {
+                await self._respond(writer, 200, {
                     "ok": True,
                     "connected": bool(self.core.session and self.core.session.alive),
                     "paired": bool(self.core.pairing.token_hash),
@@ -719,17 +797,42 @@ class BridgeServer:
                 try:
                     payload = json.loads(body.decode("utf-8") or "{}")
                 except Exception:
-                    self._respond(writer, 400, {"error": "bad_json"}); return
-                name = str(payload.get("method") or "")
-                if name not in SUPPORTED_METHODS:
-                    self._respond(writer, 400, rpc_error(payload.get("id", ""), -32601, "method_not_found")); return
-                status, res = self.core.submit_command(name, payload.get("params") or {}, req_id=payload.get("id"))
-                self._respond(writer, status, res)
+                    await self._respond(writer, 400, rpc_error("", -32700, "parse_error")); return
+                if not isinstance(payload, dict):
+                    await self._respond(writer, 400, rpc_error("", -32600, "invalid_request")); return
+                raw_id = payload.get("id")
+                if raw_id is not None and (not isinstance(raw_id, str) or not raw_id.strip() or len(raw_id) > 128):
+                    await self._respond(writer, 400, rpc_error("", -32600, "invalid_id")); return
+                name = payload.get("method")
+                if not isinstance(name, str) or name not in SUPPORTED_METHODS:
+                    await self._respond(writer, 400, rpc_error(raw_id or "", -32601, "method_not_found")); return
+                params = payload.get("params")
+                if params is not None and not isinstance(params, dict):
+                    await self._respond(writer, 400, rpc_error(raw_id or "", -32602, "invalid_params")); return
+                wait_seconds = payload.get("wait_seconds", 0)
+                if not is_number(wait_seconds) or wait_seconds < 0:
+                    await self._respond(writer, 400, rpc_error(raw_id or "", -32602, "invalid_wait")); return
+                wait_seconds = min(float(wait_seconds), MAX_WAIT_SECONDS)
+                command_id = raw_id or uuid.uuid4().hex
+                fut = self.core.begin_wait(command_id, asyncio.get_running_loop()) if wait_seconds > 0 else None
+                status, res = self.core.submit_command(
+                    name, params or {}, req_id=command_id, expires_at_ms=payload.get("expiresAtMs"),
+                )
+                if status != 202 or fut is None:
+                    self.core.cancel_wait(command_id)
+                    await self._respond(writer, status, res)
+                    return
+                try:
+                    reply = await asyncio.wait_for(fut, timeout=wait_seconds)
+                    await self._respond(writer, 200, reply)
+                except asyncio.TimeoutError:
+                    self.core.cancel_wait(command_id)
+                    await self._respond(writer, 504, rpc_error(command_id, RPC_ERR_RESULT_UNKNOWN, "result_unknown"))
                 return
-            self._respond(writer, 404, {"error": "not_found"})
+            await self._respond(writer, 404, {"error": "not_found"})
         except Exception:
             try:
-                self._respond(writer, 500, {"error": "internal"})
+                await self._respond(writer, 500, {"error": "internal"})
             except Exception:
                 pass
         finally:
@@ -739,9 +842,9 @@ class BridgeServer:
                 pass
 
     @staticmethod
-    def _respond(writer: asyncio.StreamWriter, status: int, obj: Dict[str, Any]) -> None:
+    async def _respond(writer: asyncio.StreamWriter, status: int, obj: Dict[str, Any]) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable"}.get(status, "OK")
+        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}.get(status, "OK")
         head = (
             f"HTTP/1.1 {status} {reason}\r\n"
             "Content-Type: application/json; charset=utf-8\r\n"
@@ -749,6 +852,10 @@ class BridgeServer:
             "Connection: close\r\n\r\n"
         ).encode("ascii")
         writer.write(head + body)
+        try:
+            await writer.drain()
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ CLI

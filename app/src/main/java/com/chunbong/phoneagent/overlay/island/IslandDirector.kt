@@ -64,12 +64,7 @@ class IslandDirector(
     }
 
     /** 알약 높이(px) — HANGING(행잉) 폴백이면 상태바 아래로 내려 앉힌다(§13-4 B). */
-    fun pillCenterY(): Float {
-        if (config.placement == IslandPlacement.HANGING && metrics.holeD > 0f) {
-            return metrics.statusBarBottom + metrics.dp(2f) + metrics.pillH / 2f
-        }
-        return metrics.cy
-    }
+    fun pillCenterY(): Float = metrics.pillCenterY()
 
     // ---------------------------------------------------------------- 등장·문구
     private fun appear(text: String, avatar: AgentMember, now: Long) {
@@ -412,10 +407,19 @@ class IslandDirector(
         isConfirm: Boolean = false,
         isBlocked: Boolean = false,
         isStopOrFail: Boolean = false,
-    ): Boolean =
-        elapsedMs > config.cardAutoExpandMs || chainLength >= 2 || isConfirm || isBlocked || isStopOrFail
+    ): Boolean = shouldAutoExpandFor(config, elapsedMs, chainLength, isConfirm, isBlocked, isStopOrFail)
 
     companion object {
+        /** 순수 판정(§13-3) — 컨트롤러가 표시 전 STOP 스냅을 위해 먼저 묻는다(v0.1.4). */
+        fun shouldAutoExpandFor(
+            config: IslandConfig,
+            elapsedMs: Long,
+            chainLength: Int = 1,
+            isConfirm: Boolean = false,
+            isBlocked: Boolean = false,
+            isStopOrFail: Boolean = false,
+        ): Boolean = elapsedMs > config.cardAutoExpandMs || chainLength >= 2 || isConfirm || isBlocked || isStopOrFail
+
         // ---- Director.java 정본 수치(축소 이식) ----
         const val CARD_CONTENT_DELAY_MS = 230L
         const val IN_DELAY_MS = 60L

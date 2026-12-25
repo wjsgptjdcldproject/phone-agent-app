@@ -18,6 +18,7 @@
 | ④ | 접근성 서비스 | `ACTION_ACCESSIBILITY_SETTINGS` 직접 이동 → 목록에서 「폰-에이전트-앱」 사용 켜고 복귀 | `ENABLED_ACCESSIBILITY_SERVICES` · `AccessibilityManager.getEnabledAccessibilityServiceList` · `AgentAccessibilityService.isConnected()` |
 
 - **동작 규칙**: 각 단계는 온보딩 화면에 들어온 뒤 **한 번만 자동 실행**한다. 거부·미완료한 단계는 `attempted` 로 기록하고 **건너뛰어 나머지 미승인 권한을 계속 순서대로 자동 요청**한다(`PermissionOnboarding.nextAutoStep` — 무한 반복 금지). 시도한 뒤에도 미승인이면 그 카드는 「필요」 + 버튼으로 수동 재시도할 수 있고, 미시도 카드는 「대기」 + 버튼. `MainActivity.onResume()` 이 `resumeTick` 을 올리면 승인 상태를 다시 읽어 다음 단계로 자동 진행하고, **4개 모두 승인되면 `onAllGranted()` → 홈(tab 0) 자동 진입**. 시스템 뒤로가기 = 「나중에」.
+- **v0.1.4 수정 — 「한 번에 한 단계만」**: v0.1.3 은 `LaunchedEffect(snapshot, attempted)` 가 `attempted` 변경마다 다시 시작해 350ms 간격으로 **네 단계를 결과를 기다리지 않고 연달아 실행**했다(권한 대화상자 위에 카메라 권한·배터리·접근성 설정 화면이 겹쳐 열림). ⇒ 순수 상태 `AutoOnboardingState`(attempted · pending · pauseTickAtLaunch)로 분리 — pending 이 있으면 다음 단계를 내주지 않고, Activity `onPause`(`pauseTick`)로 실제 화면을 다녀온 뒤 `onResume` 또는 권한 결과 콜백(`settle`)이 왔을 때만 대기 해제 후 다음 단계를 예약한다. 이미 승인된 단계는 `nextAutoStep` 이 건너뛰고, 거부한 단계는 attempted 로 남아 다시 자동 요청하지 않는다. 시작 화면을 열지 못한 단계는 건너뛰고 다음 단계로 이어 간다. (테스트: `PermissionOnboardingTest.autoOnboarding*` 5건)
 - **「나중에」 스킵**: 이번 실행 동안만 유지하며 홈 최상단 배너(`⚠ 권한 설정 N개 남았어요 — 이어서 설정 ›`)로 **1탭 재실행**한다. 앱을 다시 열면 미승인 권한이 남은 한 자동 재개된다.
 - **`SYSTEM_ALERT_WINDOW` 없음 유지**: 오버레이·STOP·아일랜드·커서는 전부 `TYPE_ACCESSIBILITY_OVERLAY`(접근성 서비스)만 사용하므로 별도 오버레이 권한을 추가하지 않는다(매니페스트 무변경).
 - **매니페스트 추가 1건(일반 권한)**: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — ③ `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 띄우려면 필요한 일반 권한(런타임 대화상자 없음).

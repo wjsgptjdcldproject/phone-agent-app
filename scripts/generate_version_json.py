@@ -27,10 +27,10 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.3 — 설치 후 첫 로딩 시 모든 권한을 순서대로 자동 요청: ① 알림(POST_NOTIFICATIONS) → ② 카메라(CAMERA · QR 페어링) → ③ 배터리 최적화 예외(ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) → ④ 접근성 서비스(ACTION_ACCESSIBILITY_SETTINGS 직접 이동 · 복귀 시 자동 감지)",
-    "모든 권한 승인 완료 시 홈으로 자동 진입 · 「나중에」로 건너뛰면 홈 상단 배너로 1탭 재실행(미승인 권한 잔여 시 앱 다시 열면 자동 재개)",
-    "금융·인증 차단목록 +7 (35 → 42) — 삼성 패스 · 삼성 패스 자동 완성 · 삼성 계정 인증 · Microsoft Authenticator · PayPal · 한국조폐공사 kpay · SKT USIM 스마트카드 서비스",
-    "SYSTEM_ALERT_WINDOW 없음 유지(오버레이는 TYPE_ACCESSIBILITY_OVERLAY) · 최소 권한 · 전용 서명 키(「피클과 아이들」 키와 공유 금지) · 패키지 com.chunbong.phoneagent",
+    "v0.1.4 — 첫 실행 자동 권한 온보딩 수정: 결과를 기다리지 않고 네 단계가 350ms 간격으로 연달아 실행되던 버그를 고쳐 한 번에 한 단계씩 진행(권한 대화상자 결과·시스템 설정 복귀를 확인한 뒤 다음 단계)",
+    "아일랜드: 가로 모드·넓은 분할 화면은 숨김 기본(회전 시 기하 즉시 재측정) · 위쪽 가운데 컷아웃만 카메라 홀로 선택 · 홀 아래(행잉) 배치에서 알약이 실제로 상태바 아래로 내려감 · 카드 헤더 말줄임이 우상단 경과 글자와 겹치던 문제 수정",
+    "연결·안전: hello 응답을 JSON 파싱으로 판별(브리지 성공 응답 오인 수정) + 인증 응답 10초 타임아웃 · 브리지 봉투 _seq/_command_id/_expires_at_ms 리플레이 가드를 수신 경로에 적용 · 카드 자동 펼침(경과 초과 포함) 전 STOP 스냅 · STOP 이동 애니메이션 취소 시 옛 콜백 무시",
+    "브리지·실행기: 실행기 만료(expiresAtMs) 존중 · 형식 오류 응답 · --wait 폰 응답 대기(타임아웃 504 result_unknown) · 토큰 형식 검증 · 핸드셰이크 타임아웃 — SYSTEM_ALERT_WINDOW 없음 유지 · 전용 서명 키 · 패키지 com.chunbong.phoneagent",
 ]
 
 

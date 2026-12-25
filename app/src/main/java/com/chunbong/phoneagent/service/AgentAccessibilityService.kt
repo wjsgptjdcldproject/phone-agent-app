@@ -3,7 +3,7 @@ package com.chunbong.phoneagent.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
-import android.graphics.Rect
+import android.content.res.Configuration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -83,6 +83,15 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    /**
+     * 화면 회전·분할 화면·폴드 변경 시 기하를 다시 읽는다(v0.1.4).
+     * 이전에는 서비스 연결·세션 재개 때만 읽어, 회전 뒤 STOP 위치·아일랜드 기준선이 예전 화면 그대로였다.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshGeometry()
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         PhoneAgentApp.from(this).controller.onAccessibilityDisconnected()
         if (instance === this) instance = null
@@ -128,16 +137,20 @@ class AgentAccessibilityService : AccessibilityService() {
             val bounds = windowMetrics.bounds
             val insets = windowMetrics.windowInsets
             val density = resources.displayMetrics.density
-            val cutout: Rect? = insets.displayCutout?.boundingRects?.firstOrNull()
+            // 컷아웃 사각형 여러 개(가로 모드의 가장자리 컷아웃 등) 중 위쪽 가운데 것 하나만 고른다(v0.1.4).
+            val cutouts = insets.displayCutout?.boundingRects.orEmpty().map {
+                IslandGeometry.CutoutRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat())
+            }
+            val cutout = IslandGeometry.pickTopCutout(cutouts, bounds.width(), density)
             // 컷아웃 사각형 자체의 min(w,h)×0.78 (SM_S928N: Rect(686,0-754,128) → 68×0.78 = 53.04px)
             val holeD = IslandGeometry.holeDiameter(
                 bounds.width(),
-                cutout?.left?.toFloat(), cutout?.top?.toFloat(), cutout?.right?.toFloat(), cutout?.bottom?.toFloat(),
+                cutout?.left, cutout?.top, cutout?.right, cutout?.bottom,
                 density,
             )
             val statusBar = insets.getInsets(WindowInsets.Type.statusBars()).top.toFloat()
             val navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom.toFloat()
-            val cx = IslandGeometry.centerX(bounds.width(), cutout?.exactCenterX(), density)
+            val cx = IslandGeometry.centerX(bounds.width(), cutout?.centerX, density)
             val cy = IslandGeometry.centerY(statusBar, density)
             ScreenGeometry(bounds.width(), bounds.height(), cx, cy, holeD, statusBar, navBottom, density)
         }.getOrNull() ?: return

@@ -99,3 +99,55 @@ object PermissionOnboarding {
         OnboardingStep.ACCESSIBILITY -> "접근성 설정 열기"
     }
 }
+
+/**
+ * v0.1.4 — 자동 온보딩 진행 상태(순수 로직 · 단위 테스트 대상).
+ *
+ * v0.1.3 은 `LaunchedEffect(snapshot, attempted)` 가 `attempted` 변경마다 다시 시작해
+ * 350ms 간격으로 **네 단계를 결과를 기다리지 않고 연달아 실행**했다(권한 대화상자 위에 카메라 권한·설정 화면이 겹쳐 열림).
+ * 여기서는 **한 번에 한 단계만** 자동 실행한다:
+ *  ① [launchNext] 로 미승인·미시도 단계 1개를 예약(pending)한다 — pending 이 있으면 다음 단계를 내주지 않는다.
+ *     이때의 `pauseTick`(액티비티 onPause 누적 횟수)을 함께 기록한다.
+ *  ② 권한 대화상자·시스템 설정 화면이 뜨며 앱이 내려가면 Activity 의 pauseTick 이 증가한다.
+ *  ③ 결과가 돌아오면(대화상자 콜백 [settle] 또는 화면 복귀 [onAppResumed]) pending 을 풀고,
+ *     그다음에야 다음 단계를 예약한다. `pauseTick` 이 그대로면(아무 화면도 안 띄운 초기 onResume) 대기를 유지한다.
+ * 거부한 단계는 attempted 로 남아 다시 자동 요청하지 않으며, 이미 승인된 단계는 [PermissionOnboarding.nextAutoStep] 이 건너뛴다.
+ */
+data class AutoOnboardingState(
+    val attempted: Set<OnboardingStep> = emptySet(),
+    val pending: OnboardingStep? = null,
+    val pauseTickAtLaunch: Int = -1,
+) {
+    /** 지금 자동으로 예약할 수 있는 다음 단계(대기 중이면 null). */
+    fun nextAutoStep(snapshot: PermissionSnapshot): OnboardingStep? =
+        if (pending != null) null else PermissionOnboarding.nextAutoStep(snapshot, attempted)
+
+    /**
+     * 자동 실행 1단계 예약 — 대기 중(pending)이면 아무것도 내주지 않는다.
+     * 반환: (새 상태, 실행할 단계 또는 null).
+     */
+    fun launchNext(snapshot: PermissionSnapshot, pauseTick: Int): Pair<AutoOnboardingState, OnboardingStep?> {
+        if (pending != null) return this to null
+        val step = PermissionOnboarding.nextAutoStep(snapshot, attempted) ?: return this to null
+        return copy(attempted = attempted + step, pending = step, pauseTickAtLaunch = pauseTick) to step
+    }
+
+    /** 카드 버튼 수동 재시도 — 이미 시도한 단계여도 대기로 잡아 결과를 기다린다. */
+    fun launchManual(step: OnboardingStep, pauseTick: Int): AutoOnboardingState =
+        copy(attempted = attempted + step, pending = step, pauseTickAtLaunch = pauseTick)
+
+    /** 권한 대화상자 결과 콜백 — 대기 해제(승인·거부 무관). */
+    fun settle(): AutoOnboardingState =
+        if (pending == null) this else copy(pending = null, pauseTickAtLaunch = -1)
+
+    /**
+     * 앱 복귀(onResume) — 대기 중 단계를 띄운 뒤 실제로 다른 화면에 다녀왔으면(pauseTick 증가)
+     * 대기 해제. 아직 아무 화면도 안 띄운 그대로의 onResume 이면 대기 유지.
+     */
+    fun onAppResumed(pauseTick: Int): AutoOnboardingState =
+        if (pending != null && pauseTick > pauseTickAtLaunch) settle() else this
+
+    /** 화면에 강조 표시할 단계 — 대기 중이면 그 단계, 아니면 첫 미승인 단계. */
+    fun activeStep(snapshot: PermissionSnapshot): OnboardingStep? =
+        pending ?: PermissionOnboarding.nextStep(snapshot)
+}

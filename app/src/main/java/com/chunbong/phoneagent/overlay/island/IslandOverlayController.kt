@@ -33,18 +33,26 @@ class IslandOverlayController(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var attached = false
     private var windowHeight = 0
+    /** 가로 모드·넓은 분할 화면(v0.1.4) — 아일랜드 숨김 기본(마스터 플랜 [미확인 22]). STOP 은 계속 동작. */
+    private var landscape = false
 
     val isShowing: Boolean get() = attached
+    val isLandscape: Boolean get() = landscape
     val currentStage: IslandDirector.Stage get() = view?.director?.stage ?: IslandDirector.Stage.HIDDEN
 
-    /** 접근성 서비스의 화면 기하로 치수를 갱신한다(서비스 `onMetricsChanged` 에서 호출). */
-    fun updateScreenGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+    /** 접근성 서비스의 화면 기하로 치수를 갱신한다(서비스 `onMetricsChanged`·회전 `onConfigurationChanged` 에서 호출). */
+    fun updateScreenGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean, landscape: Boolean = false) {
         val v = view ?: return
-        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet)
+        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet, landscape)
     }
 
-    private fun applyGeometry(v: IslandView, screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+    private fun applyGeometry(v: IslandView, screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean, landscape: Boolean) {
         val changed = v.metrics.update(screenW, centerX, centerY, holeD, isTablet)
+        if (this.landscape != landscape) {
+            this.landscape = landscape
+            // 가로로 돌아가면 진행 중이던 아일랜드 창을 바로 뺀다(창 0 · 프레임 0).
+            if (landscape) hideImmediately()
+        }
         if (changed) {
             v.director.configure(configProvider())
             v.scene.needsWindowHeightUpdate = true
@@ -54,10 +62,23 @@ class IslandOverlayController(
     }
 
     /** 화면 기하가 아직 없으면 여기서 계산한다(서비스에서 실제 WindowMetrics 를 읽어 넘긴다). */
-    fun ensureGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean) {
+    fun ensureGeometry(screenW: Int, centerX: Float, centerY: Float, holeD: Float, isTablet: Boolean, landscape: Boolean = false) {
         val v = ensureView()
-        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet)
+        applyGeometry(v, screenW, centerX, centerY, holeD, isTablet, landscape)
     }
+
+    /** 테마·아일랜드 설정만 바뀌었을 때 — 기하(screenW 등)를 건드리지 않고 색·치수 설정만 다시 적용한다(v0.1.4). */
+    fun refreshConfig() {
+        val v = view ?: return
+        v.director.configure(configProvider())
+        if (attached) {
+            v.scheduleFrame()
+            v.invalidate()
+        }
+    }
+
+    /** 이 이벤트에서 카드가 자동 펼침되는가(§13-3) — 컨트롤러가 STOP 스냅(§13-5 규칙 2)을 먼저 판단할 때 쓴다. */
+    fun willAutoExpand(event: ActionEvent): Boolean = IslandAutoExpand.decide(configProvider(), event, allowCard = true)
 
     private fun ensureView(): IslandView {
         view?.let { return it }
@@ -127,6 +148,8 @@ class IslandOverlayController(
      * 표시 전용 — 프로토콜·감사 로그·STOP 위치를 바꾸지 않는다.
      */
     fun onActionEvent(event: ActionEvent, allowCard: Boolean = true) {
+        // 가로 모드·넓은 분할 화면에서는 아일랜드를 띄우지 않는다(창 0 · 프레임 0).
+        if (landscape) return
         val cfg = configProvider()
         val phrase = ActionPhrases.forEvent(event, cfg.templates) ?: return
         val avatar = AgentMember.DEFAULT
@@ -142,28 +165,28 @@ class IslandOverlayController(
 
             ActionPhase.FINISHED_OK -> presentResult(
                 v, phrase, event, ResultGlyph.SUCCESS, IslandColors.CALL_GREEN, now,
-                forceCard = false, stopHoldMs = null, allowCard = allowCard,
+                stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.FINISHED_UNVERIFIED -> presentResult(
                 v, phrase, event, ResultGlyph.FAILED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null, allowCard = allowCard,
+                stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.NOT_ALLOWED -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null, allowCard = allowCard,
+                stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.BLOCKED_SECURITY -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,
-                forceCard = true, stopHoldMs = null, allowCard = allowCard,
+                stopHoldMs = null, allowCard = allowCard,
             )
 
             ActionPhase.CONFIRM_REQUIRED -> {
                 presentResult(
                     v, phrase, event, ResultGlyph.STOPPED, IslandColors.CALL_GREEN, now,
-                    forceCard = true, stopHoldMs = CONFIRM_VISUAL_HOLD_MS, allowCard = allowCard,
+                    stopHoldMs = CONFIRM_VISUAL_HOLD_MS, allowCard = allowCard,
                 )
                 v.director.extendHold(now + CONFIRM_VISUAL_HOLD_MS)
                 v.scheduleFrame()
@@ -171,7 +194,7 @@ class IslandOverlayController(
 
             ActionPhase.STOPPED -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.WHITE, now,
-                forceCard = true, stopHoldMs = STOP_VISUAL_HOLD_MS, allowCard = allowCard,
+                stopHoldMs = STOP_VISUAL_HOLD_MS, allowCard = allowCard,
             )
         }
     }
@@ -190,18 +213,12 @@ class IslandOverlayController(
         glyph: ResultGlyph,
         ringColor: Int,
         now: Long,
-        forceCard: Boolean,
         stopHoldMs: Long?,
         allowCard: Boolean = true,
     ) {
         val cfg = configProvider()
-        val auto = allowCard && (forceCard || v.director.shouldAutoExpand(
-            elapsedMs = event.elapsedMs,
-            chainLength = if (event.kind == null) 1 else 1,
-            isConfirm = event.phase == ActionPhase.CONFIRM_REQUIRED,
-            isBlocked = event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED,
-            isStopOrFail = event.phase == ActionPhase.STOPPED || event.phase == ActionPhase.FINISHED_UNVERIFIED,
-        ))
+        // §13-3 자동 펼침 판정을 한곳(IslandAutoExpand)에서 — 컨트롤러의 STOP 스냅 사전 판단과 같은 값.
+        val auto = IslandAutoExpand.decide(cfg, event, allowCard)
         val cardData = if (auto) buildCardData(phrase, event, glyph) else null
         v.director.showResult(
             text = phrase.text,

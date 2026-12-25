@@ -1,9 +1,17 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.2 · SM_S928N 실기기 검수 + 아일랜드 위치 기준
+# 폰-에이전트-앱 (Phone Agent) — v0.1.4 보강·검증·서명 배포
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.4 (2026-12-25) — 실기기 없이 가능한 보강·검증·서명 배포 (versionCode 5)
+
+- **자동 권한 온보딩 연쇄 실행 수정**: 네 단계가 350ms 간격으로 결과를 안 기다리고 연달아 열리던 버그 → `AutoOnboardingState` 로 한 번에 한 단계만(권한 결과 콜백 · `onPause`/`onResume` 로 실제 다녀온 것 확인 후 다음 단계). 거부 단계는 건너뛰고 이미 승인된 단계는 건너뛴다.
+- **아일랜드**: 가로 모드·넓은 분할 화면은 숨김 기본 + 회전 시 `onConfigurationChanged → refreshGeometry()` · 위쪽 가운데 컷아웃만 카메라 홀로(`pickTopCutout`) · HANGING(홀 아래) 배치에서 알약이 실제로 상태바 아래로 내려감(`pillCenterY`) · 카드 헤더 말줄임이 경과 글자와 겹치지 않게 · 테마 변경 시 기하 덮어쓰기 버그 수정(`refreshConfig`).
+- **연결·STOP**: hello 응답을 JSON 파싱으로 판별(`HelloAck`) + 10초 인증 타임아웃 · 브리지 `_seq/_command_id/_expires_at_ms` 리플레이 가드를 수신 경로에 적용 · JSON-RPC 상세 오류 응답 · 원격 stop ack 선전송 · 카드 펼침(경과 초과 포함) 전 STOP 스냅 · STOP 이동 애니메이션 취소 시 옛 콜백 무시.
+- **브리지·실행기**: `expiresAtMs` 존중 · `wait_seconds`/`--wait` 폰 응답 대기(504 result_unknown) · 형식 오류 JSON-RPC 응답 · 토큰 형식 검증 · 핸드셰이크 타임아웃.
+- 검증: **168 Kotlin + 18 브리지 + 9 실행기 테스트 PASS** · lintDebug Error 0. 상세: `docs/TESTING.md` 상단 v0.1.4 절 · 릴리스 결과는 같은 절 하단.
 
 ## v0.1.2 (2026-12-25 새벽) — SM_S928N 실기기 설치·권한·아일랜드 위치 보정
 

@@ -93,12 +93,19 @@ def read_local_token(path: Path) -> str:
     return token
 
 
-def build_envelope(method: str, params: Optional[Dict[str, Any]], seq: int, now: Optional[float] = None, ttl_seconds: float = DEFAULT_TTL_SECONDS) -> Dict[str, Any]:
+def build_envelope(
+    method: str,
+    params: Optional[Dict[str, Any]],
+    seq: int,
+    now: Optional[float] = None,
+    ttl_seconds: float = DEFAULT_TTL_SECONDS,
+    wait_seconds: Optional[float] = None,
+) -> Dict[str, Any]:
     """명령 봉투 — commandId(uuid)·seq·expiresAtMs·method·params. `shell` 등 미지원 메서드는 거부."""
     if method not in SUPPORTED_METHODS:
         raise ExecError(f"method not allowed: {method}")
     now = time.time() if now is None else now
-    return {
+    env: Dict[str, Any] = {
         "jsonrpc": "2.0",
         "id": uuid.uuid4().hex,
         "commandId": uuid.uuid4().hex,
@@ -107,15 +114,31 @@ def build_envelope(method: str, params: Optional[Dict[str, Any]], seq: int, now:
         "method": method,
         "params": dict(params or {}),
     }
+    # --wait 초: 브리지가 폰 응답을 이 시간까지 기다려 준다(최대 30초, 브리지가 자체 상한).
+    if wait_seconds is not None and wait_seconds > 0:
+        env["wait_seconds"] = float(wait_seconds)
+    return env
 
 
 def _opener_no_proxy() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def send_command(base_url: str, token: str, method: str, params: Optional[Dict[str, Any]] = None, seq: int = 1, timeout: float = 10.0) -> Tuple[int, Any]:
-    """브리지 로컬 API 로 명령 1회 전송. **자동 재전송 없음.** 터널 헤더를 붙이지 않는다."""
-    envelope = build_envelope(method, params, seq)
+def send_command(
+    base_url: str,
+    token: str,
+    method: str,
+    params: Optional[Dict[str, Any]] = None,
+    seq: int = 1,
+    timeout: float = 10.0,
+    wait_seconds: Optional[float] = None,
+) -> Tuple[int, Any]:
+    """브리지 로컬 API 로 명령 1회 전송. **자동 재전송 없음.** 터널 헤더를 붙이지 않는다.
+
+    v0.1.4: wait_seconds 를 주면 브리지가 폰 응답을 기다리고(응답 200), 시간이 넘으면 504 result_unknown 을 돌려준다.
+    HTTP 타임아웃은 그 대기 시간만큼 늘린다. 응답 id 가 보낸 봉투 id 와 다르면 응답 불명으로 처리한다.
+    """
+    envelope = build_envelope(method, params, seq, wait_seconds=wait_seconds)
     data = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/command",
@@ -126,16 +149,20 @@ def send_command(base_url: str, token: str, method: str, params: Optional[Dict[s
             "X-Phone-Agent-Token": token,
         },
     )
+    effective_timeout = timeout + (float(wait_seconds) if wait_seconds and wait_seconds > 0 else 0.0)
     try:
-        with _opener_no_proxy().open(req, timeout=timeout) as resp:
+        with _opener_no_proxy().open(req, timeout=effective_timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
-            return resp.status, _maybe_json(body)
+            status, parsed = resp.status, _maybe_json(body)
     except urllib.error.HTTPError as err:
         body = err.read().decode("utf-8", errors="replace")
-        return err.code, _maybe_json(body)
+        status, parsed = err.code, _maybe_json(body)
     except Exception as exc:
         # 결과 불명 — 재전송하지 않는다.
         return 0, {"error": "result_unknown", "detail": str(exc)[:160]}
+    if status in (200, 202) and isinstance(parsed, dict) and "id" in parsed and parsed.get("id") != envelope["id"]:
+        return 0, {"error": "response_mismatch", "detail": f"expected id {envelope['id']}, got {parsed.get('id')}"}
+    return status, parsed
 
 
 def _maybe_json(body: str) -> Any:
@@ -165,12 +192,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--base-url", default=f"http://{BRIDGE_LOCAL_HOST}:{BRIDGE_LOCAL_PORT}")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--seq", type=int, default=int(time.time()))
+    parser.add_argument("--wait", type=float, default=0.0, help="폰 응답을 이 초까지 기다린다(0=즉시 202, 최대 30)")
     args = parser.parse_args(argv)
 
     try:
         assert_caller_allowed(parent_cmdline=read_parent_cmdline())
         token = read_local_token(Path(args.token_file) if args.token_file else default_token_path())
-        status, body = send_command(args.base_url, token, args.method, _parse_kv(args.args), seq=args.seq)
+        status, body = send_command(
+            args.base_url, token, args.method, _parse_kv(args.args), seq=args.seq,
+            wait_seconds=args.wait if args.wait > 0 else None,
+        )
     except ExecError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

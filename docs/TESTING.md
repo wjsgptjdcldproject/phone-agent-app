@@ -1,5 +1,50 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.4 — 보강·검증·서명 배포 (2026-12-25 · 실기기 없이 가능한 단계)
+
+### v0.1.4 코드 변경 (결함 수정 + 테스트)·versionCode 5 · versionName 0.1.4
+
+**② 첫 실행 자동 권한 온보딩 (`core/PermissionOnboarding.kt` · `ui/AutoOnboardingScreen.kt` · `ui/MainActivity.kt`)**
+- **연쇄 실행 버그 수정**: v0.1.3 은 `LaunchedEffect(snapshot, attempted)` 가 `attempted` 변경마다 재시작해 350ms 간격으로 4단계를 결과를 기다리지 않고 연달아 실행했다 → 순수 상태 `AutoOnboardingState`(attempted · pending · pauseTickAtLaunch) + Activity `onPause` 누적 `pauseTick` 으로 **한 번에 한 단계만** 예약한다. 권한 대화상자 결과 콜백(`settle`)이나 실제 화면 다녀오기(`pauseTick` 증가 후 `onResume`)만 대기 해제 → 다음 단계. 첫 `onResume`(아무 화면도 안 띄움)은 대기 유지.
+- 이미 승인된 단계는 `nextAutoStep` 이 건너뛰고 거부·미완료 단계는 attempted 로 남아 다시 자동 요청하지 않는다. 시작 화면을 열지 못한 단계는 건너뛰고 다음 단계로 이어 간다(`scanTick` 트리거).
+- **테스트 +5**: `PermissionOnboardingTest.autoOnboardingLaunchesOnlyOneStepAtATime` · `autoOnboardingSkipsAlreadyGrantedSteps` · `autoOnboardingSkipsDeniedStepAndContinuesInOrder` · `autoOnboardingStopsWhenEverythingIsGranted` · `manualRetryGrabsPendingAndSettles`
+
+**① 아일랜드 TOP_RIGHT · 컷아웃 · 긴 텍스트 · 가로/분할 (`IslandMetrics` · `IslandShapes` · `IslandStackPainter` · `IslandOverlayController` · `IslandAutoExpand` · `AgentAccessibilityService`)**
+- **가로 모드·넓은 분할 화면: 아일랜드 숨김 기본**(마스터 플랜 [미확인 22]). `IslandGeometry.isLandscape` · `AgentAccessibilityService.onConfigurationChanged → refreshGeometry()` (이전에는 회전 뒤 STOP 위치·아일랜드 기준선이 예전 화면 그대로였다). `IslandOverlayController` 가 가로에서 창을 바로 빼고 이벤트를 무시, STOP 은 회전한 기하로 `refreshGeometry()`.
+- **컷아웃 선택**: `IslandGeometry.pickTopCutout` — 여러 컷아웃 사각형(가로 모드 가장자리 컷아웃 등) 중 위쪽 가운데(±10dp) 것 하나만 카메라 홀로 쓴다(이전 `firstOrNull()`).
+- **홀 아래(HANGING) 배치**: `IslandMetrics.pillCenterY()` — 이전엔 Director 만 내려가고 정작 알약(`IslandShapes.pill`)은 `cy`(상태바)에 그려졌다. 이제 알약·카드 `stackTop`·창 높이가 모두 상태바 아래 기준.
+- **카드 헤더 말줄임 겹침**: `IslandStackPainter.headerTextMaxWidth` — 우상단 경과(`1.2초`) 몫을 빼지 않아 TOP_RIGHT 좁은 카드(165dp)에서 헤더가 경과 글자와 겹쳤다.
+- **테마 변경 → 기하 파괴**: `AgentController.updateTheme` 이 `updateScreenGeometry(0,0,0,-1)` 로 「no-op」을 시도해 아일랜드 뷰가 있으면 `screenW=0` 으로 덮어썼다 → `IslandOverlayController.refreshConfig()` (기하 유지, 색·치수만 재적용).
+- **테스트 +4**: `IslandLayoutTest.landscapeIsDetectedAndSideCutoutIsNotUsedAsCameraHole` · `hangingPlacementDropsPillAndCardBelowStatusBar` · `topRightLongTextIsClippedAndCardHeaderLeavesRoomForElapsed` · `autoExpandDecisionAppliesToElapsedNormalResultForStopSnap`
+
+**③ 리버스 WSS · STOP (`net/HelloAck.kt` · `net/ReverseWssClient.kt` · `net/BridgeReplayFields.kt` · `overlay/StopWindow.kt` · `service/AgentController.kt`)**
+- **hello 응답 판별 수정(Bridge 연동 결함)**: 이전 `text.contains("\"id\":\"hello-1\"")` · `contains("\"error\"")` — 브리지(Python `json.dumps`)는 `"id": "hello-1"` 공백을 넣고 성공 `result` 에도 `"error":""` 키가 있어 성공을 알아보지 못하거나(영원히 CONNECTING) 실패로 오인했다 → `HelloAck.classify` JSON 파싱. 인증 응답이 10초 없으면 소켓을 끊고 재연결(`AUTH_TIMEOUT_SECONDS` · `authSentAt` 만 있고 안 쓰이던 값). 인증 전 다른 프레임은 버리고, 교체된 옛 소켓의 프레임·콜백은 무시.
+- **리플레이 가드 실제 적용**: `ReplayGuard` 가 수신 경로에서 안 쓰였다 → `BridgeReplayFieldsParser` 로 `_seq` · `_command_id` · `_expires_at_ms` 를 요구·검사(만료·중복·역순·누락 → 4002 `replay_rejected`). 새 세션 `AUTHENTICATED` 시 가드 초기화.
+- **JSON-RPC 오류 응답**: `Protocol.parseRequestDetailed`(-32700/-32600/-32601/-32602 · id 포함) — 모르는 메서드·깨진 프레임을 조용히 버리지 않고 오류로 답한다.
+- **STOP 우선순위**: 원격 `stop` 은 ack 를 먼저 소켓에 넣고 즉시 `stopAll()`.
+- **STOP 3위치 스냅**: `StopWindowController.moveTo` — 이동 애니메이션을 취소·대체할 때 옛 `onAnimationEnd` 가 옛 `onEnd` 를 불러 리드타임이 너무 일찍 시작되던 것을 세대(`moveGeneration`)로 무시. 카드 자동 펼침(경과 초과로 펼쳐지는 정상 완료 카드 포함, `IslandAutoExpand`) 전에도 STOP 스냅(§13-5 규칙 2)이 돌게 함(이전엔 강제 펌침만).
+- **테스트 +3**: `NetSecurityTest.helloAckParsesCompactAndPythonSpacedResponses` · `bridgeReplayFieldsRequireSeqCommandIdAndExpiry` · `ProtocolTest.detailedRequestParseReturnsJsonRpcErrorCodesAndId`
+
+**④ 브리지·실행기 프로토콜·오류 응답·타임아웃 (`bridge/phone_agent_bridge.py` · `exec/phone_agent_exec.py`)**
+- 실행기 `expiresAtMs` 존중(지난 명령 400 `command_expired` -32002, 브리지 TTL 은 최대 30초·더 이른 쪽 사용)
+- `wait_seconds` 로 폰 응답 대기 — 200 응답 그대로 / 타임아웃 504 `result_unknown`(-32003) · `BridgeCore.deliver_phone_reply` · 실행기 `--wait 초`
+- `/command` 본문 검증: 비객체·잘못된 id·params 비객체·잘못된 만료/wait → JSON-RPC 오류 400 · 본문 1MiB 상한 · 핸드셰이크·헤더 읽기 10초 상한 · `_respond` async+drain
+- 페어링 토큰 64자 hex 검증(`bad_token_format` · 페어 코드 미소모) · WS 예외 종료 시 finally 세션 해제 · 실행기 응답 `id` 불일치 → `response_mismatch`
+- **테스트 +5**: bridge 18 (`test_submit_command_enforces_exec_expiry_and_validates_params` · `test_complete_pairing_rejects_malformed_token_without_burning_code` · `test_phone_reply_resolves_waiter_and_timeout_leaves_result_unknown`) · exec 9 (`test_wait_seconds_is_added_only_when_requested` · `test_response_id_mismatch_is_treated_as_unknown`)
+
+### v0.1.4 로컬 검증 결과 (2026-12-25)
+
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest --rerun-tasks` | **168 tests, 0 failed, 0 skipped** (기존 156 + 12) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 75 |
+| `python3 -m unittest discover -s bridge/tests` | **18 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **9 tests OK** |
+| `python3 scripts/verify_blocked_config.py` | OK — 차단 42 · 하드 8 · 키워드 14 · asset == 테스트 사본 |
+| `python3 scripts/validate_workflows.py --dir .github/workflows` | OK — 워크플로 2개 · 액션 커밋 SHA 고정 |
+
+> 릴리스·실기기 검증은 아래 「v0.1.4 릴리스 결과」 절에 이어서 기록.
+
 ## v0.1.3 — 첫 로딩 자동 전체 권한 온보딩 · 차단목록 +7 (2026-12-25)
 
 ### v0.1.3 코드 변경

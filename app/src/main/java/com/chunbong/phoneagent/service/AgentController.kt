@@ -32,6 +32,7 @@ import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeTarget
 import com.chunbong.phoneagent.engine.PreparedAction
 import com.chunbong.phoneagent.net.AuthGate
+import com.chunbong.phoneagent.net.BridgeReplayFieldsParser
 import com.chunbong.phoneagent.net.PairingPayload
 import com.chunbong.phoneagent.net.PairingValidation
 import com.chunbong.phoneagent.net.PcBridgeSpec
@@ -164,7 +165,7 @@ class AgentController(private val context: Context) {
             colorProvider = { com.chunbong.phoneagent.ui.AuroraLooks.byId(themeRepository.load().lookId).down.toInt() },
         )
         island = IslandOverlayController(service) { themeRepository.load().islandConfig() }
-        service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g)) }
+        service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g)) }
         executor = ActionExecutor(
             backend = service.backend!!,
             killSwitch = killSwitch,
@@ -186,7 +187,7 @@ class AgentController(private val context: Context) {
     }
 
     fun onGeometryChanged(geometry: ScreenGeometry) {
-        island?.updateScreenGeometry(geometry.screenW, geometry.cx, geometry.cy, geometry.holeD, isTablet(geometry))
+        island?.updateScreenGeometry(geometry.screenW, geometry.cx, geometry.cy, geometry.holeD, isTablet(geometry), isLandscape(geometry))
         stopWindow?.refreshGeometry()
     }
 
@@ -198,6 +199,9 @@ class AgentController(private val context: Context) {
     }
 
     private fun isTablet(g: ScreenGeometry): Boolean = g.screenW.toFloat() / g.density >= 600f
+
+    /** 가로 모드·넓은 분할 화면 — 아일랜드는 숨김 기본, STOP 은 회전한 기하를 따라간다. */
+    private fun isLandscape(g: ScreenGeometry): Boolean = com.chunbong.phoneagent.overlay.island.IslandGeometry.isLandscape(g.screenW, g.screenH)
 
     // ------------------------------------------------------------ ON/OFF (폰 스위치)
     /** 폰 스위치 — ON 은 서비스·페어링이 준비됐을 때만. OFF 는 언제나 가능. */
@@ -226,7 +230,7 @@ class AgentController(private val context: Context) {
         AgentForegroundService.start(context)
         svc.refreshGeometry()
         svc.lastGeometry?.let { g ->
-            island?.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g))
+            island?.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g))
         }
         stopWindow?.show()
         connectWss()
@@ -261,6 +265,8 @@ class AgentController(private val context: Context) {
                     scope.launch {
                         if (st == ReverseWssClient.LinkState.AUTHENTICATED) {
                             wssConnectedOnce = true
+                            // 새 세션 — 순번·명령 ID 리플레이 가드를 초기화한다.
+                            replayGuard.reset()
                             // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
                             clearPendingPairCode()
                         }
@@ -332,7 +338,7 @@ class AgentController(private val context: Context) {
         islandPreviewJob?.cancel()
         svc.refreshGeometry()
         val g = svc.lastGeometry ?: return false
-        ctrl.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g))
+        ctrl.ensureGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g))
         islandPreviewJob = scope.launch {
             ctrl.onActionEvent(ActionEvent(ActionPhase.STARTED, ActionKind.TAP, PREVIEW_APP_LABEL, "", 0L, null, "preview"))
             delay(650)
@@ -466,7 +472,9 @@ class AgentController(private val context: Context) {
 
     fun updateTheme(theme: ThemeModel) {
         themeRepository.save(theme.clamped())
-        island?.updateScreenGeometry(0, 0f, 0f, -1f, false) // no-op guard
+        // v0.1.4: 이전에는 updateScreenGeometry(0, 0, 0, -1) 로 「no-op」을 시도했지만
+        // 기하가 있는 아일랜드 뷰에서는 screenW=0 으로 덮어써 다음 알약이 왼쪽 끝에 그려졌다.
+        island?.refreshConfig()
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -523,7 +531,28 @@ class AgentController(private val context: Context) {
 
     // ------------------------------------------------------------ 원격 프레임 처리
     private suspend fun handleFrame(text: String) {
-        val request = Protocol.parseRequest(text).getOrElse {
+        val request = when (val parsed = Protocol.parseRequestDetailed(text)) {
+            is Protocol.RequestParse.Ok -> parsed.request
+            is Protocol.RequestParse.Error -> {
+                // 모르는 메서드·깨진 프레임도 조용히 버리지 않고 JSON-RPC 오류로 답한다(v0.1.4).
+                if (parsed.id != null) {
+                    wss?.send(Protocol.encodeResponse(Protocol.error(parsed.id, parsed.code, parsed.message)))
+                }
+                return
+            }
+        }
+        // 브리지 봉투 리플레이 가드 — _seq(엄격 증가) · _command_id(중복 금지) · _expires_at_ms(만료 거부).
+        // v0.1.4: ReplayGuard 가 수신 경로에서 한 번도 쓰이지 않아 만료·중복 명령이 그대로 실행되던 것을 막는다.
+        val replay = BridgeReplayFieldsParser.parse(request.params)
+        if (replay == null || !replayGuard.accept(replay.seq, replay.commandId, replay.expiresAtMs, System.currentTimeMillis())) {
+            wss?.send(Protocol.encodeResponse(Protocol.error(request.id, Protocol.Errors.REPLAY_REJECTED, "replay_rejected")))
+            return
+        }
+        if (request.method == "stop") {
+            // STOP 최우선: 원격 ack 를 먼저 큐에 넣고(소켓이 닫히기 전에 순서대로 전송됨) 즉시 중단한다.
+            val ack = Protocol.ok(request.id, Protocol.result(true, verified = true, evidence = "stopped"))
+            wss?.send(Protocol.encodeResponse(ack))
+            stopAll()
             return
         }
         val response = runCatching { handleRequest(request) }.getOrElse { t ->
@@ -877,13 +906,13 @@ class AgentController(private val context: Context) {
             else -> Unit
         }
         // §13-5 규칙 2 — 카드 자동 펼침 직전: 우상단 STOP 이 카드와 겹칠 예정이면 먼저 옮긴다(둘 다 막히면 카드만 접지 않음)
+        // v0.1.4: 강제 펌침(차단·CONFIRM·실패)뿐 아니라 **경과 초과로 펼쳐지는 정상 완료 카드도** 같은 사전 판정을 거친다.
         var allowCard = true
-        val forceCard = event.phase == ActionPhase.FINISHED_UNVERIFIED || event.phase == ActionPhase.NOT_ALLOWED ||
-            event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.CONFIRM_REQUIRED
         val planner = service?.stopSnapPlanner()
         val sw = stopWindow
         val isl = island
-        if (forceCard && planner != null && sw != null && isl != null && sw.isShowing) {
+        val willExpand = isl != null && isl.willAutoExpand(event)
+        if (willExpand && planner != null && sw != null && isl != null && sw.isShowing) {
             val density = service?.lastGeometry?.density ?: 1f
             when (val d = isl.planStopForCardExpansion(planner, sw.position, CARD_PREDICTED_ROWS, Guardrails.STOP_BUFFER_DP * density)) {
                 is SnapDecision.MoveTo -> sw.moveTo(d.position, d.animateMs)

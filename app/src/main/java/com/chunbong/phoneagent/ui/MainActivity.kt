@@ -53,13 +53,20 @@ import com.chunbong.phoneagent.service.AgentController
 class MainActivity : FragmentActivity() {
     /** 화면 복귀(권한 대화상자·시스템 설정)·첫 진입마다 +1 — 온보딩·홈이 권한 상태를 다시 읽는다(v0.1.3). */
     private val resumeTick = mutableIntStateOf(0)
+    /** 화면을 떠날 때(권한 대화상자·시스템 설정이 앞에 올라올 때) +1 — 자동 온보딩이 「다녀왔다」를 판정한다(v0.1.4). */
+    private val pauseTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val controller = PhoneAgentApp.from(this).controller
         setContent {
-            PhoneAgentRoot(controller, resumeTick.intValue)
+            PhoneAgentRoot(controller, resumeTick.intValue, pauseTick.intValue)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pauseTick.intValue += 1
     }
 
     override fun onResume() {
@@ -69,7 +76,7 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0) {
+fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: Int = 0) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf(controller.state) }
@@ -147,6 +154,7 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0) {
                     if (showOnboarding) {
                         AutoOnboardingScreen(
                             resumeTick = resumeTick,
+                            pauseTick = pauseTick,
                             onAllGranted = {
                                 permissionSnapshot = PermissionChecks.snapshot(context)
                                 skippedOnboarding = false

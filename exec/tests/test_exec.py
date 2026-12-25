@@ -83,6 +83,7 @@ class MockBridge(BaseHTTPRequestHandler):
     seen_headers = []
     require_no_tunnel = True
     responded = {"ok": True}
+    reply_id_override = None
 
     def log_message(self, *args):
         return
@@ -97,7 +98,8 @@ class MockBridge(BaseHTTPRequestHandler):
             self.send_response(403); self.end_headers(); self.wfile.write(b'{"error":"forbidden"}'); return
         if not self.headers.get("X-Phone-Agent-Token"):
             self.send_response(403); self.end_headers(); return
-        out = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {"accepted": True}}).encode("utf-8")
+        rid = MockBridge.reply_id_override or body["id"]
+        out = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}).encode("utf-8")
         self.send_response(202)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -119,6 +121,26 @@ class SendCommandTest(unittest.TestCase):
 
     def setUp(self):
         MockBridge.seen_headers.clear()
+        MockBridge.reply_id_override = None
+
+    def test_wait_seconds_is_added_only_when_requested(self):
+        env = pexec.build_envelope("tap", {"x": 1}, seq=1, now=1000.0, wait_seconds=8)
+        self.assertEqual(8.0, env["wait_seconds"])
+        self.assertEqual(1030 * 1000, env["expiresAtMs"])
+        env2 = pexec.build_envelope("tap", {"x": 1}, seq=1, now=1000.0)
+        self.assertNotIn("wait_seconds", env2)
+        env3 = pexec.build_envelope("tap", {"x": 1}, seq=1, now=1000.0, wait_seconds=0)
+        self.assertNotIn("wait_seconds", env3)
+
+    def test_response_id_mismatch_is_treated_as_unknown(self):
+        MockBridge.reply_id_override = "someone-elses-id"
+        status, body = pexec.send_command(f"http://127.0.0.1:{self.port}", "ab" * 32, "tap", {"x": 10, "y": 20})
+        self.assertEqual(0, status)
+        self.assertEqual("response_mismatch", body["error"])
+        MockBridge.reply_id_override = None
+        status2, body2 = pexec.send_command(f"http://127.0.0.1:{self.port}", "ab" * 32, "tap", {"x": 10, "y": 20})
+        self.assertEqual(202, status2)
+        self.assertTrue(body2["result"]["accepted"])
 
     def test_exec_sends_no_tunnel_headers_and_no_proxy(self):
         os.environ["HTTP_PROXY"] = "http://203.0.113.9:3128"  # 환경 프록시가 있어도 무시해야 한다
