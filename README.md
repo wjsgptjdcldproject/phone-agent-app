@@ -17,7 +17,7 @@
 - **A16 [P1] FGS 기동 실패 숨김** — `core/ForegroundStartPolicy.kt`. `AgentForegroundService.start(): Boolean`(접수 실패를 버리지 않음)·`startForeground()` 승격 실패도 `onForegroundServiceFailed()` + `stopSelf()`. `resumeSession` 은 접수 성공 + **승격 성공 이벤트**(`onForegroundServiceStarted`) 뒤에만 WSS 를 열고, 3초 안에 오지 않으면 ON 롤백 + 오류 문구.
 - **A17 [P1] 스크린샷·제스처 콜백 누락 시 무기한 busy** — `core/CallbackTimeoutPolicy.kt`. `Screenshotter`(신호 확인·1회성 캡처)는 2초 기한, `AccessibilityBackend.dispatch` 는 제스처 길이 + 1.5초 기한 → 초과 시 `gesture_timeout`(결과 불명). 늦은 콜백은 자원만 해제.
 - 검증: **291 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
-- **릴리스**: (아래 릴리스 표기 참조)
+- **릴리스**: 커밋 `d3cc4ad` · 태그 `v0.1.8` · `build-phone-agent` run `51827140315` success → GitHub Release `phone-agent-v0.1.8.apk` 4,420,659 B · sha256 `3c6b3eb5…9299` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.8 · code 9 · released` (deployment `e36ddfd2.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25과일 바이트 동일). SM_S928N 오프라인으로 실기기 QA 미실시.
 
 ## v0.1.7 (2026-12-26) — 교차 감사 P0 A01~A03 + 핵심 P1 (versionCode 8)
 

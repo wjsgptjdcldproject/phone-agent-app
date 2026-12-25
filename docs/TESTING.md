@@ -39,13 +39,20 @@
 - **수정**: `core/CallbackTimeoutPolicy.kt`(`SCREENSHOT_TIMEOUT_MS=2000`·`gestureTimeoutMs = 길이 + 1500`). `Screenshotter.probeSecureSignal/captureOnce` 를 `withTimeoutOrNull` 로 감싸 기한 초과 시 false/null · `AccessibilityBackend.dispatch(strokes, gestureDurationMs)` 는 기한 초과 시 `gesture_timeout`(결과 불명) · 예외도 `dispatch_failed` 로 정리 · 늦은 콜백은 `cont.isActive` 로 무시.
 - **테스트**: `CallbackTimeoutPolicyTest` 3.
 
-### 집계
+### 집계 · 릴리스
 | 검증 | 결과 |
 |---|---|
 | `./gradlew testDebugUnitTest` | **291 tests, 0 failed, 0 skipped** (v0.1.7 238 + 53) |
 | `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
 | `python3 -m unittest discover -s bridge/tests` | **53 tests OK** (46 + 7) |
 | `python3 -m unittest discover -s exec/tests` | **28 tests OK** (23 + 5) |
+| debug APK `aapt2` | `versionCode 9` · `versionName 0.1.8` · `SYSTEM_ALERT_WINDOW` 없음(이전과 동일 권한) |
+| Actions | `build-phone-agent` run `51827140315` **success**(verify + release) · `android-build` `51827140322`(v0.1.8)·`51827134413`(main) success |
+| GitHub Release | `phone-agent-v0.1.8.apk` **4,420,659 B** · sha256 **`3c6b3eb57ebca1bec3db08f9ef50ce9c98d21eb4b6227639b5237d9720ca9299`** (SHA256SUMS.txt 일치 · GitHub 다운로드 실측 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8`(v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://e36ddfd2.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.8 · code 9 · released · tag v0.1.8 · sha256 3c6b3eb5…9299 · size 4,420,659` · 페이지에 v0.1.8 안내 문구 확인 |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · 루트 25과일 바이트 동일(mismatch 0 · missing 1 = `_headers`) |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-031806` · `version.json.bak-20261226-031806` |
 
 ## v0.1.7 — 교차 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10 (2026-12-26 · 서명 배포)
 
