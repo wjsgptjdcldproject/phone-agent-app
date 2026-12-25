@@ -25,6 +25,13 @@ data class AppSettings(
     val bridgePort: Int = 8443,
     /** 브리지 인증서 SHA-256 지문(소문자 hex 64자) — QR 로만 바뀐다. */
     val pinnedSha256: String = "",
+    /** v0.1.8 A15 — 페어링 토큰(AndroidKeyStore 암호문 base64). QR 저장 때 한 레코드로 원자 커밋된다. */
+    val pairTokenEnc: String = "",
+    /** v0.1.8 A15 — 1회용 페어 코드(암호문 base64)와 만료 시각(epoch sec). */
+    val pendingPairCodeEnc: String = "",
+    val pendingPairCodeExp: Long = 0L,
+    /** v0.1.7 A14 — 서버 hello 인증 성공 여부. */
+    val pairVerified: Boolean = false,
     /** 사용자가 고른 실행기(런처) 패키지 — open_app 만 허용하는 예외. */
     val launcherPackages: Set<String> = emptySet(),
 ) {

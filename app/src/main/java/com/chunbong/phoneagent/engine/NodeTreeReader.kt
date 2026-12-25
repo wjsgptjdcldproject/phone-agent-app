@@ -4,7 +4,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.RectX
 
-/** 노드 요약 — 화면 내용은 기본 비저장. 키워드 검사에만 쓰고 로그·아일랜드에 절대 넣지 않는다. */
+/**
+ * 노드 요약 — 화면 내용은 기본 비저장. 키워드 검사에만 쓰고 로그·아일랜드에 절대 넣지 않는다.
+ * v0.1.8 A05·A06 — 화면 변화 관찰(지문)과 재검사 대상 동일성 비교를 위해 창 id·리소스 id·상태 플래그를 함께 담는다.
+ * (지문은 메모리에서만 계산하고 원문 텍스트는 저장·전송하지 않는다.)
+ */
 data class NodeSnapshot(
     val packageName: String,
     val text: String,
@@ -16,6 +20,11 @@ data class NodeSnapshot(
     val bounds: RectX,
     val className: String,
     val depth: Int,
+    val viewId: String = "",
+    val windowId: Int = -1,
+    val isChecked: Boolean = false,
+    val isSelected: Boolean = false,
+    val isFocused: Boolean = false,
 )
 
 data class TreeSnapshot(
@@ -76,22 +85,7 @@ class NodeTreeReader {
             }
             val pkg = node.packageName?.toString().orEmpty()
             if (pkg.isNotBlank()) packages.add(pkg)
-            val rect = android.graphics.Rect()
-            node.getBoundsInScreen(rect)
-            nodes.add(
-                NodeSnapshot(
-                    packageName = pkg,
-                    text = node.text?.toString().orEmpty(),
-                    contentDescription = node.contentDescription?.toString().orEmpty(),
-                    hint = if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else "",
-                    isPassword = node.isPassword,
-                    isEditable = node.isEditable,
-                    clickable = node.isClickable,
-                    bounds = RectX(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()),
-                    className = node.className?.toString().orEmpty(),
-                    depth = depth,
-                )
-            )
+            nodes.add(snapshotOf(node, depth))
             if (depth >= maxDepth) {
                 if (node.childCount > 0) truncated = true
                 continue
@@ -103,5 +97,28 @@ class NodeTreeReader {
             }
         }
         return TreeSnapshot(nodes, packages.toList(), truncated, root.packageName?.toString())
+    }
+
+    /** 노드 하나 → 스냅샷(트리 순회와 포커스 노드 관찰에서 함께 쓴다). */
+    fun snapshotOf(node: AccessibilityNodeInfo, depth: Int = 0): NodeSnapshot {
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        return NodeSnapshot(
+            packageName = node.packageName?.toString().orEmpty(),
+            text = node.text?.toString().orEmpty(),
+            contentDescription = node.contentDescription?.toString().orEmpty(),
+            hint = if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else "",
+            isPassword = node.isPassword,
+            isEditable = node.isEditable,
+            clickable = node.isClickable,
+            bounds = RectX(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()),
+            className = node.className?.toString().orEmpty(),
+            depth = depth,
+            viewId = node.viewIdResourceName?.toString().orEmpty(),
+            windowId = node.windowId,
+            isChecked = node.isChecked,
+            isSelected = node.isSelected,
+            isFocused = node.isFocused,
+        )
     }
 }

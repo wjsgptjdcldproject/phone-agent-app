@@ -150,7 +150,8 @@ object Protocol {
 
         StopReason.STOPPED_BY_USER -> error(id, Errors.STOPPED, reason.key)
         StopReason.NOT_ALLOWLISTED, StopReason.TARGET_NOT_ALLOWED, StopReason.UNKNOWN_PACKAGE,
-        StopReason.EMPTY_WINDOWS, StopReason.CONFIG_LOAD_ERROR -> error(id, Errors.NOT_ALLOWED, reason.key)
+        StopReason.EMPTY_WINDOWS, StopReason.CONFIG_LOAD_ERROR, StopReason.TARGET_CHANGED ->
+            error(id, Errors.NOT_ALLOWED, reason.key)
 
         StopReason.FAILED_UNVERIFIED -> error(id, Errors.RESULT_UNKNOWN, reason.key)
         StopReason.CONFIRM_NEEDED -> error(id, Errors.CONFIRM_ACTIVE, reason.key)

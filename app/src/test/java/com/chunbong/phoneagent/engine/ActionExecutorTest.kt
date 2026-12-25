@@ -49,6 +49,12 @@ class ActionExecutorTest {
         override suspend fun screenshot(): Result<Bitmap> = Result.failure(IllegalStateException("unused"))
     }
 
+    /** v0.1.8 A05 — 관측 결과(verified=true) 기본값. */
+    private fun verifiedOutcome() = PostVerifyPolicy.PostVerifyOutcome(true, "postverify:ui_changed")
+
+    /** v0.1.8 A05 — 관측하지 못한 결과(ok=true, verified=false). */
+    private fun unverifiedOutcome() = PostVerifyPolicy.PostVerifyOutcome(false, "postverify:no_change")
+
     private fun tapAction(commandId: String = "cmd-audit-1") = PreparedAction(
         commandId = commandId,
         kind = ActionKind.TAP,
@@ -89,7 +95,7 @@ class ActionExecutorTest {
                 generation = 0L,
                 preview = commitNow(time),
                 recheck = { null },
-                postVerify = { true },
+                postVerify = { verifiedOutcome() },
             )
         }
         assertTrue(result.ok)
@@ -146,7 +152,7 @@ class ActionExecutorTest {
                 generation = gen,
                 preview = { null },   // v0.1.7 A03 — 부착 실패·커밋 타임아웃은 null
                 recheck = { null },
-                postVerify = { true },
+                postVerify = { verifiedOutcome() },
             )
             assertFalse(result.ok)
             assertEquals("preview_failed", result.error)
@@ -174,7 +180,7 @@ class ActionExecutorTest {
                 { e: ActionEvent -> events.add(e); if (e.phase == ActionPhase.STARTED) ks.stop() },
                 time = time,
             )
-            val result = executor.run(tapAction("cmd-stop-1"), gen, preview = commitNow(time), recheck = { null }, postVerify = { true })
+            val result = executor.run(tapAction("cmd-stop-1"), gen, preview = commitNow(time), recheck = { null }, postVerify = { verifiedOutcome() })
             assertFalse(result.ok)
             assertEquals("stopped", result.error)
             assertEquals(0, backend.taps)  // STOP 후 새 동작 0건
@@ -199,7 +205,7 @@ class ActionExecutorTest {
         val result = executor.run(
             action = tapAction("cmd-late-commit"), generation = gen,
             preview = { t0 + PreviewLeadPolicy.COMMIT_TIMEOUT_MS + 1L },
-            recheck = { null }, postVerify = { true },
+            recheck = { null }, postVerify = { verifiedOutcome() },
         )
         assertFalse(result.ok)
         assertEquals("preview_failed", result.error)
@@ -216,7 +222,7 @@ class ActionExecutorTest {
         val executor = executor(backend, ks, null, {}, time = time)
         val t0 = time.t
         for (bad in listOf(0L, null, t0 - 1L)) {
-            val r = executor.run(tapAction("cmd-bad-commit"), gen, preview = { bad }, recheck = { null }, postVerify = { true })
+            val r = executor.run(tapAction("cmd-bad-commit"), gen, preview = { bad }, recheck = { null }, postVerify = { verifiedOutcome() })
             assertEquals("preview_failed", r.error)
         }
         assertEquals(0, backend.taps)
@@ -237,7 +243,7 @@ class ActionExecutorTest {
         val result = executor.run(
             action = tapAction("cmd-lead"), generation = gen,
             preview = { time.t = commitAt; commitAt },
-            recheck = { null }, postVerify = { true },
+            recheck = { null }, postVerify = { verifiedOutcome() },
         )
         assertTrue(result.ok)
         assertEquals(1, backend.taps)
@@ -259,7 +265,7 @@ class ActionExecutorTest {
             action = tapAction("cmd-recheck"), generation = gen,
             preview = { time.t = commitAt; commitAt },
             recheck = { recheckAt = time.t; null },
-            postVerify = { true },
+            postVerify = { verifiedOutcome() },
         )
         assertEquals(commitAt + Guardrails.RECONFIRM_AT_MS, recheckAt)
     }
@@ -279,7 +285,7 @@ class ActionExecutorTest {
             action = tapAction("cmd-gen-invalid"), generation = gen,
             preview = commitNow(time),
             recheck = { ks.cancelRunning(); null },   // 화면 꺼짐·잠금과 같은 취소
-            postVerify = { true },
+            postVerify = { verifiedOutcome() },
         )
         assertFalse(result.ok)
         assertEquals("stopped", result.error)
@@ -301,7 +307,7 @@ class ActionExecutorTest {
             action = tapAction("cmd-gate-denied"), generation = gen,
             preview = commitNow(time),
             recheck = { null },
-            postVerify = { true },
+            postVerify = { verifiedOutcome() },
             beforeDispatch = { StopReason.SCREEN_OFF },
         )
         assertFalse(result.ok)
@@ -324,10 +330,93 @@ class ActionExecutorTest {
             action = tapAction("cmd-gate-pass"), generation = gen,
             preview = commitNow(time),
             recheck = { order.add("recheck"); null },
-            postVerify = { true },
+            postVerify = { verifiedOutcome() },
             beforeDispatch = { order.add("gate"); null },
         )
         assertTrue(result.ok)
         assertEquals(listOf("recheck", "gate", "acting", "tap"), order)
+    }
+
+    // ------------------------------------------------------------ v0.1.8 A05 — 관측 결과로 판정
+
+    @Test
+    fun postVerifyOutcomeFalseKeepsOkTrueButVerifiedFalse() = runBlocking {
+        // A05 — 관측하지 못한 동작은 ok=true, verified=false 로 분리한다(성공 선언 금지).
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val gen = ks.beginAction()!!
+        val events = ArrayList<ActionEvent>()
+        val executor = executor(backend, ks, null, { e: ActionEvent -> events.add(e) }, time = time)
+        val result = executor.run(
+            action = tapAction("cmd-unverified"), generation = gen,
+            preview = commitNow(time),
+            recheck = { null },
+            postVerify = { unverifiedOutcome() },
+        )
+        assertEquals(1, backend.taps)
+        assertTrue(result.ok)
+        assertFalse(result.verified)
+        assertEquals("gesture_completed+postverify:no_change", result.evidence)
+        assertTrue(events.any { it.phase == ActionPhase.FINISHED_UNVERIFIED })
+        assertFalse(events.any { it.phase == ActionPhase.FINISHED_OK })
+    }
+
+    @Test
+    fun postVerifyIsCalledAfterPerformAndExceptionCountsAsUnverified() = runBlocking {
+        val backend = FakeBackend()
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val order = ArrayList<String>()
+        backend.onTap = { order.add("tap") }
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, {}, time = time)
+        val ok = executor.run(
+            action = tapAction("cmd-verify-order"), generation = gen,
+            preview = commitNow(time),
+            recheck = { null },
+            postVerify = { order.add("verify"); verifiedOutcome() },
+        )
+        assertTrue(ok.verified)
+        assertEquals(listOf("tap", "verify"), order)
+
+        // postVerify 가 던져도 성공으로 넘어가지 않는다(verified=false).
+        val gen2 = ks.beginAction()!!
+        val thrown = executor.run(
+            action = tapAction("cmd-verify-throw"), generation = gen2,
+            preview = commitNow(time),
+            recheck = { null },
+            postVerify = { throw IllegalStateException("boom") },
+        )
+        assertTrue(thrown.ok)
+        assertFalse(thrown.verified)
+        assertTrue(thrown.evidence.endsWith("+postverify:error"))
+    }
+
+    @Test
+    fun failedPerformIsNeverVerifiedEvenIfPostVerifySaysTrue() = runBlocking {
+        // A05 — 동작 자체가 실패(ok=false)면 관측 결과와 무관하게 verified=false.
+        val backend = object : ActionBackend {
+            override suspend fun tap(x: Int, y: Int): ActionResult = ActionResult(false, error = "gesture_timeout")
+            override suspend fun longPress(x: Int, y: Int, ms: Long): ActionResult = ActionResult(true)
+            override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): ActionResult = ActionResult(true)
+            override suspend fun typeText(text: String): ActionResult = ActionResult(true)
+            override suspend fun pressKey(key: Key): ActionResult = ActionResult(true)
+            override suspend fun openApp(packageName: String): ActionResult = ActionResult(true)
+            override suspend fun screenshot(): Result<Bitmap> = Result.failure(IllegalStateException("unused"))
+        }
+        val ks = KillSwitch()
+        val time = FakeTime()
+        val gen = ks.beginAction()!!
+        val executor = executor(backend, ks, null, {}, time = time)
+        val result = executor.run(
+            action = tapAction("cmd-timeout"), generation = gen,
+            preview = commitNow(time),
+            recheck = { null },
+            postVerify = { verifiedOutcome() },
+        )
+        assertFalse(result.ok)
+        assertFalse(result.verified)
+        assertEquals("gesture_timeout", result.error)
     }
 }

@@ -12,8 +12,20 @@ python3 exec/phone_agent_exec.py open_app package=com.kakao.talk
 python3 exec/phone_agent_exec.py stop
 python3 exec/phone_agent_exec.py tap x=540 y=1200 --wait 8   # 폰 응답을 최대 8초 기다림(브리지 200/504)
 
-python3 -m unittest discover -s exec/tests -v   # 23 tests OK
+# v0.1.8 A12 — 승인(CONFIRM) 필요한 동작: 결과의 operation_id 로 최종 상태를 조회한다
+#   (종료 코드 0 성공 · 3 아직 폰에서 확인 중 · 1 거부·취소·만료·STOP·실패)
+python3 exec/phone_agent_exec.py --operation op-<operation_id>
+
+python3 -m unittest discover -s exec/tests -v   # 28 tests OK
 ```
+
+## v0.1.8 (2026-12-26 · A12) — 승인 대기 응답과 최종 결과 조회
+- 승인 필요한 동작의 응답(HTTP 200 · `result.pending=true`)은 **성공이 아니다** → `evaluate_response` 가 `confirm_needed` 로 끝내 **종료 1**, 출력 JSON 에 `operation_id` 를 싣는다.
+- 새 조회 모드: `phone_agent_exec.py --operation <operation_id>` → 브리지 `GET /operation?id=…` → `evaluate_operation(status, parsed)`:
+  - `state=executed` + `result.ok=true` (+ 검증 필요 메서드 `tap·tap_node·type_text·swipe·key·open_app·stop` 은 `result.verified=true`) → **종료 0**
+  - `state=pending_confirm` → **종료 3** (아직 폰에서 지문 확인 중)
+  - `rejected`·`cancelled`·`expired`·`stopped`·`failed`·`unknown_operation`·네트워크 오류 → **종료 1**
+- 출력 JSON: `{"status","ok","detail","operation_id","state","response"}`. 자동 재전송 없음(조회는 GET 1회).
 
 ## v0.1.7 (2026-12-26 · A19) — 종료 코드·응답 판정
 - 이전: HTTP 200·202 이면 본문의 오류나 `result.ok=false`, id 누락과 무관하게 종료 코드 0 → 자동화가 실패 뒤로 진행했다.

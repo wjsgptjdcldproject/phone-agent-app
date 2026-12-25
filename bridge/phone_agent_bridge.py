@@ -37,7 +37,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 BRIDGE_HOST = "desktop-pn4ejcq.tail829baf.ts.net"
 PROTOCOL_VERSION = 1
@@ -55,6 +55,11 @@ MAX_WAIT_SECONDS = 30.0
 # v0.1.7 A18 — heartbeat ping 에 대한 pong 수신 기한 · 재연결 전 옛 세션 생존 탐침 기한
 PONG_TIMEOUT_SECONDS = 10.0
 RECONNECT_PROBE_TIMEOUT_SECONDS = 2.0
+# v0.1.8 A12 — 승인(CONFIRM) 작업: 중간 응답(command id)과 최종 결과(operation_id)를 구분한다.
+PENDING_CONFIRM_STATE = "pending_confirm"
+OPERATION_FINAL_STATES = ("executed", "rejected", "cancelled", "expired", "stopped", "failed")
+OPERATION_TTL_SECONDS = 90.0   # CONFIRM TTL 60초 + 여유 — 이 시간이 지나면 조회 시 expired 로 본다
+MAX_OPERATIONS = 256
 # JSON-RPC 애플리케이션 오류 대역(로컬 API 응답)
 RPC_ERR_PHONE_NOT_CONNECTED = -32000
 RPC_ERR_SEND_FAILED = -32001
@@ -154,6 +159,31 @@ def rpc_error(req_id: str, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+def pending_operation_of(reply: Any) -> Optional[Dict[str, Any]]:
+    """v0.1.8 A12 — 폰의 승인 대기 중간 응답인가(순수 함수 · 테스트 대상).
+
+    폰은 원래 요청 id 로 `result.pending is True` + `operation_id`(op- 접두) 를 **한 번만** 돌려준다.
+    최종 결과는 operation_id 를 id 로 쓰는 별도 응답(state=executed|rejected|cancelled|expired|stopped|failed).
+    """
+    if not isinstance(reply, dict):
+        return None
+    result = reply.get("result")
+    if not isinstance(result, dict) or result.get("pending") is not True:
+        return None
+    op_id = result.get("operation_id")
+    if not isinstance(op_id, str) or not op_id.startswith("op-") or len(op_id) > 80:
+        return None
+    command_id = reply.get("id")
+    if not isinstance(command_id, str) or not command_id or command_id == op_id:
+        return None
+    return {
+        "operation_id": op_id,
+        "command_id": command_id,
+        "method": result.get("method") if isinstance(result.get("method"), str) else "",
+        "expires_at_ms": result.get("expires_at_ms") if is_number(result.get("expires_at_ms")) else None,
+    }
+
+
 # ------------------------------------------------------------------ 브리지 코어(순수 상태·정책)
 @dataclasses.dataclass
 class PairingState:
@@ -209,6 +239,8 @@ class BridgeCore:
         self._pending: Dict[str, asyncio.Future] = {}
         # v0.1.7 A18 — 대기 Future 를 만든(전송한) 세션 소유자. 세션 교체 시 옛 대기자를 결과 불명으로 깨우기 위함.
         self._pending_owner: Dict[str, str] = {}
+        # v0.1.8 A12 — 승인 작업(operation_id → 상태·결과). 최종 결과 조회(GET /operation)의 원본.
+        self.operations: Dict[str, Dict[str, Any]] = {}
         self.forwarded_commands = 0  # 테스트용 카운터
         self.rejected_requests = 0
         self._load_core_state()
@@ -526,6 +558,65 @@ class BridgeCore:
             return False
         fut.set_result(reply)
         return True
+
+    # ---- v0.1.8 A12 승인 작업(operation) 기록·조회
+    def record_phone_reply(self, reply: Any) -> str:
+        """폰 응답에서 승인 작업을 기록한다.
+
+        · `result.pending is True` + operation_id → pending_confirm 작업 등록
+        · id 가 이미 등록된 operation_id          → 최종 상태(executed 등) 기록
+        반환: 'pending' | 'final' | 'none'
+        """
+        pending = pending_operation_of(reply)
+        now = self.clock()
+        if pending is not None:
+            op = dict(pending)
+            op["state"] = PENDING_CONFIRM_STATE
+            op["result"] = reply
+            op["created_at"] = now
+            op["updated_at"] = now
+            op["expires_at"] = now + OPERATION_TTL_SECONDS
+            self.operations[pending["operation_id"]] = op
+            self._trim_operations()
+            return "pending"
+        rid = reply.get("id") if isinstance(reply, dict) else None
+        if isinstance(rid, str) and rid in self.operations:
+            op = self.operations[rid]
+            result = reply.get("result") if isinstance(reply, dict) else None
+            state = result.get("state") if isinstance(result, dict) else None
+            op["state"] = state if isinstance(state, str) and state in OPERATION_FINAL_STATES else "failed"
+            op["result"] = reply
+            op["updated_at"] = now
+            return "final"
+        return "none"
+
+    def _trim_operations(self) -> None:
+        overflow = len(self.operations) - MAX_OPERATIONS
+        if overflow <= 0:
+            return
+        for key in list(self.operations.keys())[:overflow]:
+            self.operations.pop(key, None)
+
+    def operation_status(self, operation_id: str) -> Optional[Dict[str, Any]]:
+        """승인 작업의 현재 상태. TTL 이 지난 pending 은 expired 로 본다."""
+        op = self.operations.get(operation_id)
+        if op is None:
+            return None
+        if op.get("state") == PENDING_CONFIRM_STATE and self.clock() > float(op.get("expires_at", 0.0)):
+            stale = dict(op)
+            stale["state"] = "expired"
+            stale["result"] = rpc_ok(operation_id, {
+                "ok": False, "verified": False, "evidence": "confirm_expired", "error": "confirm_expired",
+                "state": "expired", "operation_id": operation_id, "command_id": op.get("command_id", ""),
+            })
+            return stale
+        return dict(op)
+
+    def observe_phone_reply(self, reply: Dict[str, Any]) -> bool:
+        """승인 작업 기록 + 대기자 전달을 함께 처리한다. (대기자에게 전달했으면 True)"""
+        if isinstance(reply, dict):
+            self.record_phone_reply(reply)
+        return self.deliver_phone_reply(reply)
 
     def _audit(self, command_id: str, method: str, result: str, detail: str) -> None:
         line = {"ts": self.clock(), "command_id": command_id, "method": method, "result": result, "detail": detail[:80]}
@@ -981,7 +1072,8 @@ class BridgeServer:
                 except Exception:
                     continue
                 if isinstance(reply, dict):
-                    self.core.deliver_phone_reply(reply)
+                    # v0.1.8 A12 — 승인 중간 응답·최종 결과(operation_id)를 기록하고 대기자에게 전달한다.
+                    self.core.observe_phone_reply(reply)
         except WebSocketClosed:
             pass
         except Exception:
@@ -1005,6 +1097,9 @@ class BridgeServer:
                 writer.close(); return
             parts = request_line.decode("latin1").split()
             method, path = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+            parsed_url = urlparse(path)
+            path_only = parsed_url.path
+            query = parse_qs(parsed_url.query) if parsed_url.query else {}
             headers: Dict[str, str] = {}
             while True:
                 line = await asyncio.wait_for(reader.readline(), timeout=HANDSHAKE_TIMEOUT_SECONDS)
@@ -1027,7 +1122,25 @@ class BridgeServer:
                 await self._respond(writer, 403, {"error": "forbidden"})
                 return
 
-            if method == "GET" and path == "/status":
+            if method == "GET" and path_only == "/operation":
+                # v0.1.8 A12 — 승인 대기 작업의 최종 결과 조회(operation_id). 로컬 토큰 필수.
+                op_id = (query.get("id") or [""])[0]
+                op = self.core.operation_status(op_id) if op_id else None
+                if op is None:
+                    await self._respond(writer, 404, {"ok": False, "error": "unknown_operation"})
+                else:
+                    await self._respond(writer, 200, {
+                        "ok": True,
+                        "operation": {
+                            "operation_id": op["operation_id"],
+                            "command_id": op.get("command_id"),
+                            "method": op.get("method", ""),
+                            "state": op["state"],
+                            "result": op.get("result"),
+                        },
+                    })
+                return
+            if method == "GET" and path_only == "/status":
                 await self._respond(writer, 200, {
                     "ok": True,
                     "connected": bool(self.core.session and self.core.session.alive),
@@ -1035,7 +1148,7 @@ class BridgeServer:
                     "host": BRIDGE_HOST,
                 })
                 return
-            if method == "POST" and path == "/pairing/new":
+            if method == "POST" and path_only == "/pairing/new":
                 # v0.1.7 A14 — **실행 중인 서버 인스턴스**가 1회용 페어 코드를 발급한다.
                 #  (이전 README 는 별도 프로세스에서 --print-pairing 으로 코드를 만들라고 했지만,
                 #   그 프로세스가 종료되며 코드도 사라져 실행 중 서버에는 전달되지 않았다.)
@@ -1055,7 +1168,7 @@ class BridgeServer:
                     "ttl_seconds": PAIR_CODE_TTL_SECONDS,
                 })
                 return
-            if method == "POST" and path == "/command":
+            if method == "POST" and path_only == "/command":
                 try:
                     payload = json.loads(body.decode("utf-8") or "{}")
                 except Exception:

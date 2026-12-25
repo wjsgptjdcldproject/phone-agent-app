@@ -12,7 +12,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.chunbong.phoneagent.PhoneAgentApp
 import com.chunbong.phoneagent.engine.AccessibilityBackend
+import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.NodeTreeReader
+import com.chunbong.phoneagent.engine.PostVerifyPolicy
 import com.chunbong.phoneagent.engine.Screenshotter
 import com.chunbong.phoneagent.overlay.StopSnapPlanner
 import com.chunbong.phoneagent.overlay.island.IslandGeometry
@@ -146,14 +148,40 @@ class AgentAccessibilityService : AccessibilityService() {
             if (!pkg.isNullOrBlank()) appPackages.add(pkg)
         }
         val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
-        if (!activePkg.isNullOrBlank()) {
-            foregroundPackage = activePkg
-            if (activePkg !in appPackages) appPackages.add(activePkg)
-        } else if (foregroundPackage == null && appPackages.isNotEmpty()) {
-            foregroundPackage = appPackages.first()
-        }
+        if (!activePkg.isNullOrBlank() && activePkg !in appPackages) appPackages.add(activePkg)
+        // v0.1.8 A06 — 활성 루트를 확인하지 못하면 전경을 「불명(null)」으로 둔다.
+        //  이전에는 이전 foregroundPackage 가 그대로 남아 있어 새 화면이 아닌 옛 패키지로 비교났다.
+        foregroundPackage = activePkg?.takeIf { it.isNotBlank() }
         appWindowPackages = appPackages.distinct()
     }
+
+    /**
+     * v0.1.8 A05 — 활성 화면 지문(동작 전후 변화 관찰용): 전경 패키지 · 앱 창 목록 · 활성 창 트리 다이제스트.
+     * 활성 루트를 읽지 못하면 null(관측 불가 — 빈 트리 지문으로 「변화」를 가장하지 않는다).
+     */
+    fun uiDigest(): PostVerifyPolicy.UiDigest? {
+        refreshWindows()
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val tree = runCatching { treeReader.read(root) }.getOrNull() ?: return null
+        return PostVerifyPolicy.UiDigest(
+            foregroundPackage = foregroundPackage,
+            windowPackages = appWindowPackages,
+            treeDigest = PostVerifyPolicy.digestOf(tree.nodes),
+        )
+    }
+
+    /** v0.1.8 A05 — 포커스된 편집 노드 스냅샷(입력 텍스트 일치 관찰에만 쓴다 · 원문 보관·전송 0). */
+    fun focusedEditableSnapshot(): NodeSnapshot? {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+        return runCatching { treeReader.snapshotOf(focused) }.getOrNull()
+    }
+
+    /** v0.1.8 A06 — 활성 루트 창 id. 활성 루트가 없으면 null. */
+    fun rootWindowId(): Int? = runCatching { rootInActiveWindow?.windowId }.getOrNull()
+
+    /** v0.1.8 A06 — 현재 화면 회전(Display rotation). 읽지 못하면 -1. */
+    fun displayRotation(): Int = runCatching { display?.rotation ?: -1 }.getOrDefault(-1)
 
     /** 포커스된 편집 필드(입력 대상) — 없으면 null. */
     fun focusedEditable(): AccessibilityNodeInfo? {

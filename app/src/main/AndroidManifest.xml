@@ -22,11 +22,15 @@
         android:name="android.hardware.camera.any"
         android:required="false" />
 
-    <!-- 허용 앱 고르기 · open_app 에 쓰는 설치된 런처 앱 목록 조회 -->
+    <!-- 허용 앱 고르기 · open_app 에 쓰는 설치된 런처 앱 목록 조회 / v0.1.8 A05 key(home) 사후 검증용 홈 패키지 확인 -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
         </intent>
     </queries>
 

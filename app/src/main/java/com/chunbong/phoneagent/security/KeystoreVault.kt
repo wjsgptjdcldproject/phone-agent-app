@@ -3,6 +3,7 @@ package com.chunbong.phoneagent.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.chunbong.phoneagent.core.SecretVault
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -13,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
  * AndroidKeyStore AES-256-GCM 암호화 저장(페이로드 토큰·허용 목록·테마).
  * 키는 Keystore 밖으로 나오지 않는다. 앱 재설치·Keystore 토큰 소실 → 재페어링(QR) 필요(§5-2).
  */
-class KeystoreVault(private val keyAlias: String = DEFAULT_ALIAS) {
+class KeystoreVault(private val keyAlias: String = DEFAULT_ALIAS) : SecretVault {
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -47,10 +48,10 @@ class KeystoreVault(private val keyAlias: String = DEFAULT_ALIAS) {
         return cipher.doFinal(ct)
     }
 
-    fun encryptToBase64(plain: String): String =
+    override fun encryptToBase64(plain: String): String =
         Base64.encodeToString(encrypt(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
 
-    fun decryptFromBase64(encoded: String): String? = runCatching {
+    override fun decryptFromBase64(encoded: String): String? = runCatching {
         String(decrypt(Base64.decode(encoded, Base64.NO_WRAP)), Charsets.UTF_8)
     }.getOrNull()
 

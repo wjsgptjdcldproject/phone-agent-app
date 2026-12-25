@@ -81,6 +81,9 @@ fun PermissionsWizardScreen(
                 onSettingsChanged(controller.settingsStore.get())
             }
 
+            // v0.1.8 A15 — 저장(암호화·커밋) 실패: 이전 페어링은 그대로 유지되고 다시 시도할 수 있다.
+            PairingValidation.SAVE_FAILED -> message = "페어링 저장에 실패했어요 — 이전 설정을 그대로 두었어요. 다시 시도해 주세요."
+
             else -> message = "페어링 실패: ${validation.name}"
         }
     }

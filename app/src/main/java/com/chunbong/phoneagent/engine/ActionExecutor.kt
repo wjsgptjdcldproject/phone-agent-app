@@ -29,6 +29,8 @@ data class PreparedAction(
     val openAppPackage: String = "",
     val targetRect: RectX = RectX.EMPTY,
     val sensitive: Boolean = false,
+    /** v0.1.8 A06 — 준비 시점 대상 식별 정보(재검사 때 같은 대상인지 비교). */
+    val identity: TargetIdentity? = null,
 )
 
 /**
@@ -42,6 +44,8 @@ data class PreparedAction(
  *   기준: "STOP 후 새 동작 0건".
  * · v0.1.7 A01: 마지막 suspend(재확인) 뒤 메인 스레드에서 [beforeDispatch] 로 세대·상태·서비스·화면·시각화를
  *   한 번에 다시 확인하고, 통과했을 때만 `perform()` 으로 들어간다.
+ * · v0.1.8 A05: `postVerify` 가 **상태명이 아니라 관측 결과**(`PostVerifyPolicy.PostVerifyOutcome`)를 돌려준다.
+ *   관측하지 못한 동작은 `ok=true, verified=false` 로 분리한다.
  */
 class ActionExecutor(
     private val backend: ActionBackend,
@@ -61,7 +65,7 @@ class ActionExecutor(
         /** 첫 프레임 커밋 단조 시각(uptimeMillis). 표시 실패·커밋 타임아웃이면 null. */
         preview: suspend () -> Long?,
         recheck: suspend () -> StopReason?,
-        postVerify: suspend () -> Boolean,
+        postVerify: suspend () -> PostVerifyPolicy.PostVerifyOutcome,
         /** 마지막 suspend 뒤 메인 스레드에서 실행하는 최종 관문 — null 이면 허용(v0.1.7 A01). */
         beforeDispatch: () -> StopReason? = { null },
     ): ActionResult {
@@ -103,13 +107,19 @@ class ActionExecutor(
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
         val elapsed = now() - startedAt
-        val verified = result.ok && runCatching { postVerify() }.getOrDefault(false)
-        val finalResult = ActionResult(ok = result.ok, verified = verified, evidence = result.evidence, error = if (result.ok) "" else result.error)
+        // v0.1.8 A05 — 상태명(VERIFYING)이 아니라 동작 유형별 관측 결과로 판정한다.
+        val post = runCatching { postVerify() }.getOrElse { PostVerifyPolicy.PostVerifyOutcome(false, "postverify:error") }
+        val verified = result.ok && post.verified
+        val evidence = if (result.ok && post.evidence.isNotBlank()) evidenceOf(result.evidence, post.evidence) else result.evidence
+        val finalResult = ActionResult(ok = result.ok, verified = verified, evidence = evidence, error = if (result.ok) "" else result.error)
         val endPhase = if (result.ok && verified) ActionPhase.FINISHED_OK else ActionPhase.FINISHED_UNVERIFIED
         emit(ActionEvent(endPhase, action.kind, action.appLabel, action.targetPackage, elapsed, if (endPhase == ActionPhase.FINISHED_UNVERIFIED) StopReason.FAILED_UNVERIFIED else null, action.commandId))
         audit(action, if (endPhase == ActionPhase.FINISHED_OK) "ok" else "unverified", elapsed, if (endPhase == ActionPhase.FINISHED_OK) null else StopReason.FAILED_UNVERIFIED.key)
         return finalResult
     }
+
+    private fun evidenceOf(actionEvidence: String, verifyEvidence: String): String =
+        if (actionEvidence.isBlank()) verifyEvidence else "$actionEvidence+$verifyEvidence"
 
     private suspend fun perform(action: PreparedAction): ActionResult = when (action.kind) {
         ActionKind.TAP, ActionKind.CURSOR_MOVE -> backend.tap(action.x, action.y)

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
@@ -21,11 +22,15 @@ import com.chunbong.phoneagent.core.AgentStateMachine
 import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
 import com.chunbong.phoneagent.core.ConfirmScreenPolicy
+import com.chunbong.phoneagent.core.ConfirmOperationPolicy
 import com.chunbong.phoneagent.core.ConfirmWatchPolicy
+import com.chunbong.phoneagent.core.ConnectionEpochPolicy
 import com.chunbong.phoneagent.core.DispatchGate
+import com.chunbong.phoneagent.core.ForegroundStartPolicy
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.KeepScreenOnPolicy
 import com.chunbong.phoneagent.core.ObservationActivity
+import com.chunbong.phoneagent.core.PairingCommitPolicy
 import com.chunbong.phoneagent.core.PairingState
 import com.chunbong.phoneagent.core.PairingStatusPolicy
 import com.chunbong.phoneagent.core.PreviewLeadPolicy
@@ -41,13 +46,15 @@ import com.chunbong.phoneagent.core.StopMovePolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.engine.ActionExecutor
+import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.NodeTarget
+import com.chunbong.phoneagent.engine.PostVerifyPolicy
 import com.chunbong.phoneagent.engine.PreparedAction
+import com.chunbong.phoneagent.engine.TargetIdentityPolicy
 import com.chunbong.phoneagent.net.AuthGate
 import com.chunbong.phoneagent.net.BridgeReplayFieldsParser
 import com.chunbong.phoneagent.net.PairingPayload
 import com.chunbong.phoneagent.net.PairingValidation
-import com.chunbong.phoneagent.net.PcBridgeSpec
 import com.chunbong.phoneagent.net.ReplayGuard
 import com.chunbong.phoneagent.net.ReverseWssClient
 import com.chunbong.phoneagent.overlay.GlassOverlayController
@@ -84,6 +91,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 
@@ -122,6 +130,22 @@ class AgentController(private val context: Context) {
     private var wssConfigKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingConfirmAction: PreparedAction? = null
+    /** v0.1.8 A12 — 승인 대기 중인 작업. 중간 응답은 commandId 로 한 번, 최종 결과는 operationId 로 따로 보낸다. */
+    private var pendingConfirmOperation: PendingConfirmOp? = null
+    /** v0.1.8 A06·A12 — 승인 대기 작업의 연결 세대·명령·메서드·만료. */
+    private data class PendingConfirmOp(
+        val operationId: String,
+        val commandId: String,
+        val method: String,
+        val epoch: Long,
+        val expiresAtMs: Long,
+    )
+    /** v0.1.8 A09 — 이미 적용한 연결 상태 이벤트의 세대(더 오래된 세대의 상태 콜백은 버린다). */
+    private var lastWssStateEpoch: Long = -1L
+    /** v0.1.8 A16 — FGS 승격 성공 이벤트 대기·판정. */
+    private var fgsStartJob: Job? = null
+    @Volatile
+    private var fgsPromoted: Boolean = false
     /** v0.1.6 PA-1 — CONFIRM 60초 TTL 만료 감시 코루틴. */
     private var confirmWatchJob: Job? = null
     @Volatile
@@ -136,6 +160,8 @@ class AgentController(private val context: Context) {
     val linkState: ReverseWssClient.LinkState get() = wss?.state ?: ReverseWssClient.LinkState.IDLE
 
     init {
+        // v0.1.8 A15 — v0.1.7 이하 분리 저장(토큰·코드·인증 플래그)을 설정 레코드 하나로 옮긴다.
+        migrateLegacyPairing()
         registerSystemReceivers()
         registerNetworkCallback()
         scope.launch {
@@ -277,8 +303,7 @@ class AgentController(private val context: Context) {
         settingsStore.update { it.copy(agentOn = true) }
         stateMachine.markActivity()
         if (state == AgentState.ARMED && !resumeSession(svc)) {
-            // v0.1.7 A02 — STOP 창 부착 실패: ON 롤백 + 오류 표시.
-            lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+            // v0.1.7 A02 · v0.1.8 A16 — STOP 창 부착·FGS 접수 실패: ON 롤백 + 오류 표시(resumeSession 이 문구를 넣는다).
             abortSessionToOff()
             return false
         }
@@ -300,7 +325,9 @@ class AgentController(private val context: Context) {
 
     /**
      * v0.1.7 A02 — STOP 창이 **실제로 부착됐을 때만** 세션을 개시한다.
-     * @return STOP 창 부착 + 서비스 생존 확인 성공 여부. false 면 호출자가 ON 을 롤백한다.
+     * v0.1.8 A16 — 전경 서비스 시작이 접수되고 그 **승격 성공 이벤트**(onForegroundServiceStarted)가
+     *  [ForegroundStartPolicy.START_TIMEOUT_MS] 안에 와야 WSS 를 연다. 접수 실패는 즉시 롤백 사유다.
+     * @return STOP 창 부착 + FGS 시작 접수 성공 여부. false 면 호출자가 ON 을 롤백한다.
      */
     private fun resumeSession(svcArg: AgentAccessibilityService? = null): Boolean {
         val svc = svcArg ?: service ?: return false
@@ -311,11 +338,55 @@ class AgentController(private val context: Context) {
         val stopAttached = stopWindow?.show() ?: false
         if (!SessionStartPolicy.mayKeepSessionOn(stopAttached, svc.isUsable())) {
             Log.w(TAG, "resumeSession — STOP 창 부착 실패: ON 세션을 시작하지 않는다(stopAttached=$stopAttached usable=${svc.isUsable()})")
+            lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
             return false
         }
-        AgentForegroundService.start(context)
-        connectWss()
+        // v0.1.8 A16 — startForegroundService() 접수 실패(예: ForegroundServiceStartNotAllowedException)는 숨기지 않는다.
+        if (!AgentForegroundService.start(context)) {
+            Log.w(TAG, "resumeSession — 전경 서비스 시작 접수 실패: 연결을 열지 않는다")
+            lastTurnOnError = ForegroundStartPolicy.FGS_FAILED_MESSAGE
+            return false
+        }
+        armForegroundStartWatch()
         return true
+    }
+
+    /** v0.1.8 A16 — 승격 성공 이벤트를 기한까지 기다린다. 기한을 넘기면 ON 롤백. */
+    private fun armForegroundStartWatch() {
+        fgsStartJob?.cancel()
+        fgsPromoted = false
+        fgsStartJob = scope.launch {
+            delay(ForegroundStartPolicy.START_TIMEOUT_MS)
+            if (ForegroundStartPolicy.shouldRollbackOnTimeout(fgsPromoted, state)) {
+                Log.w(TAG, "foreground service promotion timeout — ON 롤백(state=$state)")
+                lastTurnOnError = ForegroundStartPolicy.FGS_FAILED_MESSAGE
+                abortSessionToOff()
+            }
+        }
+    }
+
+    private fun cancelForegroundStartWatch() {
+        fgsStartJob?.cancel()
+        fgsStartJob = null
+    }
+
+    /**
+     * v0.1.8 A16 — 전경 서비스의 `startForeground()` 승격 성공(서비스 메인 스레드에서 호출).
+     * 이제서야 세션 연결(WSS)을 연다.
+     */
+    fun onForegroundServiceStarted() {
+        fgsPromoted = true
+        cancelForegroundStartWatch()
+        if (!ForegroundStartPolicy.shouldConnectAfterPromotion(state)) return
+        connectWss()
+    }
+
+    /** v0.1.8 A16 — 전경 서비스 승격 실패(서비스 메인 스레드) — ON 롤백 + 오류 문구. */
+    fun onForegroundServiceFailed(reason: String) {
+        Log.w(TAG, "foreground service promotion failed: $reason")
+        if (state == AgentState.OFF || state == AgentState.STOPPED) return
+        lastTurnOnError = ForegroundStartPolicy.FGS_FAILED_MESSAGE
+        abortSessionToOff()
     }
 
     /** v0.1.7 A02 — STOP 창이 예기치 않게 떨어졌다: 세션을 정리하고 오류를 남긴다. */
@@ -328,6 +399,10 @@ class AgentController(private val context: Context) {
     }
 
     private fun teardownSession() {
+        // v0.1.8 A12 — 승인 대기 작업은 취소로 확정한다(연결을 끊기 전에 최종 응답을 먼저 보낸다).
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
+        cancelForegroundStartWatch()
+        fgsPromoted = false
         glass?.hide()
         island?.hideImmediately()
         stopWindow?.hide()
@@ -344,6 +419,80 @@ class AgentController(private val context: Context) {
         confirmWatchJob = null
     }
 
+    // ------------------------------------------------------------ v0.1.8 A12 승인 작업(operation)
+    private fun newPendingOperation(commandId: String, method: String, epoch: Long, expiresAtMs: Long): PendingConfirmOp {
+        val op = PendingConfirmOp(
+            operationId = ConfirmOperationPolicy.newOperationId(UUID.randomUUID().toString().replace("-", "")),
+            commandId = commandId,
+            method = method,
+            epoch = epoch,
+            expiresAtMs = expiresAtMs,
+        )
+        pendingConfirmOperation = op
+        return op
+    }
+
+    /** 승인 대기 작업을 최종 상태로 확정하고 operation_id 응답을 요청이 온 세대의 연결로 보낸다. */
+    private fun finishPendingOperation(
+        state: ConfirmOperationPolicy.FinalState,
+        ok: Boolean = false,
+        verified: Boolean = false,
+        evidence: String = "",
+        error: String = "",
+    ) {
+        val op = pendingConfirmOperation ?: return
+        pendingConfirmOperation = null
+        sendOperationFinal(op, state, ok, verified, evidence, error)
+    }
+
+    private fun sendOperationFinal(
+        op: PendingConfirmOp,
+        state: ConfirmOperationPolicy.FinalState,
+        ok: Boolean,
+        verified: Boolean,
+        evidence: String,
+        error: String,
+    ) {
+        val result = ConfirmOperationPolicy.finalResult(
+            operationId = op.operationId,
+            commandId = op.commandId,
+            state = state,
+            ok = ok,
+            verified = verified,
+            evidence = evidence,
+            error = error,
+        )
+        val frame = Protocol.encodeResponse(RpcResponse(id = op.operationId, result = result))
+        val sent = wss?.send(frame, op.epoch) ?: false
+        if (!sent) {
+            Log.i(TAG, "operation ${op.operationId} final(${state.key}) not delivered — connection epoch ${op.epoch} is no longer current")
+        }
+    }
+
+    // ------------------------------------------------------------ v0.1.8 A09 연결 세대
+    private fun isCurrentEpoch(epoch: Long): Boolean = ConnectionEpochPolicy.isCurrent(epoch, wss?.currentEpoch)
+
+    /** 응답은 **요청이 온 세대의 연결**로만 보낸다. 세대가 바뀌었으면 버린다(결과 불명). */
+    private fun reply(epoch: Long, resp: RpcResponse) {
+        val sent = wss?.send(Protocol.encodeResponse(resp), epoch) ?: false
+        if (!sent) Log.i(TAG, "response dropped — connection epoch $epoch is no longer current (result unknown)")
+    }
+
+    /** v0.1.8 A09 — 상태 콜백도 세대 순서로만 적용한다(옛 연결의 실패가 새 연결 상태를 덮지 않는다). */
+    private fun onWssState(st: ReverseWssClient.LinkState, epoch: Long) {
+        if (!ConnectionEpochPolicy.shouldApplyState(epoch, lastWssStateEpoch)) return
+        lastWssStateEpoch = epoch
+        if (st == ReverseWssClient.LinkState.AUTHENTICATED && isCurrentEpoch(epoch)) {
+            // 새 세션 — 순번·명령 ID 리플레이 가드를 초기화한다.
+            replayGuard.reset()
+            // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
+            clearPendingPairCode()
+            // v0.1.7 A14 — 서버 hello 인증 성공을 「인증 완료」로 기록한다.
+            setPairVerified(true)
+        }
+        notifyState()
+    }
+
     private fun connectWss() {
         val settings = settingsStore.get()
         val token = loadPairToken() ?: return
@@ -351,26 +500,15 @@ class AgentController(private val context: Context) {
         // 호스트·포트·지문이 바뀌면(재페어링) 새 클라이언트로 교체한다.
         if (wss == null || wssConfigKey != key) {
             wss?.shutdown()
+            lastWssStateEpoch = -1L
             wss = ReverseWssClient(
                 host = settings.bridgeHost,
                 port = settings.bridgePort,
                 pinnedSha256 = settings.pinnedSha256,
                 tokenProvider = { loadPairToken() },
                 pairCodeProvider = { loadPendingPairCode() },
-                onFrame = { text -> scope.launch { handleFrame(text) } },
-                onState = { st ->
-                    scope.launch {
-                        if (st == ReverseWssClient.LinkState.AUTHENTICATED) {
-                            // 새 세션 — 순번·명령 ID 리플레이 가드를 초기화한다.
-                            replayGuard.reset()
-                            // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
-                            clearPendingPairCode()
-                            // v0.1.7 A14 — 서버 hello 인증 성공을 「인증 완료」로 기록한다.
-                            setPairVerified(true)
-                        }
-                        notifyState()
-                    }
-                },
+                onFrame = { epoch, text -> scope.launch { handleFrame(epoch, text) } },
+                onState = { st, epoch -> scope.launch { onWssState(st, epoch) } },
             )
             wssConfigKey = key
         }
@@ -414,7 +552,11 @@ class AgentController(private val context: Context) {
         stateMachine.onEvent(AgentEvent.STOP)
         approvalGate.invalidate()
         pendingConfirmAction = null
+        // v0.1.8 A12 — 승인 대기 작업을 STOP 최종 상태로 확정한다(연결을 끊기 전에 보낸다).
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.STOPPED)
         cancelConfirmWatch()
+        cancelForegroundStartWatch()
+        fgsPromoted = false
         glass?.hide()
         stopWindow?.hide()
         disconnectWss()
@@ -494,7 +636,11 @@ class AgentController(private val context: Context) {
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
         pendingConfirmAction = null
+        // v0.1.8 A12 — 화면 꺼짐으로 승인 대기 작업이 취소됨을 최종 상태로 기록한다.
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
         cancelConfirmWatch()
+        cancelForegroundStartWatch()
+        fgsPromoted = false
         glass?.hide()
         island?.hideImmediately()
         stopWindow?.hide()
@@ -514,8 +660,7 @@ class AgentController(private val context: Context) {
                 stateMachine.onEvent(AgentEvent.LOCKED)
             }
             ScreenOnPolicy.Action.RESUME -> if (!resumeSession()) {
-                // v0.1.7 A02 — STOP 창 부착 실패: ON 롤백 + 오류 표시.
-                lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
+                // v0.1.7 A02 · v0.1.8 A16 — STOP 창 부착·FGS 접수 실패: ON 롤백 + 오류 표시.
                 abortSessionToOff()
             }
             ScreenOnPolicy.Action.NONE -> Unit
@@ -530,7 +675,6 @@ class AgentController(private val context: Context) {
         // v0.1.7 A08 — 잠금 대기 → ARMED 로 올라온 그 한 번에만 세션을 재개한다(중복 재연결 0).
         if (UserPresentPolicy.shouldResume(before, state) && service != null) {
             if (!resumeSession()) {
-                lastTurnOnError = SessionStartPolicy.STOP_WINDOW_FAILED_MESSAGE
                 abortSessionToOff()
             }
         }
@@ -538,19 +682,33 @@ class AgentController(private val context: Context) {
     }
 
     // ------------------------------------------------------------ 페어링·설정·테마
+    /**
+     * v0.1.8 A15 — 완전한 후보 레코드를 만들고 검증(암호화 왕복 확인)한 뒤 **단일 레코드로 원자 저장**한다.
+     * 저장 실패 시 이전 페어링·설정은 그대로 남고 [PairingValidation.SAVE_FAILED] 를 돌려준다(재시도 가능).
+     */
     fun pairFromQr(uriText: String, nowSec: Long = System.currentTimeMillis() / 1000L): PairingValidation {
         val payload = PairingPayload.parse(uriText) ?: return PairingValidation.BAD_FINGERPRINT
         val validation = payload.validate(nowSec)
         if (validation != PairingValidation.OK) return validation
         val token = AuthGate.newTokenHex()
-        savePairToken(token)
-        // 1회용 페어 코드는 hello 첫 프레임에 싣는다 — 인증되면 폰에서도 지운다.
-        savePendingPairCode(payload.code, payload.expiresAtSec)
-        // v0.1.7 A14 — 새로 페어링했으면 서버 인증은 아직이다(등록 대기).
-        setPairVerified(false)
-        settingsStore.update {
-            it.copy(bridgeHost = payload.host, bridgePort = payload.port, pinnedSha256 = payload.fingerprintSha256.lowercase())
+        val code = payload.code.trim().uppercase()
+        // 후보 암호문 — 실패는 예외가 아니라 저장 실패로 돌려준다(UI 예외 전파 0).
+        val tokenEnc = runCatching { tokenVault.encryptToBase64(token) }.getOrNull() ?: return PairingValidation.SAVE_FAILED
+        val codeEnc = runCatching { tokenVault.encryptToBase64(code) }.getOrNull() ?: return PairingValidation.SAVE_FAILED
+        if (tokenVault.decryptFromBase64(tokenEnc) != token || tokenVault.decryptFromBase64(codeEnc) != code) {
+            return PairingValidation.SAVE_FAILED
         }
+        val candidate = PairingCommitPolicy.candidate(
+            current = settingsStore.get(),
+            host = payload.host,
+            port = payload.port,
+            fingerprintSha256 = payload.fingerprintSha256,
+            tokenEnc = tokenEnc,
+            pendingCodeEnc = codeEnc,
+            pendingCodeExpSec = payload.expiresAtSec,
+        )
+        if (!PairingCommitPolicy.isComplete(candidate)) return PairingValidation.SAVE_FAILED
+        if (!settingsStore.save(candidate)) return PairingValidation.SAVE_FAILED
         return PairingValidation.OK
     }
 
@@ -561,61 +719,63 @@ class AgentController(private val context: Context) {
         return pairFromQr(uri, nowSec)
     }
 
-    private fun savePairToken(token: String) {
-        val enc = tokenVault.encryptToBase64(token)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PAIR_TOKEN, enc).apply()
+    private fun legacyPairingPrefs() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * v0.1.8 A15 — v0.1.7 이하의 분리 저장(토큰·코드·인증 플래그 prefs)을 설정 레코드 하나로 옮긴다.
+     * 기록 저장이 성공했을 때만 옛 키를 지운다.
+     */
+    private fun migrateLegacyPairing() {
+        val prefs = legacyPairingPrefs()
+        val legacyToken = prefs.getString(KEY_PAIR_TOKEN, null) ?: return
+        val current = settingsStore.get()
+        if (current.pairTokenEnc.isNotEmpty()) {
+            prefs.edit().clear().apply()
+            return
+        }
+        val candidate = current.copy(
+            pairTokenEnc = legacyToken,
+            pendingPairCodeEnc = prefs.getString(KEY_PAIR_CODE, null) ?: "",
+            pendingPairCodeExp = prefs.getLong(KEY_PAIR_CODE_EXP, 0L),
+            pairVerified = prefs.getBoolean(KEY_PAIR_VERIFIED, false),
+        )
+        if (settingsStore.save(candidate)) prefs.edit().clear().apply()
     }
 
     fun loadPairToken(): String? {
-        val enc = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PAIR_TOKEN, null) ?: return null
+        val enc = settingsStore.get().pairTokenEnc
+        if (enc.isEmpty()) return null
         return tokenVault.decryptFromBase64(enc)
-    }
-
-    /** 1회용 페어 코드를 만료 시각과 함께 암호화 저장(TTL 120초). */
-    private fun savePendingPairCode(code: String, expiresAtSec: Long) {
-        val clean = code.trim().uppercase()
-        if (clean.isEmpty()) return
-        val enc = tokenVault.encryptToBase64(clean)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_PAIR_CODE, enc)
-            .putLong(KEY_PAIR_CODE_EXP, expiresAtSec)
-            .apply()
     }
 
     /** 유효한(만료 전) 1회용 페어 코드만 돌려준다. 만료됐으면 지우고 null. */
     fun loadPendingPairCode(nowSec: Long = System.currentTimeMillis() / 1000L): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val enc = prefs.getString(KEY_PAIR_CODE, null) ?: return null
-        val exp = prefs.getLong(KEY_PAIR_CODE_EXP, 0L)
-        if (exp <= nowSec) {
+        val s = settingsStore.get()
+        if (s.pendingPairCodeEnc.isEmpty()) return null
+        if (s.pendingPairCodeExp <= nowSec) {
             clearPendingPairCode()
             return null
         }
-        return tokenVault.decryptFromBase64(enc)?.takeIf { it.isNotBlank() }
+        return tokenVault.decryptFromBase64(s.pendingPairCodeEnc)?.takeIf { it.isNotBlank() }
     }
 
     private fun clearPendingPairCode() {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(KEY_PAIR_CODE)
-            .remove(KEY_PAIR_CODE_EXP)
-            .apply()
+        settingsStore.update { it.copy(pendingPairCodeEnc = "", pendingPairCodeExp = 0L) }
     }
 
     fun isPaired(): Boolean = !settingsStore.get().pinnedSha256.isEmpty() && loadPairToken() != null
 
     /** v0.1.7 A14 — 서버 hello 인증까지 통과했는가(폰 로컬 저장만으로 「완료」라 하지 않는다). */
-    fun isPairVerified(): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PAIR_VERIFIED, false)
+    fun isPairVerified(): Boolean = settingsStore.get().pairVerified
 
     private fun setPairVerified(verified: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_PAIR_VERIFIED, verified).apply()
+        settingsStore.update { it.copy(pairVerified = verified) }
     }
 
     /** 만료 전 1회용 페어 코드가 아직 남아 있는가(상태 표시 전용 — 지우지 않는다). */
     private fun hasValidPendingPairCode(nowSec: Long): Boolean {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString(KEY_PAIR_CODE, null) == null) return false
-        return prefs.getLong(KEY_PAIR_CODE_EXP, 0L) > nowSec
+        val s = settingsStore.get()
+        return s.pendingPairCodeEnc.isNotEmpty() && s.pendingPairCodeExp > nowSec
     }
 
     /** v0.1.7 A14 — 페어링 진행 상태: 미완료 · 등록 대기 · 인증 완료 · 재발급 필요. */
@@ -644,20 +804,10 @@ class AgentController(private val context: Context) {
         wss?.shutdown()
         wss = null
         wssConfigKey = null
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(KEY_PAIR_TOKEN)
-            .remove(KEY_PAIR_CODE)
-            .remove(KEY_PAIR_CODE_EXP)
-            .remove(KEY_PAIR_VERIFIED)
-            .apply()
-        settingsStore.update {
-            it.copy(
-                agentOn = false,
-                bridgeHost = PcBridgeSpec.HOST,
-                bridgePort = PcBridgeSpec.DEFAULT_PORT,
-                pinnedSha256 = "",
-            )
-        }
+        lastWssStateEpoch = -1L
+        // v0.1.8 A15 — v0.1.7 이하 잔여 키 정리 + 설정 레코드 하나에서 페어링 필드만 지운다(나머지 설정 보존).
+        legacyPairingPrefs().edit().clear().apply()
+        settingsStore.save(PairingCommitPolicy.cleared(settingsStore.get()))
         Log.i(TAG, "unpair — 페어링 해제 완료(지문·토큰·페어코드 삭제)")
         notifyState()
     }
@@ -689,7 +839,7 @@ class AgentController(private val context: Context) {
         val challenge = approvalGate.current()
         if (challenge == null) {
             // 이미 만료·소진된 뒤 늦게 온 승인 콜백 — CONFIRM 에 머물지 않는다.
-            resolveConfirmToArmed(closeIsland = true)
+            resolveConfirmToArmed(closeIsland = true, finalState = ConfirmOperationPolicy.FinalState.EXPIRED)
             return false
         }
         val fingerprint = currentScreenFingerprint()
@@ -711,14 +861,17 @@ class AgentController(private val context: Context) {
         if (!ok) {
             // 거부 말풍선은 잠시 보여 주고(기존 동작), 상태는 ARMED 로 안전 복구한다(v0.1.6 PA-1·PA-2).
             island?.onActionEvent(ActionEvent(ActionPhase.NOT_ALLOWED, elapsedMs = 0L, reason = StopReason.CONFIRM_NEEDED))
-            resolveConfirmToArmed(closeIsland = false)
+            resolveConfirmToArmed(closeIsland = false, finalState = ConfirmOperationPolicy.FinalState.REJECTED)
             return false
         }
         stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
         island?.finishConfirm()
         val action = pendingConfirmAction
         pendingConfirmAction = null
-        if (action != null) {
+        // v0.1.8 A12 — 작업을 꺼낸다. 최종 결과는 operation_id 응답(state=executed 또는 거부·취소·만료 상태)으로 보낸다.
+        val op = pendingConfirmOperation
+        pendingConfirmOperation = null
+        if (action != null && op != null) {
             scope.launch {
                 // v0.1.7 A13 — 승인 뒤 실행 경로도 일반 경로(handleFrame)와 같은 예외 복구로 감싼다.
                 val resp = try {
@@ -730,26 +883,58 @@ class AgentController(private val context: Context) {
                     recoverAfterInternalError()
                     Protocol.error(action.commandId, Protocol.Errors.INTERNAL_ERROR, "internal_error")
                 }
-                if (resp != null) wss?.send(Protocol.encodeResponse(resp))
+                deliverApprovedOutcome(op, resp)
             }
+        } else if (op != null) {
+            sendOperationFinal(op, ConfirmOperationPolicy.FinalState.CANCELLED, false, false, "", "")
         }
         notifyState()
         return true
     }
 
+    /** v0.1.8 A12 — 승인 뒤 실행 결과를 operation_id 응답의 최종 상태로 확정한다. */
+    private fun deliverApprovedOutcome(op: PendingConfirmOp, resp: RpcResponse?) {
+        if (resp == null) {
+            sendOperationFinal(op, ConfirmOperationPolicy.FinalState.FAILED, false, false, "", "not_executed")
+            return
+        }
+        val result = resp.result
+        if (result != null) {
+            val ok = (result["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+            val verified = (result["verified"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+            val evidence = (result["evidence"] as? JsonPrimitive)?.content ?: ""
+            val error = (result["error"] as? JsonPrimitive)?.content ?: ""
+            val state = when {
+                ok -> ConfirmOperationPolicy.FinalState.EXECUTED
+                error == StopReason.STOPPED_BY_USER.key || error == "stopped" -> ConfirmOperationPolicy.FinalState.STOPPED
+                else -> ConfirmOperationPolicy.FinalState.FAILED
+            }
+            sendOperationFinal(op, state, ok, verified, evidence, error)
+        } else {
+            val err = resp.error
+            val state = if (err?.code == Protocol.Errors.STOPPED) ConfirmOperationPolicy.FinalState.STOPPED else ConfirmOperationPolicy.FinalState.FAILED
+            sendOperationFinal(op, state, false, false, "", err?.message ?: "failed")
+        }
+    }
+
     fun cancelConfirm() {
-        resolveConfirmToArmed(closeIsland = true)
+        resolveConfirmToArmed(closeIsland = true, finalState = ConfirmOperationPolicy.FinalState.CANCELLED)
     }
 
     /**
      * v0.1.6 PA-1 — CONFIRM → ARMED 안전 복구(취소·만료·승인 실패 공통).
      * 대기 항목 폐기 + 감시 취소 + (closeIsland) 아일랜드 정리 + CONFIRM 이면 CONFIRM_RESOLVED + notifyState()
      * (notifyState → applyKeepScreenOn 로 화면 유지 플래그도 상태에 맞춰진다).
+     * v0.1.8 A12 — 승인 대기 작업도 [finalState] 로 확정해 operation_id 응답을 보낸다.
      */
-    private fun resolveConfirmToArmed(closeIsland: Boolean) {
+    private fun resolveConfirmToArmed(
+        closeIsland: Boolean,
+        finalState: ConfirmOperationPolicy.FinalState? = ConfirmOperationPolicy.FinalState.CANCELLED,
+    ) {
         cancelConfirmWatch()
         approvalGate.invalidate()
         pendingConfirmAction = null
+        if (finalState != null) finishPendingOperation(finalState)
         if (closeIsland) island?.finishConfirm()
         if (state == AgentState.CONFIRM) {
             stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
@@ -760,6 +945,7 @@ class AgentController(private val context: Context) {
     /**
      * v0.1.6 PA-1 — CONFIRM 만료 감시(60초 + 여유). 깨어난 시점에 아직 CONFIRM 이고 승인 항목이
      * 만료·소진됐으면 CONFIRM_RESOLVED → ARMED 로 풀어 준다(무기한 고착·FLAG_KEEP_SCREEN_ON 유지 방지).
+     * v0.1.8 A12 — 만료도 작업의 최종 상태(expired)로 기록한다.
      */
     private fun armConfirmWatch(ttlMs: Long = Guardrails.CONFIRM_TTL_MS) {
         cancelConfirmWatch()
@@ -767,7 +953,7 @@ class AgentController(private val context: Context) {
             delay(ConfirmWatchPolicy.watchDelayMs(ttlMs))
             if (ConfirmWatchPolicy.shouldResolveOnTimeout(state, approvalGate.isPending())) {
                 Log.i(TAG, "confirm watch — TTL 만료로 CONFIRM → ARMED 복구")
-                resolveConfirmToArmed(closeIsland = true)
+                resolveConfirmToArmed(closeIsland = true, finalState = ConfirmOperationPolicy.FinalState.EXPIRED)
             }
         }
     }
@@ -788,13 +974,16 @@ class AgentController(private val context: Context) {
     }
 
     // ------------------------------------------------------------ 원격 프레임 처리
-    private suspend fun handleFrame(text: String) {
+    /** v0.1.8 A09 — 수신 프레임에 실려 온 연결 세대(epoch). 이 세대가 아니면 처리·응답하지 않는다. */
+    private suspend fun handleFrame(epoch: Long, text: String) {
+        // 재연결 전 옛 연결에서 받은 요청 — 새 연결로 결과를 섞지 않는다.
+        if (!isCurrentEpoch(epoch)) return
         val request = when (val parsed = Protocol.parseRequestDetailed(text)) {
             is Protocol.RequestParse.Ok -> parsed.request
             is Protocol.RequestParse.Error -> {
                 // 모르는 메서드·깨진 프레임도 조용히 버리지 않고 JSON-RPC 오류로 답한다(v0.1.4).
                 if (parsed.id != null) {
-                    wss?.send(Protocol.encodeResponse(Protocol.error(parsed.id, parsed.code, parsed.message)))
+                    reply(epoch, Protocol.error(parsed.id, parsed.code, parsed.message))
                 }
                 return
             }
@@ -803,22 +992,25 @@ class AgentController(private val context: Context) {
         // v0.1.4: ReplayGuard 가 수신 경로에서 한 번도 쓰이지 않아 만료·중복 명령이 그대로 실행되던 것을 막는다.
         val replay = BridgeReplayFieldsParser.parse(request.params)
         if (replay == null || !replayGuard.accept(replay.seq, replay.commandId, replay.expiresAtMs, System.currentTimeMillis())) {
-            wss?.send(Protocol.encodeResponse(Protocol.error(request.id, Protocol.Errors.REPLAY_REJECTED, "replay_rejected")))
+            reply(epoch, Protocol.error(request.id, Protocol.Errors.REPLAY_REJECTED, "replay_rejected"))
             return
         }
         if (request.method == "stop") {
             // STOP 최우선: 원격 ack 를 먼저 큐에 넣고(소켓이 닫히기 전에 순서대로 전송됨) 즉시 중단한다.
             val ack = Protocol.ok(request.id, Protocol.result(true, verified = true, evidence = "stopped"))
-            wss?.send(Protocol.encodeResponse(ack))
+            reply(epoch, ack)
             stopAll()
             return
         }
-        val response = runCatching { handleRequest(request) }.getOrElse { t ->
+        // Main 큐에서 기다리는 사이 재연결이 일어났을 수 있다 — 실행 직전 세대를 다시 확인한다.
+        if (!isCurrentEpoch(epoch)) return
+        val response = runCatching { handleRequest(request, epoch) }.getOrElse { t ->
             Log.w(TAG, "request failed", t)
             recoverAfterInternalError()
             Protocol.error(request.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
         }
-        wss?.send(Protocol.encodeResponse(response))
+        // 응답은 요청이 온 세대의 연결로만 — 세대가 바뀌었으면 버린다(결과 불명).
+        reply(epoch, response)
     }
 
     /**
@@ -830,6 +1022,7 @@ class AgentController(private val context: Context) {
         killSwitch.cancelRunning()
         approvalGate.invalidate()
         pendingConfirmAction = null
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.FAILED)
         cancelConfirmWatch()
         stateMachine.onEvent(AgentEvent.BLOCKED)
         glass?.hide()
@@ -837,7 +1030,7 @@ class AgentController(private val context: Context) {
         notifyState()
     }
 
-    private suspend fun handleRequest(req: RpcRequest): RpcResponse {
+    private suspend fun handleRequest(req: RpcRequest, epoch: Long): RpcResponse {
         val id = req.id
         if (req.method == "stop") {
             stopAll()
@@ -866,12 +1059,13 @@ class AgentController(private val context: Context) {
 
         // v0.1.6 PA-6 — tree·screenshot 조회도 관찰 활동으로 집계(관찰 중 자동 OFF 방지).
         if (ObservationActivity.countsAsActivity(req.method)) stateMachine.markActivity()
-        return dispatchCommand(req, svc, confirmed = false)
+        return dispatchCommand(req, svc, confirmed = false, epoch = epoch)
     }
 
-    private suspend fun dispatchCommand(req: RpcRequest, svc: AgentAccessibilityService, confirmed: Boolean): RpcResponse {
+    private suspend fun dispatchCommand(req: RpcRequest, svc: AgentAccessibilityService, confirmed: Boolean, epoch: Long): RpcResponse {
         val id = req.id
         val params = req.params
+        val method = req.method
         return when (req.method) {
             "tree" -> {
                 val ctx = collectContext(svc, GuardedAction.TREE)
@@ -918,27 +1112,30 @@ class AgentController(private val context: Context) {
 
             "tap" -> {
                 val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch)
             }
 
             "tap_node" -> {
                 // 번호(index · tree 응답의 i) 우선 → 텍스트(정확 → 부분) → 좌표(하위 호환)
                 val index = num(params, "index")?.toInt()
                 val text = str(params, "text")
-                val point: Pair<Int, Int>? = if (index != null || !text.isNullOrBlank()) {
+                if (index != null || !text.isNullOrBlank()) {
                     val tree = svc.treeReader.read(svc.rootInActiveWindow)
-                    NodeTarget.resolve(tree, index, text)?.let { NodeTarget.center(it) }
+                    val node = NodeTarget.resolve(tree, index, text) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                    val point = NodeTarget.center(node) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                    // v0.1.8 A06 — 고른 노드의 식별 정보와 다시 해석할 번호/텍스트를 함께 보관한다.
+                    val prepared = buildPrepared(id, ActionKind.TAP, point.first, point.second, params, sourceIndex = index, sourceText = text, resolvedNode = node)
+                    executePrepared(id, svc, prepared, confirmed, method, epoch)
                 } else {
-                    buildAction(id, ActionKind.TAP, params)
+                    val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                    executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch)
                 }
-                if (point == null) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, point.first, point.second, params), confirmed)
             }
 
             "long_press" -> {
                 val action = buildAction(id, ActionKind.LONG_PRESS, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val duration = num(params, "duration_ms")?.toLong() ?: 600L
-                executePrepared(id, svc, buildPrepared(id, ActionKind.LONG_PRESS, action.first, action.second, params, durationMs = duration), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.LONG_PRESS, action.first, action.second, params, durationMs = duration), confirmed, method, epoch)
             }
 
             "swipe" -> {
@@ -947,12 +1144,12 @@ class AgentController(private val context: Context) {
                 val x2 = num(params, "x2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val y2 = num(params, "y2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val duration = num(params, "duration_ms")?.toLong() ?: 300L
-                executePrepared(id, svc, buildPrepared(id, ActionKind.SWIPE, x, y, params, x2 = x2, y2 = y2, durationMs = duration), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.SWIPE, x, y, params, x2 = x2, y2 = y2, durationMs = duration), confirmed, method, epoch)
             }
 
             "type_text" -> {
                 val text = str(params, "text") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed, method, epoch)
             }
 
             "key" -> {
@@ -963,12 +1160,12 @@ class AgentController(private val context: Context) {
                     "recents" -> ActionKind.KEY_RECENTS
                     else -> return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_key")
                 }
-                executePrepared(id, svc, buildPrepared(id, kind, 0, 0, params), confirmed)
+                executePrepared(id, svc, buildPrepared(id, kind, 0, 0, params), confirmed, method, epoch)
             }
 
             "open_app" -> {
                 val pkg = str(params, "package") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_package")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed, method, epoch)
             }
 
             else -> Protocol.error(id, Protocol.Errors.METHOD_NOT_FOUND, "method_not_found")
@@ -992,14 +1189,35 @@ class AgentController(private val context: Context) {
         durationMs: Long = 60L,
         text: String = "",
         openAppPackage: String = "",
+        sourceIndex: Int? = null,
+        sourceText: String? = null,
+        resolvedNode: NodeSnapshot? = null,
     ): PreparedAction {
         val svc = service
         val label = svc?.let { appLabel(it, it.foregroundPackage) }.orEmpty()
         val pkg = if (kind == ActionKind.OPEN_APP) openAppPackage else (svc?.foregroundPackage ?: "")
         // 대상 노드 사각형(빛 테두리) — 탭 지점을 포함하는 가장 작은 클릭 가능 노드
         val tree = svc?.let { runCatching { it.treeReader.read(it.rootInActiveWindow) }.getOrNull() }
-        val rect = tree?.nodes?.filter { it.bounds.width > 0f && it.bounds.height > 0f && it.bounds.left - 4f <= x && x <= it.bounds.right + 4f && it.bounds.top - 4f <= y && y <= it.bounds.bottom + 4f }
-            ?.minByOrNull { it.bounds.width * it.bounds.height }?.bounds ?: RectX(x - 24f, y - 24f, x + 24f, y + 24f)
+        val rect = resolvedNode?.bounds
+            ?: TargetIdentityPolicy.nodeAt(tree?.nodes.orEmpty(), x, y)?.bounds
+            ?: RectX(x - 24f, y - 24f, x + 24f, y + 24f)
+        // v0.1.8 A06 — 준비 시점 대상 식별 정보(전경·창·회전·화면 크기·노드·포커스 노드).
+        val identity = svc?.let { s ->
+            val g = s.lastGeometry
+            TargetIdentityPolicy.capture(
+                kind = kind,
+                tree = tree,
+                foregroundPackage = s.foregroundPackage,
+                windowId = s.rootWindowId() ?: -1,
+                rotation = s.displayRotation(),
+                screenW = g?.screenW ?: 0,
+                screenH = g?.screenH ?: 0,
+                focused = if (kind == ActionKind.TYPE_TEXT) s.focusedEditableSnapshot() else null,
+                x = x, y = y, x2 = x2, y2 = y2,
+                sourceIndex = sourceIndex,
+                sourceText = sourceText,
+            )
+        }
         return PreparedAction(
             commandId = id,
             kind = kind,
@@ -1010,10 +1228,18 @@ class AgentController(private val context: Context) {
             text = text,
             openAppPackage = openAppPackage,
             targetRect = rect,
+            identity = identity,
         )
     }
 
-    private suspend fun executePrepared(id: String, svc: AgentAccessibilityService, prepared: PreparedAction, confirmed: Boolean): RpcResponse {
+    private suspend fun executePrepared(
+        id: String,
+        svc: AgentAccessibilityService,
+        prepared: PreparedAction,
+        confirmed: Boolean,
+        method: String,
+        epoch: Long,
+    ): RpcResponse {
         val guardCtx = collectContext(
             svc,
             when (prepared.kind) {
@@ -1044,7 +1270,7 @@ class AgentController(private val context: Context) {
             else -> false
         }
         if (sensitive && !confirmed) {
-            approvalGate.request(
+            val challenge = approvalGate.request(
                 commandId = id,
                 targetPackage = prepared.targetPackage,
                 actionKind = prepared.kind,
@@ -1052,13 +1278,15 @@ class AgentController(private val context: Context) {
                 screenFingerprint = currentScreenFingerprint(),
             )
             pendingConfirmAction = prepared
+            // v0.1.8 A12 — 승인 대기 작업(operation). 중간 응답은 원래 id 로 한 번, 최종 결과는 operation_id 로 따로.
+            val op = newPendingOperation(commandId = id, method = method, epoch = epoch, expiresAtMs = challenge.expiresAtMs)
             stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
             stateMachine.onEvent(AgentEvent.NEED_CONFIRM)
             onActionEvent(ActionEvent(ActionPhase.CONFIRM_REQUIRED, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, StopReason.CONFIRM_NEEDED, id))
             // v0.1.6 PA-1 — 60초 TTL 만료 감시: 만료되면 CONFIRM → ARMED 로 풀어 준다(무기한 고착 방지).
             armConfirmWatch()
             notifyState()
-            return Protocol.errorFor(StopReason.CONFIRM_NEEDED, id)
+            return Protocol.ok(id, ConfirmOperationPolicy.pendingResult(op.operationId, id, method, challenge.expiresAtMs))
         }
 
         val executed = runExternalAction(prepared) ?: return Protocol.errorFor(StopReason.UNKNOWN, id)
@@ -1076,6 +1304,8 @@ class AgentController(private val context: Context) {
         val generation = killSwitch.beginAction() ?: return Protocol.errorFor(StopReason.STOPPED_BY_USER, prepared.commandId)
         val planner = svc.stopSnapPlanner()
         val stopWin = stopWindow
+        // v0.1.8 A05 — 재확인 시점의 동작 전 화면 지문(동작 뒤 변화 관찰의 기준).
+        var beforeDigest: PostVerifyPolicy.UiDigest? = null
 
         val result = exec.run(
             action = prepared,
@@ -1119,6 +1349,8 @@ class AgentController(private val context: Context) {
             recheck = {
                 if (!isInteractive() || isKeyguardLocked()) return@run StopReason.SCREEN_OFF
                 svc.refreshWindows()
+                // v0.1.8 A05 — 동작 전 관찰 기준(전경·창 목록·활성 창 트리 지문).
+                beforeDigest = svc.uiDigest()
                 val ctx = collectContext(
                     svc,
                     when (prepared.kind) {
@@ -1131,12 +1363,15 @@ class AgentController(private val context: Context) {
                     openAppTarget = prepared.openAppPackage.ifEmpty { null },
                 )
                 (guard().decide(ctx) as? GuardDecision.Denied)?.let { return@run it.reason }
+                // v0.1.8 A06 — 캡처 대기 뒤 다시 해석한 대상이 준비 때와 같은가(창·회전·노드·경계·텍스트).
+                if (!targetStillSame(svc, prepared)) return@run StopReason.TARGET_CHANGED
                 val probeOk = svc.screenshotter?.probeSecureSignal() ?: false
                 if (!probeOk) return@run StopReason.CAPTURE_SECURE
                 null
             },
+            // v0.1.8 A05 — 상태명이 아니라 동작 유형별 관측 결과로 사후 검증한다.
             postVerify = {
-                state == AgentState.VERIFYING
+                observePostVerify(svc, prepared, beforeDigest)
             },
             // v0.1.7 A01 — 마지막 suspend(재확인) 뒤 메인 스레드에서 세대·상태·서비스·화면·표시 유지를 한 번에 재확인.
             beforeDispatch = {
@@ -1162,6 +1397,78 @@ class AgentController(private val context: Context) {
         }
         return Protocol.ok(prepared.commandId, payload)
     }
+
+    /**
+     * v0.1.8 A06 — 재검사 시점의 대상을 준비 때와 **같은 규칙으로 다시 해석**해 비교한다.
+     * 창·회전·화면 크기·전경 패키지·노드 식별(패키지·클래스·리소스 id·경계·텍스트 해시)·포커스 노드 중
+     * 하나라도 달라지면 false → TARGET_CHANGED 로 취소한다.
+     */
+    private fun targetStillSame(svc: AgentAccessibilityService, prepared: PreparedAction): Boolean {
+        val preparedIdentity = prepared.identity ?: return false
+        val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+        val g = svc.lastGeometry
+        val current = TargetIdentityPolicy.capture(
+            kind = prepared.kind,
+            tree = tree,
+            foregroundPackage = svc.foregroundPackage,
+            windowId = svc.rootWindowId() ?: -1,
+            rotation = svc.displayRotation(),
+            screenW = g?.screenW ?: 0,
+            screenH = g?.screenH ?: 0,
+            focused = if (prepared.kind == ActionKind.TYPE_TEXT) svc.focusedEditableSnapshot() else null,
+            x = prepared.x, y = prepared.y, x2 = prepared.x2, y2 = prepared.y2,
+            sourceIndex = preparedIdentity.sourceIndex,
+            sourceText = preparedIdentity.sourceText,
+        )
+        val same = TargetIdentityPolicy.matches(preparedIdentity, current)
+        if (!same) Log.i(TAG, "recheck — 준비한 대상과 달라 취소(command=${prepared.commandId})")
+        return same
+    }
+
+    /**
+     * v0.1.8 A05 — 동작 유형별 관측 조건을 기한([PostVerifyPolicy.OBSERVE_TIMEOUT_MS]) 안에 확인한다.
+     *  · open_app → 대상 패키지가 전경인가 · type_text → 포커스된 편집 노드 텍스트가 입력값과 같은가
+     *  · key(home) → 홈 패키지가 전경인가 · tap·swipe·long_press·back·recents → 화면 지문이 달라졌는가
+     * 관측하지 못하면 verified=false(억지 성공 선언 0).
+     */
+    private suspend fun observePostVerify(
+        svc: AgentAccessibilityService,
+        prepared: PreparedAction,
+        before: PostVerifyPolicy.UiDigest?,
+    ): PostVerifyPolicy.PostVerifyOutcome {
+        val basis = PostVerifyPolicy.basisFor(prepared.kind)
+        if (basis == PostVerifyPolicy.VerifyBasis.NONE) {
+            return PostVerifyPolicy.PostVerifyOutcome(false, "postverify:not_observable")
+        }
+        val deadline = SystemClock.uptimeMillis() + PostVerifyPolicy.OBSERVE_TIMEOUT_MS
+        while (true) {
+            runCatching { svc.refreshWindows() }
+            val after: PostVerifyPolicy.UiDigest? = when (basis) {
+                PostVerifyPolicy.VerifyBasis.UI_CHANGED, PostVerifyPolicy.VerifyBasis.HOME_PACKAGE -> svc.uiDigest()
+                else -> null
+            }
+            val input = PostVerifyPolicy.PostVerifyInput(
+                kind = prepared.kind,
+                expectedPackage = prepared.openAppPackage,
+                expectedText = prepared.text,
+                foregroundPackage = after?.foregroundPackage ?: svc.foregroundPackage,
+                focusedText = if (basis == PostVerifyPolicy.VerifyBasis.FOCUSED_TEXT) svc.focusedEditableSnapshot()?.text else null,
+                homePackage = if (basis == PostVerifyPolicy.VerifyBasis.HOME_PACKAGE) resolveHomePackage(svc) else null,
+                before = before,
+                after = after,
+            )
+            val outcome = PostVerifyPolicy.evaluate(input)
+            if (outcome.verified) return outcome
+            if (SystemClock.uptimeMillis() >= deadline) return outcome
+            delay(PostVerifyPolicy.OBSERVE_INTERVAL_MS)
+        }
+    }
+
+    /** v0.1.8 A05 — 홈(런처) 패키지 — resolveActivity 로 확인한다(모르면 null → 화면 변화 관찰로 대체). */
+    private fun resolveHomePackage(svc: AgentAccessibilityService): String? = runCatching {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        svc.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    }.getOrNull()
 
     /** v0.1.7 A07 — STOP 스냅 이동 완료를 기다린다. 도착·제한 시간 초과·대기 취소(미도착)면 false. */
     private suspend fun suspendUntilMoved(stopWin: StopWindowController, pos: StopPosition, animateMs: Int): Boolean {

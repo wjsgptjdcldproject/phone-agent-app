@@ -66,6 +66,8 @@ enum class StopReason(val key: String) {
     FAILED_UNVERIFIED("failed_unverified"),
     STOPPED_BY_USER("stopped_by_user"),
     CONFIRM_NEEDED("confirm_needed"),
+    /** v0.1.8 A06 — 재검사 때 준비한 대상(창·노드·경계·회전)과 달라 취소. */
+    TARGET_CHANGED("target_changed"),
     UNKNOWN("unknown"),
 }
 

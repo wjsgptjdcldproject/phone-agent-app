@@ -151,10 +151,42 @@ class MockBridge(BaseHTTPRequestHandler):
     responded = {"ok": True}
     reply_id_override = None
     # v0.1.7 A19 — 응답 종류 선택: accepted(202) | result_ok(200) | result_fail(200) | rpc_error(200) | no_id(200) | not_verified(200)
+    # v0.1.8 A12 — pending_confirm: 승인 대기 중간 응답(pending=true + operation_id)
     respond_kind = "accepted"
+    # v0.1.8 A12 — GET /operation?id= 결과 선택: executed_ok | executed_unverified | pending | cancelled | unknown
+    operation_kind = "executed_ok"
+    operation_method = "tap"
 
     def log_message(self, *args):
         return
+
+    def do_GET(self):
+        if not self.path.startswith("/operation"):
+            self.send_response(404); self.end_headers(); return
+        if not self.headers.get("X-Phone-Agent-Token"):
+            self.send_response(403); self.end_headers(); return
+        op_id = self.path.split("id=")[1] if "id=" in self.path else ""
+        kind = MockBridge.operation_kind
+
+        def executed(verified, method="tap"):
+            return {"jsonrpc": "2.0", "id": op_id, "result": {"ok": True, "verified": verified, "evidence": "postverify:ui_changed", "error": "", "state": "executed", "operation_id": op_id, "command_id": "cmd-1"}}
+
+        if kind == "unknown":
+            status, out = 404, {"ok": False, "error": "unknown_operation"}
+        elif kind == "pending":
+            status, out = 200, {"ok": True, "operation": {"operation_id": op_id, "command_id": "cmd-1", "method": "tap", "state": "pending_confirm", "result": {"jsonrpc": "2.0", "id": "cmd-1", "result": {"pending": True, "operation_id": op_id, "state": "pending_confirm"}}}}
+        elif kind == "cancelled":
+            status, out = 200, {"ok": True, "operation": {"operation_id": op_id, "command_id": "cmd-1", "method": "tap", "state": "cancelled", "result": {"jsonrpc": "2.0", "id": op_id, "result": {"ok": False, "verified": False, "evidence": "confirm_cancelled", "error": "confirm_cancelled", "state": "cancelled", "operation_id": op_id}}}}
+        elif kind == "executed_unverified":
+            status, out = 200, {"ok": True, "operation": {"operation_id": op_id, "command_id": "cmd-1", "method": MockBridge.operation_method, "state": "executed", "result": executed(False, MockBridge.operation_method)}}
+        else:
+            status, out = 200, {"ok": True, "operation": {"operation_id": op_id, "command_id": "cmd-1", "method": "tap", "state": "executed", "result": executed(True)}}
+        payload = json.dumps(out).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_POST(self):
         MockBridge.seen_headers.append({k.lower(): v for k, v in self.headers.items()})
@@ -168,7 +200,10 @@ class MockBridge(BaseHTTPRequestHandler):
             self.send_response(403); self.end_headers(); return
         rid = MockBridge.reply_id_override or body["id"]
         kind = MockBridge.respond_kind
-        if kind == "result_ok":
+        if kind == "pending_confirm":
+            # v0.1.8 A12 — 승인 대기 중간 응답: 원래 요청 id + operation_id(최종 결과는 이 id 로 따로).
+            status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": False, "verified": False, "evidence": "confirm_required", "error": "confirm_needed", "pending": True, "state": "pending_confirm", "operation_id": "op-1234", "command_id": rid, "method": "tap", "expires_at_ms": 1766000000000}}
+        elif kind == "result_ok":
             status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
         elif kind == "not_verified":
             status, out = 200, {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "verified": False, "evidence": "gesture_completed", "error": ""}}
@@ -374,6 +409,112 @@ class MainExitCodeTest(unittest.TestCase):
         rc, out = self._run()
         self.assertEqual(1, rc)
         self.assertEqual("response_mismatch", out["detail"])
+
+
+class ConfirmOperationExecTest(unittest.TestCase):
+    """v0.1.8 A12 — 승인 대기 중간 응답은 '확인 필요' 로 끝나고, 최종 결과는 operation_id 로 조회한다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), MockBridge)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.token_file = Path(cls.tmp.name) / "local_token"
+        cls.token_file.write_text("ab" * 32, encoding="utf-8")
+        os.chmod(cls.token_file, 0o600)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        MockBridge.respond_kind = "pending_confirm"
+        MockBridge.operation_kind = "executed_ok"
+        MockBridge.operation_method = "tap"
+        os.environ[pexec.CALLER_ENV] = pexec.ALLOWED_CALLER
+
+    def tearDown(self):
+        os.environ.pop(pexec.CALLER_ENV, None)
+
+    def _run(self, argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = pexec.main(argv + ["--base-url", f"http://127.0.0.1:{self.port}", "--token-file", str(self.token_file)])
+        return rc, json.loads(out.getvalue())
+
+    # ---- 순수 판정
+    def test_extract_operation_id_only_for_pending_result(self):
+        pending = {"id": "cmd-1", "result": {"pending": True, "operation_id": "op-1"}}
+        self.assertEqual("op-1", pexec.extract_operation_id(pending))
+        self.assertIsNone(pexec.extract_operation_id({"id": "cmd-1", "result": {"ok": True}}))
+        self.assertIsNone(pexec.extract_operation_id({"error": "x"}))
+        self.assertIsNone(pexec.extract_operation_id("nope"))
+
+    def test_evaluate_response_treats_pending_as_confirm_needed_not_success(self):
+        parsed = {"jsonrpc": "2.0", "id": "cmd-1", "result": {"ok": False, "verified": False, "pending": True, "operation_id": "op-1", "error": "confirm_needed"}}
+        ok, detail = pexec.evaluate_response(200, parsed, "cmd-1", require_verified=True)
+        self.assertFalse(ok)
+        self.assertEqual("confirm_needed", detail)
+
+    def test_evaluate_operation_maps_states_to_exit_codes(self):
+        def op(state, ok=True, verified=True, method="tap"):
+            return {"ok": True, "operation": {"operation_id": "op-1", "method": method, "state": state, "result": {"jsonrpc": "2.0", "id": "op-1", "result": {"ok": ok, "verified": verified, "error": "" if ok else "gesture_timeout"}}}}
+        self.assertEqual((0, "ok"), pexec.evaluate_operation(200, op("executed")))
+        self.assertEqual((3, "pending_confirm"), pexec.evaluate_operation(200, op("pending_confirm")))
+        self.assertEqual((1, "cancelled"), pexec.evaluate_operation(200, op("cancelled", ok=False, verified=False)))
+        self.assertEqual((1, "rejected"), pexec.evaluate_operation(200, op("rejected", ok=False, verified=False)))
+        self.assertEqual((1, "expired"), pexec.evaluate_operation(200, op("expired", ok=False, verified=False)))
+        self.assertEqual((1, "stopped"), pexec.evaluate_operation(200, op("stopped", ok=False, verified=False)))
+        # 실행됐지만 검증 필요 메서드(tap)에서 verified=false → 실패
+        self.assertEqual((1, "not_verified"), pexec.evaluate_operation(200, op("executed", verified=False, method="tap")))
+        # 검증이 필요 없는 조회 메서드(tree)는 verified=false 여도 성공
+        self.assertEqual((0, "ok"), pexec.evaluate_operation(200, op("executed", verified=False, method="tree")))
+        # 동작 자체 실패(ok=false)면 executed 여도 실패
+        self.assertEqual((1, "gesture_timeout"), pexec.evaluate_operation(200, op("executed", ok=False, verified=False)))
+        # 404·네트워크 오류
+        self.assertEqual((1, "unknown_operation"), pexec.evaluate_operation(404, {"ok": False, "error": "unknown_operation"}))
+        self.assertEqual((1, "result_unknown"), pexec.evaluate_operation(0, {"error": "result_unknown"}))
+
+    # ---- CLI 종료 코드
+    def test_pending_response_exits_one_and_prints_operation_id(self):
+        rc, out = self._run(["tap", "x=1", "y=2", "--wait", "1"])
+        self.assertEqual(1, rc)
+        self.assertEqual("confirm_needed", out["detail"])
+        self.assertEqual("op-1234", out["operation_id"])
+        self.assertFalse(out["ok"])
+
+    def test_operation_query_exit_codes(self):
+        rc, out = self._run(["--operation", "op-1234"])
+        self.assertEqual(0, rc)
+        self.assertEqual("ok", out["detail"])
+        self.assertEqual("executed", out["state"])
+        self.assertEqual("op-1234", out["operation_id"])
+
+        MockBridge.operation_kind = "pending"
+        rc, out = self._run(["--operation", "op-1234"])
+        self.assertEqual(3, rc)
+        self.assertEqual("pending_confirm", out["detail"])
+
+        MockBridge.operation_kind = "cancelled"
+        rc, out = self._run(["--operation", "op-1234"])
+        self.assertEqual(1, rc)
+        self.assertEqual("cancelled", out["detail"])
+
+        MockBridge.operation_kind = "executed_unverified"
+        MockBridge.operation_method = "tap"
+        rc, out = self._run(["--operation", "op-1234"])
+        self.assertEqual(1, rc)
+        self.assertEqual("not_verified", out["detail"])
+
+        MockBridge.operation_kind = "unknown"
+        rc, out = self._run(["--operation", "op-none"])
+        self.assertEqual(1, rc)
+        self.assertEqual("unknown_operation", out["detail"])
 
 
 if __name__ == "__main__":

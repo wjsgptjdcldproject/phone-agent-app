@@ -1,5 +1,52 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.8 — 교차 감사 잔여 P1 7건 완결 (2026-12-26 · 서명 배포)
+
+`work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md` 에서 v0.1.7 뒤 남아 있던 **폰-에이전트 P1 7건**(A05·A06·A09·A12·A15·A16·A17)을 전부 수정. `versionCode 9` · `versionName 0.1.8`. 항목별 대조표: `work/phone-agent-v018-cgp-p1-2026-12-26/REPORT.md`.
+
+### A05 [P1] 사후 검증이 상태명만 보고 성공을 선언
+- **미해소(감사 기준)**: `postVerify = { state == AgentState.VERIFYING }` — 실행기가 스스로 VERIFYING 으로 바꾼 뒤 그 상태인지 검사해 사실상 `result.ok` 만 보고 성공을 선언했다.
+- **수정**: 새 순수 정책 `engine/PostVerifyPolicy.kt` — 동작 유형별 관측 기준(`FOREGROUND_PACKAGE`·`FOCUSED_TEXT`·`HOME_PACKAGE`·`UI_CHANGED`·`NONE`) · `digestOf(nodes)`(트리 지문, 텍스트는 해시에만) · `evaluate(input): PostVerifyOutcome(verified, evidence)`. `ActionExecutor.postVerify` 를 `PostVerifyOutcome` 으로 바꿈(관측 못 하면 `ok=true, verified=false` · `evidence = 동작증거+postverify:*`). `AgentController.observePostVerify` 가 최대 800ms(100ms 간격) 관측: `open_app`→대상 패키지 전경 · `type_text`→포커스된 편집 노드 텍스트 일치 · `key(home)`→홈 패키지(`resolveActivity`, 없으면 화면 변화로 대체) · `tap·long_press·swipe·back·recents`→동작 전후 화면 지문 변화. `AgentAccessibilityService.uiDigest()`·`focusedEditableSnapshot()` · `NodeSnapshot` 에 `viewId·windowId·isChecked·isSelected·isFocused` 추가 · 매니фе스트 `<queries>` 에 HOME 인텐트 추가.
+- **테스트**: `PostVerifyPolicyTest` 10 · `ActionExecutorTest` — `postVerifyOutcomeFalseKeepsOkTrueButVerifiedFalse` · `postVerifyIsCalledAfterPerformAndExceptionCountsAsUnverified` · `failedPerformIsNeverVerifiedEvenIfPostVerifySaysTrue`.
+
+### A06 [P1] 재검사 시 이전 대상과 현재 대상의 동일성을 확인하지 않음
+- **미해소**: 재확인은 일반 가드만 다시 보고 준비 때 겨냥한 창·노드·경계·회전을 비교하지 않았다. 활성 루트가 비면 `foregroundPackage` 가 이전 값으로 남았다.
+- **수정**: 새 순수 정책 `engine/TargetIdentity.kt` — `TargetIdentity(kind, foregroundPackage, windowId, rotation, screenW/H, node, endNode, focusedNode, sourceIndex, sourceText)` · `capture(...)` · `matches(prepared, current)`(전경 null·창·회전·화면 크기·노드 식별(패키지·클래스·리소스 id·경계·텍스트 해시)·스와이프 끝점·`type_text` 포커스 노드). `PreparedAction.identity` 를 `buildPrepared` 에서 캡처(`tap_node` 는 고른 노드 + 다시 해석할 index/text). `runExternalAction.recheck` 가 `targetStillSame(svc, prepared)` 로 다시 해석해 다르면 **`StopReason.TARGET_CHANGED`**(`4004 target_changed`) 로 취소. `AgentAccessibilityService.refreshWindows` 는 활성 루트가 없으면 전경을 null 로 둔다.
+- **테스트**: `TargetIdentityPolicyTest` 15(좌표 탭·노드 변경·텍스트·리소스 id·회전·창·전경 불명·`tap_node` 재해석·`type_text` 포커스 이동·스와이프 양끝·key/open_app).
+
+### A09 [P1] 재연결 전후 동작 결과와 상태 콜백이 섞임
+- **미해소**: 응답을 지금 열려 있는 소켓(`wss?.send`)으로 보내고, 수신 때 본 소켓 신원을 Main 작업으로 넘기지 않았다. 소켓·타이머 변경이 여러 스레드에서 경합했다.
+- **수정**: `core/LinkEpoch.kt` — `ConnectionEpochPolicy(isCurrent·shouldApplyState·maySend)` · `LinkEpochTracker`(openNew·markAuthed·markClosed·isAuthed·maySend). `net/ReverseWssClient.kt` 를 **단일 actor**(전용 단일 스레드)로 재구성: 모든 공개 메서드·소켓 콜백을 actor 로 직렬화, 소켓을 열 때마다 새 세대 발급, `onFrame(epoch, text)`·`onState(state, epoch)`·`send(text, expectedEpoch)`(그 세대의 소켓으로만 — 세대 불일치면 false). `AgentController.handleFrame(epoch, text)` 가 진입·실행 직전에 세대 확인, `reply(epoch, resp)` 로 응답. 승인 작업도 요청 세대를 보관해 최종 응답을 그 세대 소켓으로만 보낸다. `onWssState` 는 오래된 세대 상태를 무시.
+- **테스트**: `LinkEpochPolicyTest` 3 · `LinkEpochTrackerTest` 3(재연결 시 옛 세대 인증·전송 무효 · 늦은 옛 콜백 무시 · 세대 단조 증가).
+
+### A12 [P1] 승인 요청과 최종 결과가 같은 RPC ID 를 두 번 사용
+- **미해소**: `confirm_needed` 오류로 대기자가 제거된 뒤 승인 결과는 같은 id 로 보내져 버려졌고, 취소·만료는 기록되지 않았다.
+- **수정**: `core/ConfirmOperationPolicy.kt` — `pendingResult(operationId, commandId, method, expiresAtMs)` (`pending=true` · `state=pending_confirm` · `operation_id`) · `finalResult(operationId, commandId, state, ok, verified, evidence, error)` · `FinalState(executed·rejected·cancelled·expired·stopped·failed)` · `newOperationId(hex)`(`op-…`). `AgentController`: `pendingConfirmOperation` 를 CONFIRM 진입 때 만들고, 민감 동작 응답은 `Protocol.ok(id, pendingResult)` **한 번**. 승인 성공 뒤 `deliverApprovedOutcome` 이 `operation_id` 를 id 로 최종 응답 전송(실행 실패·STOP 은 state 매핑) · 거부·취소·만료(60초 감시)·STOP·화면 꺼짐·OFF·teardown·내부 오류도 `finishPendingOperation(state)` 로 최종 상태 기록. 브리지: `pending_operation_of`·`record_phone_reply`·`observe_phone_reply`·`operation_status`(90초 TTL→expired)·`GET /operation?id=…`. 실행기: `pending_confirm` 응답은 `confirm_needed` 로 종료 1 + `operation_id` 출력, `--operation <id>` 조회(`evaluate_operation` — 0 성공 · 3 확인 중 · 1 실패).
+- **테스트**: `ConfirmOperationPolicyTest` 6 · 브리지 `BridgeA12ConfirmOperationTest` 7 · 실행기 `ConfirmOperationExecTest` 5.
+
+### A15 [P1] 페어링 저장 실패가 UI 예외 또는 부분 저장으로 남음
+- **미해소**: 토큰·코드·설정을 따로 암호화·저장했고, 설정 암호화 실패는 캐시 갱신 뒤 묵살됐다.
+- **수정**: `core/PairingCommitPolicy.kt`(candidate·isComplete·cleared) · `AppSettings` 에 `pairTokenEnc·pendingPairCodeEnc·pendingPairCodeExp·pairVerified` 추가(기존 설정 JSON 은 기본값으로 호환) · `core/SettingsStore.kt` 는 `SecretVault`·read·write 경계로 원자 저장(`save` — 암호화+단일 키 `commit()` 성공일 때만 캐시·리스너 갱신, 실패 시 아무것도 바꾸지 않음) · `security/KeystoreVault` 가 `SecretVault` 구현. `pairFromQr`: 암호문 생성→왕복 확인→`isComplete`→`save`, 실패는 `PairingValidation.SAVE_FAILED`(UI 재시도 문구 · 이전 페어링 보존). v0.1.7 이하 `phone_agent_pairing` prefs 는 첫 기동에 `migrateLegacyPairing()` 으로 옮기고 성공 때만 옛 키 삭제. `unpair` 는 `PairingCommitPolicy.cleared` 로 단일 저장.
+- **테스트**: `SettingsStoreTest` 10(원자 저장·암호화 실패·쓰기 실패·update 실패·리스너·페어링 후보 단일 레코드·불완전 거부·해제·손상 레코드 기본값).
+
+### A16 [P1] FGS 기동 실패를 숨긴 채 연결을 계속함
+- **미해소**: `AgentForegroundService.start` 가 `startForegroundService()` 예외를 버렸고 `startForeground()` 승격은 확인하지 않았다.
+- **수정**: `core/ForegroundStartPolicy.kt`(`shouldRollback`·`shouldConnectAfterPromotion`·`shouldRollbackOnTimeout`·`START_TIMEOUT_MS=3000`·`FGS_FAILED_MESSAGE`). `AgentForegroundService.start(): Boolean` · `onStartCommand` 가 `startForeground` 를 `runCatching` 으로 감싸 성공 시 `controller.onForegroundServiceStarted()`, 실패 시 `onForegroundServiceFailed()` + `stopSelf()`. `AgentController.resumeSession` 이 접수 실패 시 즉시 false(오류 문구), 접수 성공 시 `armForegroundStartWatch` → 승격 이벤트가 와야 `connectWss()`, 3초 초과는 `abortSessionToOff()`.
+- **테스트**: `ForegroundStartPolicyTest` 4.
+
+### A17 [P1] 스크린샷·제스처 콜백 누락 시 무기한 동작 중
+- **미해소**: `takeScreenshot`·`dispatchGesture` 콜백을 기한 없이 기다려 busy 고착.
+- **수정**: `core/CallbackTimeoutPolicy.kt`(`SCREENSHOT_TIMEOUT_MS=2000`·`gestureTimeoutMs = 길이 + 1500`). `Screenshotter.probeSecureSignal/captureOnce` 를 `withTimeoutOrNull` 로 감싸 기한 초과 시 false/null · `AccessibilityBackend.dispatch(strokes, gestureDurationMs)` 는 기한 초과 시 `gesture_timeout`(결과 불명) · 예외도 `dispatch_failed` 로 정리 · 늦은 콜백은 `cont.isActive` 로 무시.
+- **테스트**: `CallbackTimeoutPolicyTest` 3.
+
+### 집계
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **291 tests, 0 failed, 0 skipped** (v0.1.7 238 + 53) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **53 tests OK** (46 + 7) |
+| `python3 -m unittest discover -s exec/tests` | **28 tests OK** (23 + 5) |
+
 ## v0.1.7 — 교차 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10 (2026-12-26 · 서명 배포)
 
 `work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md`(90건 교차 감사 · **v0.1.5 기준**)를 v0.1.6(`fa2403b`) 소스와 **항목별 대조**해 미해소분만 수정. `versionCode 8` · `versionName 0.1.7`. 항목별 대조표는 `work/phone-agent-v017-cgp-fix-2026-12-26/REPORT.md`.

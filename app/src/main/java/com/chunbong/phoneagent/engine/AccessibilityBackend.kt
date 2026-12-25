@@ -7,7 +7,9 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import com.chunbong.phoneagent.core.CallbackTimeoutPolicy
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
@@ -21,22 +23,24 @@ class AccessibilityBackend(private val service: AccessibilityService) : ActionBa
     override suspend fun tap(x: Int, y: Int): ActionResult {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, TAP_DURATION_MS)
-        return dispatch(listOf(stroke))
+        return dispatch(listOf(stroke), TAP_DURATION_MS)
     }
 
     override suspend fun longPress(x: Int, y: Int, ms: Long): ActionResult {
+        val dur = ms.coerceIn(300L, MAX_GESTURE_MS)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, ms.coerceIn(300L, MAX_GESTURE_MS))
-        return dispatch(listOf(stroke))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+        return dispatch(listOf(stroke), dur)
     }
 
     override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): ActionResult {
+        val dur = ms.coerceIn(50L, MAX_GESTURE_MS)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, ms.coerceIn(50L, MAX_GESTURE_MS))
-        return dispatch(listOf(stroke))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+        return dispatch(listOf(stroke), dur)
     }
 
     override suspend fun typeText(text: String): ActionResult {
@@ -74,26 +78,37 @@ class AccessibilityBackend(private val service: AccessibilityService) : ActionBa
         return if (bmp != null) Result.success(bmp) else Result.failure(IllegalStateException("capture_failed"))
     }
 
-    private suspend fun dispatch(strokes: List<GestureDescription.StrokeDescription>): ActionResult =
-        suspendCancellableCoroutine { cont ->
-            val builder = GestureDescription.Builder()
-            strokes.forEach { builder.addStroke(it) }
-            val gesture = builder.build()
-            val accepted = service.dispatchGesture(
-                gesture,
-                object : AccessibilityService.GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(ActionResult(true, evidence = "gesture_completed"))
-                    }
+    /**
+     * v0.1.8 A17 — 제스처 완료 콜백에 기한(제스처 길이 + 여유)을 둔다.
+     * 콜백이 오지 않으면 이미 제출된 동작은 결과 불명(`gesture_timeout`)으로 중단한다.
+     * 늦게 온 콜백은 `cont.isActive == false` 라 아무것도 바꾸지 않는다.
+     */
+    private suspend fun dispatch(strokes: List<GestureDescription.StrokeDescription>, gestureDurationMs: Long): ActionResult =
+        withTimeoutOrNull(CallbackTimeoutPolicy.gestureTimeoutMs(gestureDurationMs)) {
+            suspendCancellableCoroutine { cont ->
+                runCatching {
+                    val builder = GestureDescription.Builder()
+                    strokes.forEach { builder.addStroke(it) }
+                    val gesture = builder.build()
+                    val accepted = service.dispatchGesture(
+                        gesture,
+                        object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(ActionResult(true, evidence = "gesture_completed"))
+                            }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(ActionResult(false, error = "gesture_cancelled"))
-                    }
-                },
-                null,
-            )
-            if (!accepted && cont.isActive) cont.resume(ActionResult(false, error = "dispatch_rejected"))
-        }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(ActionResult(false, error = "gesture_cancelled"))
+                            }
+                        },
+                        null,
+                    )
+                    if (!accepted && cont.isActive) cont.resume(ActionResult(false, error = "dispatch_rejected"))
+                }.onFailure {
+                    if (cont.isActive) cont.resume(ActionResult(false, error = "dispatch_failed"))
+                }
+            }
+        } ?: ActionResult(false, error = "gesture_timeout")
 
     companion object {
         const val TAP_DURATION_MS = 40L

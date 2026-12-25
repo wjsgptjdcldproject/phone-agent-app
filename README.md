@@ -1,9 +1,23 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.7 (CGPT·Codex 감사 P0 A01~A03 + 핵심 P1 A07·A08·A13·A14·A18·A19·A10)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.8 (CGP 교차 감사 잔여 P1 7건: A05·A06·A09·A12·A15·A16·A17 완결)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.8 (2026-12-26) — 교차 감사 잔여 P1 7건 완결 (versionCode 9)
+
+`work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md`(90건 교차 감사 · v0.1.5 기준)에서 **v0.1.7 뒤 남아 있던 P1 7건**(A05·A06·A09·A12·A15·A16·A17)을 전부 수정했다. 상세: `docs/TESTING.md` v0.1.8 절 · 항목별 대조표: `work/phone-agent-v018-cgp-p1-2026-12-26/REPORT.md`.
+
+- **A05 [P1] 사후 검증이 상태명만 보던 문제** — 새 순수 정책 `engine/PostVerifyPolicy.kt`. 동작 유형별 관측 조건: `open_app` → 대상 패키지가 전경인가 · `type_text` → 포커스된 편집 노드 텍스트가 입력값과 같은가 · `key(home)` → 홈 패키지가 전경인가 · `tap·long_press·swipe·key(back·recents)` → 동작 전후 활성 화면 지문(전경·창 목록·트리 다이제스트)이 달라졌는가. `ActionExecutor.postVerify` 가 `PostVerifyOutcome(verified, evidence)` 를 돌려주고 **관측하지 못하면 `ok=true, verified=false`** 로 분리한다(최대 800ms 관측).
+- **A06 [P1] 재검사 대상 동일성 미비교** — 새 순수 정책 `engine/TargetIdentity.kt`. 준비 시점에 전경 패키지·창 id·회전·화면 크기·대상 노드(패키지·클래스·리소스 id·경계·텍스트 해시)·`type_text` 는 포커스 노드를 보관하고, 캡처 대기 뒤 재검사 때 **다시 해석**해 다르면 `TARGET_CHANGED` 로 취소한다. 활성 루트 미확정은 전경 null(불일치) 로 처리(`AgentAccessibilityService.refreshWindows` 가 옛 전경 패키지를 남기지 않는다).
+- **A09 [P1] 재연결 전후 결과·콜백 섞임** — `core/LinkEpoch.kt`(연결 세대) + `ReverseWssClient` **단일 actor 화**·소켓마다 새 세대 발급. 수신 프레임에 세대를 실어 `handleFrame(epoch, text)` 로 넘기고 응답은 `send(text, expectedEpoch)` — **요청이 온 세대의 소켓**으로만 보낸다(세대가 바뀌었으면 버림 = 결과 불명). 상태 콜백도 오래된 세대는 무시.
+- **A12 [P1] 승인 요청·최종 결과가 같은 RPC ID** — `core/ConfirmOperationPolicy.kt`. 원래 요청 id 로는 `pending_confirm` 결과(`operation_id`·`method`·`expires_at_ms`)를 **한 번만** 돌려주고, 최종 결과는 **`operation_id` 를 id 로 쓰는 별도 응답**(`state=executed|rejected|cancelled|expired|stopped|failed`)으로 보낸다. 브리지는 작업을 기록하고 로컬 API `GET /operation?id=<opId>` 로 조회하게 하며(90초 TTL → expired), 실행기는 `--operation <opId>` 로 최종 상태를 확인한다(0 성공 · 3 확인 중 · 1 실패). 취소·거부·만료·STOP·실패도 최종 상태로 기록.
+- **A15 [P1] 페어링 부분 저장** — 설정 레코드(`AppSettings`)에 페어링 필드(토큰·1회용 코드·만료·인증 플래그)를 함께 담고, `SettingsStore.save` 가 **암호화 + 단일 키 `commit()` 성공일 때만** 캐시를 교체한다(`SecretVault` 경계로 단위 테스트). `pairFromQr` 는 완전한 후보 레코드를 먼저 검증(`PairingCommitPolicy.isComplete`)하고 실패는 `PairingValidation.SAVE_FAILED` 로 돌려 UI 가 재시도한다(이전 페어링 보존). v0.1.7 이하 분리 저장 값은 첫 기동에 자동 이전.
+- **A16 [P1] FGS 기동 실패 숨김** — `core/ForegroundStartPolicy.kt`. `AgentForegroundService.start(): Boolean`(접수 실패를 버리지 않음)·`startForeground()` 승격 실패도 `onForegroundServiceFailed()` + `stopSelf()`. `resumeSession` 은 접수 성공 + **승격 성공 이벤트**(`onForegroundServiceStarted`) 뒤에만 WSS 를 열고, 3초 안에 오지 않으면 ON 롤백 + 오류 문구.
+- **A17 [P1] 스크린샷·제스처 콜백 누락 시 무기한 busy** — `core/CallbackTimeoutPolicy.kt`. `Screenshotter`(신호 확인·1회성 캡처)는 2초 기한, `AccessibilityBackend.dispatch` 는 제스처 길이 + 1.5초 기한 → 초과 시 `gesture_timeout`(결과 불명). 늦은 콜백은 자원만 해제.
+- 검증: **291 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: (아래 릴리스 표기 참조)
 
 ## v0.1.7 (2026-12-26) — 교차 감사 P0 A01~A03 + 핵심 P1 (versionCode 8)
 

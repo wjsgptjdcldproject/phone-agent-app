@@ -4,7 +4,9 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 
-enum class PairingValidation { OK, BAD_VERSION, BAD_HOST, BAD_PORT, BAD_FINGERPRINT, BAD_CODE, EXPIRED }
+enum class PairingValidation { OK, BAD_VERSION, BAD_HOST, BAD_PORT, BAD_FINGERPRINT, BAD_CODE, EXPIRED,
+    /** v0.1.8 A15 — 저장(암호화·커밋) 실패. 이전 페어링은 그대로 유지되며 다시 시도할 수 있다. */
+    SAVE_FAILED }
 
 /**
  * PC 브리지 화면의 QR 내용. 최초 페어링에만 쓴다.

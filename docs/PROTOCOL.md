@@ -61,6 +61,11 @@
 
 - `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 문구·위치·테마를 바꾸는 원격 필드 없음.
 - 모든 액션 응답: `{"ok":bool, "verified":bool, "evidence":str, "error":str}`. `verified:true` 는 후검증 통과 때만.
+- **사후 검증(v0.1.8 A05)**: `verified:true` 는 **동작 유형별 관측 조건**을 실제로 확인했을 때만이다 — `open_app` = 대상 패키지가 전경(`postverify:foreground_package`) · `type_text` = 포커스된 편집 노드 텍스트가 입력값과 같음(`postverify:focused_text`) · `key(home)` = 홈 패키지가 전경(`postverify:home_package`) · `tap·long_press·swipe·key(back·recents)` = 동작 전후 활성 화면 지문이 달라짐(`postverify:ui_changed`). 관측하지 못하면 **`ok=true, verified=false`** 와 사유(`postverify:no_change`·`postverify:not_observable`·`postverify:foreground_mismatch` 등)를 돌려준다. `evidence` 는 `동작증거+postverify:*` 형식.
+- **승인(CONFIRM) 작업(v0.1.8 A12)**: 민감 동작은 원래 요청 `id` 로 **한 번만** 아래 `pending_confirm` 결과를 돌려받는다(성공 아님).
+  `{"id":"<cmd>", "result":{"ok":false,"verified":false,"pending":true,"state":"pending_confirm","operation_id":"op-…","command_id":"<cmd>","method":"tap","expires_at_ms":…,"evidence":"confirm_required","error":"confirm_needed"}}`
+  최종 결과는 **`operation_id` 를 `id` 로 쓰는 별도 응답**: `{"id":"op-…","result":{"ok":bool,"verified":bool,"evidence":str,"error":str,"state":"executed|rejected|cancelled|expired|stopped|failed","operation_id":"op-…","command_id":"<cmd>"}}`. 승인 뒤 실행 결과(`executed`)·거부(`rejected`)·취소(`cancelled`, 화면 꺼짐·OFF 포함)·만료(`expired`, 60초)·STOP(`stopped`)·실패(`failed`)가 모두 최종 상태로 기록된다.
+- **재검사 대상 동일성(v0.1.8 A06)**: 선행 250ms·재확인(270ms) 뒤 실행 직전에 준비 때와 같은 규칙으로 대상을 다시 해석해 전경 패키지·창 id·회전·화면 크기·대상 노드(패키지·클래스·리소스 id·경계·텍스트 해시)·`type_text` 포커스 노드가 하나라도 다르면 `4004 target_changed` 로 취소한다.
 
 ## 5. 오류 코드 (`Protocol.Errors`)
 
@@ -87,6 +92,8 @@
 - `GET /status` · `POST /command` (`{method, params, id, expiresAtMs?, wait_seconds?}`)
 - 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
 - **만료(v0.1.4)**: 실행기가 보낸 `expiresAtMs` 가 이미 지났으면 400 `command_expired`(-32002), 아니면 브리지 TTL(최대 30초)과 실행기 마감 중 이른 쪽을 `_expires_at_ms` 로 쓴다.
+- **승인 작업 조회(v0.1.8 A12)**: `GET /operation?id=<operation_id>`(루프백 + 로컬 토큰) → `{"ok":true,"operation":{"operation_id","command_id","method","state","result"}}` · 모르는 id → 404 `unknown_operation`. `state` 가 `pending_confirm` 이면 아직 폰에서 확인 중, 90초 TTL 이 지나면 `expired`. 폰이 보낸 `pending_confirm` 결과는 원래 요청 id 의 대기자에게 그대로 전달되고(HTTP 200), `operation_id` 를 id 로 온 최종 응답은 대기자 없이도 작업 기록에 반영된다.
+- **연결 세대(v0.1.8 A09)**: 폰은 소켓을 열 때마다 연결 세대를 새로 발급하고, 받은 요청의 응답을 **요청이 온 세대의 소켓**으로만 보낸다. 재연결·OFF 로 세대가 바뀐 뒤 도착한 옛 결과는 보내지 않는다(PC 에서는 결과 불명 — 세션 교체 시 504 `result_unknown`).
 - **윤영 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`). 같은 `id` 로 이미 대기 중이면 `409 duplicate_id`(-32600) — 대기자를 덮어쓰지 않는다(2026-12-25 후속).
 - **전송 실패 수집(v0.1.6 PA-b1)**: `ws.send_text` 를 fire-and-forget 으로 버리지 않는다. 닫힘·프레임 상한(4MiB)은 즉시 `502 send_failed`(-32001) · `drain` 실패는 태스크 콜백이 수집해 세션 무효화 + 감사 `send_failed` + 대기자를 `502 send_failed` 로 깨운다(타임아웃 504 를 기다리지 않음).
 - **토큰 파일 권한**: POSIX 는 0600. Windows 는 `os.chmod` 가 읽기전용 속성만 바꿔 모드 비트가 0o666 그대로라 **icacls DACL**(현재 사용자·SYSTEM·Administrators 만)로 검사한다(fail-closed · 실행기) · 브리지 `_chmod_600` 이 `icacls /inheritance:r /grant:r "<user>:F"` 로 좁힌다(2026-12-25 후속 · DESKTOP-PN4EJCQ 실측).
@@ -94,7 +101,19 @@
 - 페어링 토큰은 64자 hex 만 허용(아니면 `bad_token_format` · 페어 코드는 소모하지 않는다). 핸드셰이크 헤더·hello 읽기에 10초 상한.
 - 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만(좌표·화면 내용 없음).
 
-## 7. 시험 기준 대응
+## 7. v0.1.8 변경 요약 (교차 감사 잔여 P1 7건)
+
+| 항목 | 내용 | 구현 |
+|---|---|---|
+| A05 | 사후 검증을 상태명이 아닌 동작 유형별 **관측 조건**으로 / 관측 못 하면 `verified=false` | `engine/PostVerifyPolicy.kt` · `AgentController.observePostVerify` |
+| A06 | 재검사 때 준비 대상(창·회전·노드·경계·텍스트·포커스) 동일성 비교 → `target_changed` | `engine/TargetIdentity.kt` · `AgentAccessibilityService.refreshWindows`(옛 전경 제거) |
+| A09 | 연결 세대(epoch) — 응답은 요청 세대의 소켓으로만, 상태 콜백은 세대 순서로만 | `core/LinkEpoch.kt` · `net/ReverseWssClient.kt`(단일 actor) · `AgentController.handleFrame(epoch,text)` |
+| A12 | 승인 중간 응답(`pending_confirm`)과 최종 결과(`operation_id`) 분리 · 취소·만료도 최종 상태 | `core/ConfirmOperationPolicy.kt` · 브리지 `GET /operation` · 실행기 `--operation` |
+| A15 | 페어링 필드를 설정 레코드 하나로 원자 커밋 · 실패 시 `SAVE_FAILED` | `core/PairingCommitPolicy.kt` · `core/SettingsStore.kt` · `core/SecretVault.kt` |
+| A16 | FGS 접수·승격 결과를 숨기지 않음 — 승격 뒤에만 연결, 실패·3초 초과는 ON 롤백 | `core/ForegroundStartPolicy.kt` · `service/AgentForegroundService.kt` |
+| A17 | 스크린샷 2초·제스처 길이+1.5초 콜백 기한 — 초과 시 결과 불명 | `core/CallbackTimeoutPolicy.kt` · `Screenshotter` · `AccessibilityBackend.dispatch` |
+
+## 8. 시험 기준 대응
 
 | 기준 | 구현·테스트 |
 |---|---|

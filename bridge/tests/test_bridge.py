@@ -1143,5 +1143,179 @@ class BridgeA14PairingEndpointTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/pairing/new", err.getvalue())
 
 
+class BridgeA12ConfirmOperationTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.8 A12 — 승인 대기 중간 응답(command id)과 최종 결과(operation_id)를 구분해 기록·조회한다."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("cd" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _request(self, method: str, path: str, body: bytes = b"", token=None) -> tuple:
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        headers.append(f"X-Phone-Agent-Token: {token if token is not None else self.token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        writer.write((f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers)).encode("ascii") + b"\r\n\r\n" + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _pending_reply(self, command_id: str, op_id: str = "op-abc123", method: str = "tap") -> dict:
+        return {
+            "jsonrpc": "2.0", "id": command_id,
+            "result": {
+                "ok": False, "verified": False, "evidence": "confirm_required", "error": "confirm_needed",
+                "pending": True, "state": "pending_confirm", "operation_id": op_id,
+                "command_id": command_id, "method": method, "expires_at_ms": 1_766_000_000_000,
+            },
+        }
+
+    def _final_reply(self, op_id: str, command_id: str, state: str = "executed", ok: bool = True, verified: bool = True, error: str = "") -> dict:
+        return {
+            "jsonrpc": "2.0", "id": op_id,
+            "result": {
+                "ok": ok, "verified": verified, "evidence": ("postverify:ui_changed" if state == "executed" else state),
+                "error": error, "state": state, "operation_id": op_id, "command_id": command_id,
+            },
+        }
+
+    # ---- 순수 판별
+    def test_pending_operation_of_requires_pending_flag_and_distinct_operation_id(self):
+        good = bridge.pending_operation_of(self._pending_reply("cmd-1"))
+        self.assertEqual("op-abc123", good["operation_id"])
+        self.assertEqual("cmd-1", good["command_id"])
+        self.assertEqual("tap", good["method"])
+        # pending 이 아니면 아님
+        self.assertIsNone(bridge.pending_operation_of({"jsonrpc": "2.0", "id": "cmd-1", "result": {"ok": True}}))
+        # operation_id 가 없거나 접두사가 다르면 아님
+        bad = self._pending_reply("cmd-1")
+        bad["result"]["operation_id"] = "cmd-1"   # 같은 id 재사용 금지
+        self.assertIsNone(bridge.pending_operation_of(bad))
+        bad["result"]["operation_id"] = "abc"
+        self.assertIsNone(bridge.pending_operation_of(bad))
+        self.assertIsNone(bridge.pending_operation_of("not a dict"))
+
+    # ---- 코어 기록
+    def test_pending_then_final_reply_updates_operation_state(self):
+        self.assertEqual("pending", self.core.record_phone_reply(self._pending_reply("cmd-1")))
+        op = self.core.operation_status("op-abc123")
+        self.assertEqual("pending_confirm", op["state"])
+        self.assertEqual("cmd-1", op["command_id"])
+        # 최종 결과는 operation_id 를 id 로 온다 — 같은 command id 가 아니다.
+        self.assertEqual("final", self.core.record_phone_reply(self._final_reply("op-abc123", "cmd-1")))
+        op = self.core.operation_status("op-abc123")
+        self.assertEqual("executed", op["state"])
+        self.assertEqual("op-abc123", op["result"]["id"])
+        self.assertTrue(op["result"]["result"]["ok"])
+        self.assertEqual("op-abc123", op["result"]["result"]["operation_id"])
+        # 모르는 id 는 None · 등록 안 된 최종 응답은 'none'
+        self.assertIsNone(self.core.operation_status("op-nope"))
+        self.assertEqual("none", self.core.record_phone_reply(self._final_reply("op-unknown", "cmd-x")))
+
+    def test_cancel_expire_reject_states_are_recorded_as_final(self):
+        for i, state in enumerate(("rejected", "cancelled", "expired", "stopped", "failed")):
+            cmd = f"cmd-{i}"
+            op_id = f"op-{i}"
+            self.core.record_phone_reply(self._pending_reply(cmd, op_id=op_id))
+            self.assertEqual("final", self.core.record_phone_reply(self._final_reply(op_id, cmd, state=state, ok=False, verified=False, error=state)))
+            op = self.core.operation_status(op_id)
+            self.assertEqual(state, op["state"])
+            self.assertFalse(op["result"]["result"]["ok"])
+            self.assertEqual(state, op["result"]["result"]["error"])
+
+    def test_unrecognised_final_state_falls_back_to_failed(self):
+        self.core.record_phone_reply(self._pending_reply("cmd-9", op_id="op-9"))
+        reply = self._final_reply("op-9", "cmd-9")
+        reply["result"]["state"] = "weird"
+        self.assertEqual("final", self.core.record_phone_reply(reply))
+        self.assertEqual("failed", self.core.operation_status("op-9")["state"])
+
+    def test_pending_operation_expires_after_ttl(self):
+        self.core.record_phone_reply(self._pending_reply("cmd-1"))
+        self.assertEqual("pending_confirm", self.core.operation_status("op-abc123")["state"])
+        self.clock.advance(bridge.OPERATION_TTL_SECONDS + 1.0)
+        op = self.core.operation_status("op-abc123")
+        self.assertEqual("expired", op["state"])
+        self.assertEqual("confirm_expired", op["result"]["result"]["error"])
+
+    def test_observe_phone_reply_delivers_pending_to_waiter_and_records(self):
+        loop = asyncio.new_event_loop()
+        try:
+            fut = self.core.begin_wait("cmd-wait", loop)
+            self.assertIsNotNone(fut)
+            self.assertTrue(self.core.observe_phone_reply(self._pending_reply("cmd-wait", op_id="op-wait")))
+            got = fut.result()
+            self.assertTrue(got["result"]["pending"])
+            self.assertEqual("op-wait", got["result"]["operation_id"])
+            self.assertEqual("pending_confirm", self.core.operation_status("op-wait")["state"])
+            # 최종 응답은 대기자가 없다(이미 pending 응답으로 끝났다) — 그래도 기록은 된다.
+            self.assertFalse(self.core.observe_phone_reply(self._final_reply("op-wait", "cmd-wait")))
+            self.assertEqual("executed", self.core.operation_status("op-wait")["state"])
+        finally:
+            loop.close()
+
+    # ---- HTTP 흐름: wait 요청 → pending 200 → GET /operation → 최종 executed
+    async def test_http_wait_gets_pending_reply_and_operation_query_returns_final(self):
+        body = json.dumps({"id": "cmd-http-1", "method": "tap", "params": {"x": 1, "y": 2}, "wait_seconds": 2}).encode()
+
+        async def phone():
+            for _ in range(200):
+                if self.sent:
+                    break
+                await asyncio.sleep(0.01)
+            env = json.loads(self.sent[-1])
+            self.assertEqual("cmd-http-1", env["id"])
+            self.core.observe_phone_reply(self._pending_reply("cmd-http-1", op_id="op-http-1"))
+
+        task = asyncio.create_task(phone())
+        status, res = await self._request("POST", "/command", body=body)
+        await task
+        self.assertEqual(200, status)
+        self.assertTrue(res["result"]["pending"])
+        self.assertEqual("op-http-1", res["result"]["operation_id"])
+        self.assertEqual("cmd-http-1", res["id"])
+        self.assertEqual("tap", res["result"]["method"])
+
+        # 최종 결과 전: 대기 중
+        status, op = await self._request("GET", "/operation?id=op-http-1")
+        self.assertEqual(200, status)
+        self.assertEqual("pending_confirm", op["operation"]["state"])
+
+        # 폰이 승인 뒤 최종 결과를 operation_id 로 보냄
+        self.core.observe_phone_reply(self._final_reply("op-http-1", "cmd-http-1"))
+        status, op = await self._request("GET", "/operation?id=op-http-1")
+        self.assertEqual(200, status)
+        self.assertTrue(op["ok"])
+        self.assertEqual("executed", op["operation"]["state"])
+        self.assertEqual("op-http-1", op["operation"]["result"]["id"])
+        self.assertTrue(op["operation"]["result"]["result"]["verified"])
+
+        # 모르는 id → 404 · 토큰 없음 → 403 (GET /operation 도 로컬 인증 필요)
+        status, body404 = await self._request("GET", "/operation?id=op-none")
+        self.assertEqual(404, status)
+        self.assertEqual("unknown_operation", body404["error"])
+        status, _ = await self._request("GET", "/operation?id=op-http-1", token="0" * 64)
+        self.assertEqual(403, status)
+        status, _ = await self._request("GET", "/operation")
+        self.assertEqual(404, status)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

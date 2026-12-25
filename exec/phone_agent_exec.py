@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -242,6 +243,16 @@ def send_command(
     return post_envelope(base_url, token, envelope, timeout=timeout)
 
 
+def extract_operation_id(parsed: Any) -> Optional[str]:
+    """v0.1.8 A12 — 승인 대기 중간 응답(result.pending is True)의 operation_id. 없으면 None."""
+    if not isinstance(parsed, dict):
+        return None
+    r = parsed.get("result")
+    if isinstance(r, dict) and r.get("pending") is True and isinstance(r.get("operation_id"), str):
+        return r["operation_id"]
+    return None
+
+
 def evaluate_response(status: int, parsed: Any, expected_id: str, require_verified: bool = False) -> Tuple[bool, str]:
     """v0.1.7 A19 — 응답 구조·id·오류·결과를 검사해 성공 여부를 판정한다(순수 함수 · 테스트 대상).
 
@@ -273,11 +284,60 @@ def evaluate_response(status: int, parsed: Any, expected_id: str, require_verifi
         return True, "accepted"
     if not isinstance(result, dict):
         return False, "missing_result"
+    # v0.1.8 A12 — 승인 대기 중간 응답: 성공이 아니라 "확인 필요" 로 끝낸다(최종 결과는 --operation 조회).
+    if result.get("pending") is True:
+        return False, "confirm_needed"
     if result.get("ok") is not True:
         return False, str(result.get("error") or "action_failed")
     if require_verified and result.get("verified") is not True:
         return False, "not_verified"
     return True, "ok"
+
+
+def fetch_operation(base_url: str, token: str, operation_id: str, timeout: float = 10.0) -> Tuple[int, Any]:
+    """v0.1.8 A12 — 브리지 GET /operation?id=<operation_id> 로 승인 작업의 최종 상태를 조회한다(자동 재시도 없음)."""
+    url = f"{base_url.rstrip('/')}/operation?id={urllib.parse.quote(operation_id)}"
+    req = urllib.request.Request(url, method="GET", headers={"X-Phone-Agent-Token": token})
+    try:
+        with _opener_no_proxy().open(req, timeout=timeout) as resp:
+            return resp.status, _maybe_json(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as err:
+        return err.code, _maybe_json(err.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        return 0, {"error": "result_unknown", "detail": str(exc)[:160]}
+
+
+def evaluate_operation(status: int, parsed: Any) -> Tuple[int, str]:
+    """v0.1.8 A12 — 승인 작업 조회 결과의 (종료 코드, detail).
+
+    · 200 + state=executed + result.ok True (+ 검증 필요 메서드면 verified True) → 0 'ok'
+    · 200 + state=pending_confirm → 3 'pending_confirm' (아직 폰에서 확인 중)
+    · 그 밖의 상태(거부·취소·만료·STOP·실패) · 404 · 네트워크 오류 → 1
+    """
+    if not isinstance(parsed, dict):
+        return 1, "invalid_response"
+    if status != 200 or parsed.get("ok") is not True:
+        err = parsed.get("error")
+        if isinstance(err, str):
+            return 1, err
+        return 1, f"http_status_{status}"
+    op = parsed.get("operation")
+    if not isinstance(op, dict):
+        return 1, "missing_operation"
+    state = op.get("state")
+    if state == "pending_confirm":
+        return 3, "pending_confirm"
+    if state == "executed":
+        written = op.get("result")
+        res = written.get("result") if isinstance(written, dict) else None
+        method = op.get("method") or ""
+        require_verified = (method in VERIFY_REQUIRED_METHODS) if method else True
+        ok = isinstance(res, dict) and res.get("ok") is True
+        verified = isinstance(res, dict) and res.get("verified") is True
+        if ok and (verified or not require_verified):
+            return 0, "ok"
+        return 1, "not_verified" if ok else str((res or {}).get("error") or "action_failed")
+    return 1, str(state or "failed")
 
 
 def _maybe_json(body: str) -> Any:
@@ -302,17 +362,27 @@ def _parse_kv(items: Sequence[str]) -> Dict[str, Any]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="phone-agent-exec — 메인 PC 전용 실행기(로컬 토큰 단독 보유)")
-    parser.add_argument("method", choices=SUPPORTED_METHODS)
+    parser.add_argument("method", nargs="?", choices=SUPPORTED_METHODS)
     parser.add_argument("args", nargs="*", help="key=value 쌍 (예: x=540 y=1200)")
+    parser.add_argument("--operation", default=None, help="승인 대기 작업(operation_id)의 최종 결과 조회")
     parser.add_argument("--base-url", default=f"http://{BRIDGE_LOCAL_HOST}:{BRIDGE_LOCAL_PORT}")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--seq", type=int, default=int(time.time()))
     parser.add_argument("--wait", type=float, default=0.0, help="폰 응답을 이 초까지 기다린다(0=즉시 202, 최대 30)")
     args = parser.parse_args(argv)
 
+    if args.operation is None and not args.method:
+        parser.error("method 가 필요합니다(또는 --operation <operation_id>)")
     try:
         assert_caller_allowed(parent_cmdline=read_parent_cmdline())
         token = read_local_token(Path(args.token_file) if args.token_file else default_token_path())
+        if args.operation:
+            # v0.1.8 A12 — 승인 작업 최종 결과 조회(0 ok · 3 확인 중 · 1 실패).
+            status, body = fetch_operation(args.base_url, token, args.operation)
+            code, detail = evaluate_operation(status, body)
+            state = body.get("operation", {}).get("state") if isinstance(body, dict) and isinstance(body.get("operation"), dict) else None
+            print(json.dumps({"status": status, "ok": code == 0, "detail": detail, "operation_id": args.operation, "state": state, "response": body}, ensure_ascii=False))
+            return code
         envelope = build_envelope(
             args.method, _parse_kv(args.args), seq=args.seq,
             wait_seconds=args.wait if args.wait > 0 else None,
@@ -322,10 +392,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ok, detail = evaluate_response(
             status, body, envelope["id"], require_verified=args.method in VERIFY_REQUIRED_METHODS,
         )
+        operation_id = extract_operation_id(body)
     except ExecError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    print(json.dumps({"status": status, "ok": ok, "detail": detail, "response": body}, ensure_ascii=False))
+    print(json.dumps({"status": status, "ok": ok, "detail": detail, "operation_id": operation_id, "response": body}, ensure_ascii=False))
     return 0 if ok else 1
 
 

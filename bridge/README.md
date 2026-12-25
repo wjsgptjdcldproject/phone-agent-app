@@ -17,10 +17,23 @@ curl -s -X POST -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http:/
 curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
 
 # 4) 테스트
-python3 -m unittest discover -s bridge/tests -v   # 46 tests OK
+python3 -m unittest discover -s bridge/tests -v   # 53 tests OK
+```
+
+# 5) (v0.1.8 A12) 승인 작업 최종 결과 조회 — 폰에서 지문 확인 뒤의 결과
+curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" \
+  "http://127.0.0.1:18765/operation?id=op-<operation_id>"
+#   → {"ok":true,"operation":{"operation_id":"op-…","command_id":"…","method":"tap","state":"executed|cancelled|expired|…","result":{…}}}
+#   pending_confirm = 아직 폰에서 확인 중 · 90초 TTL 이 지나면 expired · 모르면 404 unknown_operation
 ```
 
 `--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
+
+## v0.1.8 (2026-12-26 · A12)
+- **승인(CONFIRM) 작업 분리**: 폰은 민감 동작(민감 탭 등)에 대해 원래 요청 `id` 로 `result.pending=true` + `operation_id`(`op-…`) 를 **한 번만** 돌려준다(성공 아님 — 실행기는 `confirm_needed` 로 종료 1). 최종 결과는 `operation_id` 를 `id` 로 쓰는 별도 응답(`state=executed|rejected|cancelled|expired|stopped|failed`)으로 온다.
+- `BridgeCore.record_phone_reply` · `observe_phone_reply` — 중간 응답은 pending 작업 등록 + 대기자 전달, 최종 응답은 작업 상태 갱신(대기자 없어도 기록). `pending_operation_of`(순수) · `OPERATION_TTL_SECONDS=90` · `MAX_OPERATIONS=256`(오래된 것부터 제거).
+- 로컬 API **`GET /operation?id=<operation_id>`**(루프백 + 로컬 토큰) → `{ok, operation:{operation_id, command_id, method, state, result}}`. TTL 이 지난 pending 은 `expired`. 모르는 id → 404 `unknown_operation`.
+- 테스트 46 → **53**: `BridgeA12ConfirmOperationTest` 7 — pending 판별(같은 id 재사용 거부 포함) · pending→final 상태 전이 · 취소·만료·거부·STOP·실패 기록 · TTL expired · 대기자 전달 · HTTP wait→pending 200→`GET /operation`→executed·404·403.
 
 ## v0.1.7 (2026-12-26 · A18·A10·A14)
 - **A18 실제 생존 확인**: heartbeat 가 pong(제어 프레임 0xA)을 버리던 것을 수집(`on_pong`)해 **pong 수신 시각으로만** `last_seen` 을 움직인다. ping 에 식별 토큰을 실어 보내고 `PONG_TIMEOUT_SECONDS(10s)` 안에 그 토큰의 pong 이 없으면 세션을 무효화·소켓을 닫는다(이전: ping 송신만으로 last_seen 갱신).
