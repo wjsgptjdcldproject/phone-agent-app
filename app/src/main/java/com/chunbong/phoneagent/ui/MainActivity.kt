@@ -118,6 +118,12 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
         onDispose { controller.removeStateListener(listener) }
     }
 
+    // v0.1.6 PA-2 — CONFIRM 대기 중에는 어느 탭을 보고 있었든 승인 UI(HomeScreen 의 BiometricPrompt)가 뜨도록 홈 탭으로 전환한다.
+    //  (v0.1.5 는 다른 탭·백그라운드에서 CONFIRM 이 들어오면 60초 동안 생체 인증창을 띄울 경로가 없었다)
+    LaunchedEffect(state) {
+        if (state == AgentState.CONFIRM && !showOnboarding) tab = 0
+    }
+
     AuroraTheme(look) {
         AuroraBackground {
             Column(Modifier.fillMaxSize()) {

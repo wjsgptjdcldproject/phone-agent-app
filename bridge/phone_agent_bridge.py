@@ -169,11 +169,12 @@ class ActiveSession:
     last_seen: float
     alive: bool = True
 
-    def send(self, text: str) -> bool:
+    def send(self, text: str) -> Any:
+        """전송한다. sender 의 반환값을 그대로 돌려준다 — 비동기 전송(send_text 태스크)이면 그 awaitable 이라
+        submit_command 가 예외 수집 콜백을 붙인다(v0.1.6 PA-b1). 동기 sender(list.append 등)는 None."""
         if not self.alive:
             return False
-        self.sender(text)
-        return True
+        return self.sender(text)
 
 
 class BridgeCore:
@@ -396,13 +397,42 @@ class BridgeCore:
         }
         self.forwarded_commands += 1
         try:
-            sess.send(json.dumps(envelope, ensure_ascii=False))
+            outcome = sess.send(json.dumps(envelope, ensure_ascii=False))
         except Exception as exc:  # 소켓 오류 → 결과 불명, 자동 재전송 안 함
             sess.alive = False
             self._audit(command_id, method, "send_failed", str(exc)[:80])
             return 502, rpc_error(command_id, RPC_ERR_SEND_FAILED, "send_failed")
+        # v0.1.6 PA-b1 — fire-and-forget 금지: sender 가 비동기 전송 태스크를 돌려주면
+        #  예외를 여기서 수집한다(예외가 "Task exception was never retrieved" 로 사라지지 않게).
+        #  실패 시 세션 무효화 · 감사 send_failed · 대기자에게 즉시 오류 응답(504 타임아웃 대신).
+        if isinstance(outcome, asyncio.Future):
+            outcome.add_done_callback(
+                lambda fut, sid=sess.session_id, cid=command_id, m=method: self._on_async_send_done(fut, sid, cid, m)
+            )
         self._audit(command_id, method, "forwarded", "")
         return 202, {"jsonrpc": "2.0", "id": command_id, "result": {"accepted": True, "seq": seq, "command_id": command_id}}
+
+    def _on_async_send_done(self, fut: "asyncio.Future", session_id: str, command_id: str, method: str) -> None:
+        """v0.1.6 PA-b1 — 비동기 전송(drain)이 던진 예외를 수집한다. fire-and-forget 으로 버리지 않는다."""
+        if fut.cancelled():
+            return
+        exc = fut.exception()
+        if exc is None:
+            return
+        sess = self.session
+        if sess is not None and sess.session_id == session_id:
+            sess.alive = False
+        self._audit(command_id, method, "send_failed", str(exc)[:80])
+        # 이 명령을 기다리는 로컬 호출자가 있으면 타임아웃(504 result_unknown)까지 기다리지 않고 send_failed 로 깨운다.
+        self.fail_wait(command_id, RPC_ERR_SEND_FAILED, "send_failed")
+
+    def fail_wait(self, command_id: str, code: int, message: str) -> bool:
+        """대기 중인 호출자에게 JSON-RPC 오류 응답을 즉시 넘긴다(없으면 False)."""
+        fut = self._pending.pop(str(command_id), None)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(rpc_error(str(command_id), code, message))
+        return True
 
     # ---- 폰 응답 대기(로컬 API `wait_seconds` — 타임아웃하면 result_unknown)
     def begin_wait(self, command_id: str, loop: asyncio.AbstractEventLoop) -> Optional[asyncio.Future]:
@@ -760,11 +790,16 @@ class BridgeServer:
                 if not ok:
                     await ws.close(4001, reason); return
 
-            def sender_task(text: str) -> None:
-                # 닫힌 소켓이면 예외를 올린다 → submit_command 가 502 send_failed · 세션 종료로 처리한다(v0.1.4 후속).
+            def sender_task(text: str):
+                # v0.1.6 PA-b1 — fire-and-forget 금지.
+                #  · 닫힘 · 프레임 상한(4MiB)은 여기서 즉시 예외를 올려 submit_command 가 502 send_failed 로 응답한다.
+                #  · 전송 태스크는 그대로 돌려줘 submit_command 가 예외 수집 콜백을 붙인다
+                #    (drain 실패 → 세션 무효화 · 감사 send_failed · 대기자 즉시 오류 응답).
                 if ws.closed:
                     raise ConnectionError("websocket closed")
-                asyncio.create_task(ws.send_text(text))
+                if len(text.encode("utf-8")) > MAX_FRAME_BYTES:
+                    raise ConnectionError("frame too large")
+                return asyncio.create_task(ws.send_text(text))
 
             # 같은 기기 재연결: 옛 세션 생존 확인(≤2초) — 여기서는 옛 last_seen 기준으로 판단
             ok, reason = self.core.register_session(token, device, sender_task)
@@ -874,7 +909,15 @@ class BridgeServer:
                     return
                 try:
                     reply = await asyncio.wait_for(fut, timeout=wait_seconds)
-                    await self._respond(writer, 200, reply)
+                    # v0.1.6 PA-b1 — 비동기 전송 실패로 깨운 대기자는 오류 응답(502 send_failed)으로 돌려준다.
+                    if (
+                        isinstance(reply, dict)
+                        and isinstance(reply.get("error"), dict)
+                        and reply["error"].get("code") == RPC_ERR_SEND_FAILED
+                    ):
+                        await self._respond(writer, 502, reply)
+                    else:
+                        await self._respond(writer, 200, reply)
                 except asyncio.TimeoutError:
                     self.core.cancel_wait(command_id)
                     await self._respond(writer, 504, rpc_error(command_id, RPC_ERR_RESULT_UNKNOWN, "result_unknown"))

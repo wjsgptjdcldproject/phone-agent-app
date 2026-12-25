@@ -97,7 +97,7 @@ class AgentStateMachine(
      */
     fun isIdleTimeoutDue(now: Long = clock(), idleMs: Long = Guardrails.AUTO_OFF_IDLE_MS): Boolean {
         if (state != AgentState.ARMED && state != AgentState.ARMED_SCREEN_OFF &&
-            state != AgentState.PAUSED_LOCKED && state != AgentState.STOPPED
+            state != AgentState.PAUSED_LOCKED && state != AgentState.STOPPED && state != AgentState.CONFIRM
         ) {
             return false
         }
@@ -225,8 +225,9 @@ class AgentStateMachine(
             }
 
             AgentEvent.IDLE_TIMEOUT -> {
+                // v0.1.6 PA-1 — CONFIRM 도 포함: 만료 감시(60초)가 유실돼도 최소 유휴 시간 뒤에는 OFF 된다.
                 if (state == AgentState.ARMED || state == AgentState.ARMED_SCREEN_OFF ||
-                    state == AgentState.PAUSED_LOCKED || state == AgentState.STOPPED
+                    state == AgentState.PAUSED_LOCKED || state == AgentState.STOPPED || state == AgentState.CONFIRM
                 ) {
                     state = AgentState.OFF
                     returnArmedAfterUnlock = false

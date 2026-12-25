@@ -521,6 +521,75 @@ class BridgeHttpApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cmd-timeout", self.core._pending)  # 대기 맵 정리
         self.assertEqual(1, len(sent))  # 재전송 0
 
+    async def test_http_wait_async_send_failure_returns_502_send_failed(self):
+        # v0.1.6 PA-b1 — ws.send_text fire-and-forget 예외 수집: drain 실패 시 대기자를 504 타임아웃까지
+        # 붙잡지 않고 502 send_failed 로 즉시 깨운다.
+        async def failing_send(text):
+            raise bridge.WebSocketClosed("drain failed")
+
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("cd" * 32, "Galaxy", lambda text: asyncio.create_task(failing_send(text)))
+        self.assertTrue(ok, reason)
+        req = json.dumps({"id": "cmd-async-fail", "method": "tap", "params": {"x": 1, "y": 1}, "wait_seconds": 5}).encode()
+        status, res = await asyncio.wait_for(self.http("POST", "/command", token=self.token, body=req), timeout=3)
+        self.assertEqual(502, status)
+        self.assertEqual(bridge.RPC_ERR_SEND_FAILED, res["error"]["code"])
+        self.assertEqual("send_failed", res["error"]["message"])
+        self.assertFalse(self.core.session.alive)
+        self.assertNotIn("cmd-async-fail", self.core._pending)
+        lines = [json.loads(l) for l in self.core.audit_path.read_text(encoding="utf-8").strip().splitlines()]
+        self.assertIn("send_failed", [l["result"] for l in lines])
+        # 세션이 죽었으니 다음 명령은 503(큐 없음 · 자동 재전송 없음)
+        next_req = json.dumps({"id": "cmd-next", "method": "tap", "params": {}}).encode()
+        status2, _res2 = await self.http("POST", "/command", token=self.token, body=next_req)
+        self.assertEqual(503, status2)
+
+
+class BridgeAsyncSendFailureTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.6 PA-b1 — fire-and-forget 전송 태스크의 예외 수집(대기자 없는 202 경로)."""
+
+    async def test_async_send_exception_is_collected_without_waiter(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name))
+            code, _ = core.new_pair_code()
+            core.complete_pairing(code, "ef" * 32, "Galaxy", "f" * 64)
+
+            async def failing_send(text):
+                raise ConnectionResetError("drain failed")
+
+            ok, reason = core.register_session("ef" * 32, "Galaxy", lambda text: asyncio.create_task(failing_send(text)))
+            self.assertTrue(ok, reason)
+            status, _body = core.submit_command("tap", {"x": 1, "y": 2}, req_id="async-no-wait")
+            self.assertEqual(202, status)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # 예외가 사라지지 않고 수집돼 세션 무효화 + 감사 로그 send_failed 가 남는다
+            self.assertFalse(core.session.alive)
+            lines = [json.loads(l) for l in core.audit_path.read_text(encoding="utf-8").strip().splitlines()]
+            self.assertEqual(["forwarded", "send_failed"], [l["result"] for l in lines])
+            self.assertEqual("async-no-wait", lines[-1]["command_id"])
+            # 다음 명령은 503(자동 재전송·큐 없음)
+            status2, _ = core.submit_command("tap", {"x": 1, "y": 2})
+            self.assertEqual(503, status2)
+
+            # 성공하는 비동기 전송은 조용히 통과하고 세션을 유지한다(회귀 방지)
+            async def ok_send(text):
+                return None
+
+            ok2, reason2 = core.register_session("ef" * 32, "Galaxy", lambda text: asyncio.create_task(ok_send(text)))
+            self.assertTrue(ok2, reason2)
+            status3, _ = core.submit_command("tap", {"x": 1, "y": 2}, req_id="async-ok")
+            self.assertEqual(202, status3)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            self.assertTrue(core.session.alive)
+            lines = [json.loads(l) for l in core.audit_path.read_text(encoding="utf-8").strip().splitlines()]
+            self.assertEqual("forwarded", lines[-1]["result"])
+        finally:
+            tmp.cleanup()
+
 
 class BridgeWebSocketFlowTest(unittest.IsolatedAsyncioTestCase):
     """WSS 핸들러 실제 흐름(평문 스트림으로 대체) — hello 페어링·인증 응답 id·명령 봉투·폰 응답 전달."""
@@ -630,6 +699,25 @@ class BridgeWebSocketFlowTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(4001, struct.unpack(">H", payload[:2])[0])
             self.assertIsNone(self.core.session)
             self.assertIsNone(self.core.pairing.token_hash)  # 페어링도 진행되지 않는다
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_sender_rejects_oversized_frame_synchronously(self):
+        # v0.1.6 PA-b1 — 프레임 상한(4MiB) 초과는 fire-and-forget 태스크가 아니라 sender 호출 시점에 즉시 예외
+        # → submit_command 가 502 send_failed 로 응답한다.
+        code, _ = self.core.new_pair_code()
+        reader, writer = await self._connect()
+        try:
+            hello = {"jsonrpc": "2.0", "id": "hello-1", "method": "hello",
+                     "params": {"version": 1, "token": "ab" * 32, "device": "Galaxy", "code": code}}
+            writer.write(self._client_frame(json.dumps(hello)))
+            await writer.drain()
+            opcode, payload = await self._server_frame(reader)
+            self.assertEqual(0x1, opcode)
+            sender = self.core.session.sender
+            with self.assertRaises(ConnectionError):
+                sender("x" * (bridge.MAX_FRAME_BYTES + 1))
         finally:
             writer.close()
             await writer.wait_closed()

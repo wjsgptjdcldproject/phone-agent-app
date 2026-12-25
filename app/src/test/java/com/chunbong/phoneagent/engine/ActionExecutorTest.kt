@@ -5,6 +5,7 @@ import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.security.KillSwitch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -97,6 +98,35 @@ class ActionExecutorTest {
             assertTrue(text.contains("\"result\":\"ok\""))
             assertFalse(text.contains("540"))   // 좌표·화면 내용은 저장하지 않는다
             assertFalse(text.contains("1200"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun previewFailureNeverExecutesGesture() = runBlocking {
+        // v0.1.6 PA-4 — 선행 시각화(glass.show)가 false 면(glass 없음·addWindow 실패) 탭하지 않고 preview_failed 로 중단한다.
+        val dir = Files.createTempDirectory("audit-preview-fail").toFile()
+        try {
+            val backend = FakeBackend()
+            val ks = KillSwitch()
+            val events = ArrayList<ActionEvent>()
+            val executor = ActionExecutor(backend, ks, AuditLog(dir), emit = { e: ActionEvent -> events.add(e) })
+            val gen = ks.beginAction()!!
+            val result = executor.run(
+                action = tapAction("cmd-preview-fail"),
+                generation = gen,
+                preview = { false },
+                recheck = { null },
+                postVerify = { true },
+            )
+            assertFalse(result.ok)
+            assertEquals("preview_failed", result.error)
+            assertEquals(0, backend.taps)   // 시각화 실패 시 제스처 0
+            assertTrue(events.any { it.phase == ActionPhase.NOT_ALLOWED && it.reason == StopReason.UNKNOWN })
+            assertFalse(events.any { it.phase == ActionPhase.ACTING || it.phase == ActionPhase.FINISHED_OK })
+            // 세대는 계속 유효하다(STOP 아님) — 다음 동작은 받는다
+            assertTrue(ks.isCurrent(gen))
         } finally {
             dir.deleteRecursively()
         }

@@ -223,6 +223,8 @@ class GlassOverlayController(private val service: AccessibilityService) {
     /**
      * 선행 시각화 첫 프레임을 표시한다(호출 시각 = 리드타임 시작).
      * @param target 대상 노드 사각형(빛 테두리)
+     * @return 실제로 표시됐는지 — `addWindow()` 실패(토큰 무효·서비스 해제 중 등)면 false.
+     *   v0.1.6 PA-4: 컨트롤러의 preview 람다가 이 반환값을 그대로 돌려줘 "시각화 못 하면 탭 안 함"을 강제한다.
      */
     fun show(
         target: RectX,
@@ -231,14 +233,15 @@ class GlassOverlayController(private val service: AccessibilityService) {
         label: String,
         theme: ThemeModel,
         leadMs: Long = Guardrails.LEAD_TIME_MS,
-    ) {
+    ): Boolean {
         val v = ensureView()
-        if (!addWindow()) return
+        if (!addWindow()) return false
         val fromX = if (lastCursorX >= 0f) lastCursorX else tapX.toFloat()
         val fromY = if (lastCursorY >= 0f) lastCursorY else tapY.toFloat()
         v.start(target, tapX.toFloat(), tapY.toFloat(), label, theme, fromX, fromY, leadMs)
         lastCursorX = tapX.toFloat()
         lastCursorY = tapY.toFloat()
+        return true
     }
 
     /** 취소·STOP 시 즉시 제거. */

@@ -20,13 +20,18 @@ import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AgentStateMachine
 import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.ConfirmScreenPolicy
+import com.chunbong.phoneagent.core.ConfirmWatchPolicy
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.KeepScreenOnPolicy
+import com.chunbong.phoneagent.core.ObservationActivity
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.RpcError
 import com.chunbong.phoneagent.core.RpcRequest
 import com.chunbong.phoneagent.core.RpcResponse
+import com.chunbong.phoneagent.core.ScreenOnPolicy
+import com.chunbong.phoneagent.core.SessionEndPolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeTarget
@@ -108,6 +113,8 @@ class AgentController(private val context: Context) {
     private var wssConfigKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingConfirmAction: PreparedAction? = null
+    /** v0.1.6 PA-1 — CONFIRM 60초 TTL 만료 감시 코루틴. */
+    private var confirmWatchJob: Job? = null
     @Volatile
     private var lastForegroundPackage: String? = null
 
@@ -235,6 +242,8 @@ class AgentController(private val context: Context) {
     /** 폰 스위치 — ON 은 서비스·페어링이 준비됐을 때만. OFF 는 언제나 가능. */
     fun setAgentOn(on: Boolean): Boolean {
         if (!on) {
+            // v0.1.6 PA-5 — 「에이전트 끄기」도 STOP 과 같은 규칙으로 진행 중 동작 세대를 무효화한다(리드타임 도중 제스처 0).
+            SessionEndPolicy.invalidateInFlight(killSwitch)
             stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
             teardownSession()
             settingsStore.update { it.copy(agentOn = false) }
@@ -274,6 +283,13 @@ class AgentController(private val context: Context) {
         AgentForegroundService.stop(context)
         approvalGate.invalidate()
         pendingConfirmAction = null
+        cancelConfirmWatch()
+    }
+
+    /** v0.1.6 PA-1 — CONFIRM 만료 감시 취소. */
+    private fun cancelConfirmWatch() {
+        confirmWatchJob?.cancel()
+        confirmWatchJob = null
     }
 
     private fun connectWss() {
@@ -343,6 +359,8 @@ class AgentController(private val context: Context) {
         killSwitch.stop()
         stateMachine.onEvent(AgentEvent.STOP)
         approvalGate.invalidate()
+        pendingConfirmAction = null
+        cancelConfirmWatch()
         glass?.hide()
         stopWindow?.hide()
         disconnectWss()
@@ -419,6 +437,8 @@ class AgentController(private val context: Context) {
     private fun onScreenOff() {
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
+        pendingConfirmAction = null
+        cancelConfirmWatch()
         glass?.hide()
         island?.hideImmediately()
         stopWindow?.hide()
@@ -428,9 +448,13 @@ class AgentController(private val context: Context) {
 
     private fun onScreenOn() {
         stateMachine.onEvent(AgentEvent.SCREEN_ON)
-        if (state == AgentState.ARMED) resumeSession()
-        else if (isKeyguardLocked()) {
-            stateMachine.onEvent(AgentEvent.LOCKED)
+        // v0.1.6 PA-3 — 잠금 여부를 state==ARMED 보다 먼저 본다.
+        //  v0.1.5 는 ARMED 를 먼저 검사해 잠금화면에서도 resumeSession()(STOP 창 + FLAG_KEEP_SCREEN_ON + WSS)을
+        //  실행하고 LOCKED 이벤트를 영원히 보내지 않았다 → 잠금화면에서 화면이 꺼지지 않고 PAUSED_LOCKED 도달 불가.
+        when (ScreenOnPolicy.afterScreenOn(state, isKeyguardLocked())) {
+            ScreenOnPolicy.Action.LOCK -> stateMachine.onEvent(AgentEvent.LOCKED)
+            ScreenOnPolicy.Action.RESUME -> resumeSession()
+            ScreenOnPolicy.Action.NONE -> Unit
         }
         notifyState()
     }
@@ -513,6 +537,8 @@ class AgentController(private val context: Context) {
      *  · 허용 앱·테마·설정 등 나머지 앱 데이터는 그대로 둔다.
      */
     fun unpair() {
+        // v0.1.6 PA-5 — 페어링 해제도 진행 중 동작 세대를 무효화한다(리드타임 도중 해제돼도 제스처 0).
+        SessionEndPolicy.invalidateInFlight(killSwitch)
         if (state != AgentState.OFF) {
             stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
             teardownSession()
@@ -554,13 +580,41 @@ class AgentController(private val context: Context) {
     /** CONFIRM 대기 항목 — UI 가 BiometricPrompt 를 띄우기 전에 대상·제목을 보여 준다. */
     fun pendingConfirm(): com.chunbong.phoneagent.security.ConfirmChallenge? = approvalGate.current()
 
-    /** BiometricPrompt/기기 자격증명 성공 직후 UI 가 호출. 일치하면 PREVIEW 부터 다시 시작. */
+    /**
+     * BiometricPrompt/기기 자격증명 성공 직후 UI 가 호출. 일치하면 PREVIEW 부터 다시 시작.
+     *
+     * v0.1.6 PA-1·PA-2:
+     *  · 화면 지문은 [ConfirmScreenPolicy] 로 계산해 자기 앱(승인 UI)·시스템 대화상자(생체 인증 시트) 전환을
+     *    불일치로 보지 않는다 — 잠금 전이·화면 꺼짐·다른 앱 전환만 불일치다.
+     *  · 실패(`!ok` — 인증 거부·만료·지문 불일치·잠금)는 상태 고착이 아니라 `CONFIRM_RESOLVED` → ARMED 복구다.
+     */
     fun approveConfirm(deviceAuthPassed: Boolean): Boolean {
-        val challenge = approvalGate.current() ?: return false
+        val challenge = approvalGate.current()
+        if (challenge == null) {
+            // 이미 만료·소진된 뒤 늦게 온 승인 콜백 — CONFIRM 에 머물지 않는다.
+            resolveConfirmToArmed(closeIsland = true)
+            return false
+        }
         val fingerprint = currentScreenFingerprint()
-        val ok = approvalGate.approveOnDevice(challenge.id, fingerprint, deviceAuthPassed)
+        val matches = ConfirmScreenPolicy.matchesAtApproval(
+            requestedFingerprint = challenge.screenFingerprint,
+            currentFingerprint = fingerprint,
+            targetPackage = challenge.targetPackage,
+            keyguardLocked = isKeyguardLocked(),
+            screenInteractive = isInteractive(),
+            ownPackage = context.packageName,
+        )
+        val ok = approvalGate.approveOnDevice(
+            id = challenge.id,
+            // 불일치·잠금·화면 꺼짐이면 절대 같은 값이 될 수 없는 센티널을 넘겨 게이트가 거부·폐기하게 한다.
+            currentScreenFingerprint = if (matches) fingerprint else APPROVAL_FINGERPRINT_MISMATCH,
+            deviceAuthPassed = deviceAuthPassed,
+        )
+        cancelConfirmWatch()
         if (!ok) {
+            // 거부 말풍선은 잠시 보여 주고(기존 동작), 상태는 ARMED 로 안전 복구한다(v0.1.6 PA-1·PA-2).
             island?.onActionEvent(ActionEvent(ActionPhase.NOT_ALLOWED, elapsedMs = 0L, reason = StopReason.CONFIRM_NEEDED))
+            resolveConfirmToArmed(closeIsland = false)
             return false
         }
         stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
@@ -578,21 +632,53 @@ class AgentController(private val context: Context) {
     }
 
     fun cancelConfirm() {
+        resolveConfirmToArmed(closeIsland = true)
+    }
+
+    /**
+     * v0.1.6 PA-1 — CONFIRM → ARMED 안전 복구(취소·만료·승인 실패 공통).
+     * 대기 항목 폐기 + 감시 취소 + (closeIsland) 아일랜드 정리 + CONFIRM 이면 CONFIRM_RESOLVED + notifyState()
+     * (notifyState → applyKeepScreenOn 로 화면 유지 플래그도 상태에 맞춰진다).
+     */
+    private fun resolveConfirmToArmed(closeIsland: Boolean) {
+        cancelConfirmWatch()
         approvalGate.invalidate()
         pendingConfirmAction = null
-        island?.finishConfirm()
+        if (closeIsland) island?.finishConfirm()
         if (state == AgentState.CONFIRM) {
             stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
             notifyState()
         }
     }
 
+    /**
+     * v0.1.6 PA-1 — CONFIRM 만료 감시(60초 + 여유). 깨어난 시점에 아직 CONFIRM 이고 승인 항목이
+     * 만료·소진됐으면 CONFIRM_RESOLVED → ARMED 로 풀어 준다(무기한 고착·FLAG_KEEP_SCREEN_ON 유지 방지).
+     */
+    private fun armConfirmWatch(ttlMs: Long = Guardrails.CONFIRM_TTL_MS) {
+        cancelConfirmWatch()
+        confirmWatchJob = scope.launch {
+            delay(ConfirmWatchPolicy.watchDelayMs(ttlMs))
+            if (ConfirmWatchPolicy.shouldResolveOnTimeout(state, approvalGate.isPending())) {
+                Log.i(TAG, "confirm watch — TTL 만료로 CONFIRM → ARMED 복구")
+                resolveConfirmToArmed(closeIsland = true)
+            }
+        }
+    }
+
+    /**
+     * v0.1.6 PA-2 — 승인 지문. 자기 앱(승인 UI)·시스템 대화상자 패키지는 제외하고
+     * 대상 화면(비무시 앱 창 집합 + 그중 전경 패키지)만 남긴다.
+     */
     private fun currentScreenFingerprint(): String {
-        val svc = service
-        val fg = svc?.foregroundPackage ?: return ""
-        val wins = runCatching { svc?.appWindowPackages?.sorted()?.joinToString("|") }.getOrNull().orEmpty()
-        val root = runCatching { svc?.rootInActiveWindow?.windowId }.getOrNull() ?: -1
-        return "$fg|$wins|$root"
+        val svc = service ?: return ""
+        val fg = svc.foregroundPackage
+        val wins = runCatching { svc.appWindowPackages }.getOrNull().orEmpty()
+        return ConfirmScreenPolicy.fingerprint(
+            foregroundPackage = fg,
+            windowPackages = wins,
+            ownPackage = context.packageName,
+        )
     }
 
     // ------------------------------------------------------------ 원격 프레임 처리
@@ -638,6 +724,7 @@ class AgentController(private val context: Context) {
         killSwitch.cancelRunning()
         approvalGate.invalidate()
         pendingConfirmAction = null
+        cancelConfirmWatch()
         stateMachine.onEvent(AgentEvent.BLOCKED)
         glass?.hide()
         island?.hideImmediately()
@@ -651,6 +738,8 @@ class AgentController(private val context: Context) {
             return Protocol.ok(id, Protocol.run { Protocol.result(true, verified = true, evidence = "stopped") })
         }
         if (req.method == "status") {
+            // v0.1.6 PA-6 — 상태 조회도 관찰 활동으로 집계(관찰 중 자동 OFF 방지).
+            if (ObservationActivity.countsAsActivity(req.method)) stateMachine.markActivity()
             return Protocol.ok(id, statusJson())
         }
         // 상태 게이트
@@ -669,6 +758,8 @@ class AgentController(private val context: Context) {
         if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
         if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
 
+        // v0.1.6 PA-6 — tree·screenshot 조회도 관찰 활동으로 집계(관찰 중 자동 OFF 방지).
+        if (ObservationActivity.countsAsActivity(req.method)) stateMachine.markActivity()
         return dispatchCommand(req, svc, confirmed = false)
     }
 
@@ -858,6 +949,8 @@ class AgentController(private val context: Context) {
             stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
             stateMachine.onEvent(AgentEvent.NEED_CONFIRM)
             onActionEvent(ActionEvent(ActionPhase.CONFIRM_REQUIRED, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, StopReason.CONFIRM_NEEDED, id))
+            // v0.1.6 PA-1 — 60초 TTL 만료 감시: 만료되면 CONFIRM → ARMED 로 풀어 준다(무기한 고착 방지).
+            armConfirmWatch()
             notifyState()
             return Protocol.errorFor(StopReason.CONFIRM_NEEDED, id)
         }
@@ -901,15 +994,17 @@ class AgentController(private val context: Context) {
                     }
                 }
                 val theme = themeRepository.load()
-                glass?.show(
+                // v0.1.6 PA-4 — "시각화 못 하면 탭 안 함" 불변식: glass 가 없거나 addWindow 가 실패하면 false 를
+                //  그대로 돌려줘 ActionExecutor 가 preview_failed 로 중단하게 한다(v0.1.5 는 무조건 true).
+                val shown = glass?.show(
                     target = prepared.targetRect,
                     tapX = prepared.x,
                     tapY = prepared.y,
                     label = bannerLabel(prepared.appLabel, prepared.kind),
                     theme = theme,
                     leadMs = Guardrails.LEAD_TIME_MS,
-                )
-                true
+                ) ?: false
+                shown
             },
             recheck = {
                 if (!isInteractive() || isKeyguardLocked()) return@run StopReason.SCREEN_OFF
@@ -1093,6 +1188,8 @@ class AgentController(private val context: Context) {
         private const val ALIAS_TOKEN = "phone_agent_pair_token_key"
         /** 카드 펼침 예상 높이 계산용 최대 행 수(§13-3 최근 액션 3줄). */
         private const val CARD_PREDICTED_ROWS = 3
+        /** v0.1.6 PA-2 — 승인 지문 불일치 시 ApprovalGate 에 넘기는 절대 일치할 수 없는 값. */
+        private const val APPROVAL_FINGERPRINT_MISMATCH = "\u0000confirm-fingerprint-mismatch"
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L
         private const val AUDIT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000L
         /** 아일랜드 미리보기 문구의 앱 라벨(표시 전용 예시). */

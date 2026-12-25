@@ -27,11 +27,12 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.5 — 치명 크래시 F-A 수정: 자동 권한 온보딩 첫 실행이 IllegalArgumentException(Can only use lower 16 bits for requestCode)로 죽던 문제 — androidx.fragment 1.8.9 를 명시 고정해 FragmentActivity 의 requestCode 검증을 제거(activity 1.9.3 호환). 알림→카메라→배터리→접근성 권한 대화상자가 한 단계씩 순차 표시",
-    "치명 크래시 F-B 수정: 접근성 서비스가 시스템에 의해 해제(onUnbind/onDestroy)되는 순간 STOP 알약 창을 새로 addView 하던 BadTokenException 제거 — 해제 중에는 새 창을 절대 addView 하지 않고 기존 창만 안전 제거(addView/updateViewLayout try/catch · 서비스 해제 가드 · lifecycle 로그)",
-    "설정 화면에 「페어링 해제 (초기화)」 버튼 추가 — QA 브리지·서버 교체 시 앱 데이터 삭제 없이 다시 페어링(지문·토큰·페어코드만 삭제, 허용 앱·테마·설정 유지)",
-    "에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게: 활성 작동 중(ON·동작·CONFIRM)에만 STOP 오버레이 창에 FLAG_KEEP_SCREEN_ON 을 켜고 STOP·OFF·화면 꺼짐·잠금·접근성 서비스 해제 순간 즉시 해제(별도 권한 없음 · 대기 중 배터리 소모 0)",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 6 / 0.1.5 — SM_S928N 실기기 재검증(권한 revoke 후 첫 실행 크래시 0 · 에이전트 ON 후 브리지 AUTHENTICATED 유지 · STOP·가로 회전·원격 stop)",
+    "v0.1.6 — CONFIRM(폰 생체 확인) 고착 수정: 60초 TTL 만료 감시로 CONFIRM → ARMED 자동 복구 · 승인 실패(!ok) 시에도 안전 복구 · 자동 OFF 유휴 판정에 CONFIRM 포함(무기한 고착·화면 켜짐 유지 해소)",
+    "CONFIRM 승인 실패 원인 수정: 승인 화면 지문에서 자기 앱(승인 UI)·시스템 대화상자(BiometricPrompt) 전환을 제외 — 잠금 전이·화면 꺼짐·다른 앱 전환만 불일치로 판정",
+    "잠금화면에서 화면을 켤 때 잠금 여부를 상태(ARMED)보다 먼저 반영(PAUSED_LOCKED) — 잠금화면에서 FLAG_KEEP_SCREEN_ON 이 남지 않음",
+    "시각화(유리판) 표시 실패 시 탭하지 않는 불변식 강제 · 「에이전트 끄기」/「페어링 해제」 시 진행 중 동작 세대 무효화 · tree/screenshot/status 관찰 중 자동 OFF 방지",
+    "브리지: ws.send_text fire-and-forget 예외 수집 — 전송 실패를 감사(send_failed)·세션 무효화·502 send_failed 오류 응답으로 처리",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 7 / 0.1.6",
 ]
 
 
