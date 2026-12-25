@@ -28,6 +28,7 @@
 - 페어링 전 첫 연결: `params.code` 에 1회용 페어 코드(TTL 120초)를 함께 보내 브리지가 토큰 해시·지문을 저장한다
   (`BridgeCore.complete_pairing`). 토큰 원문은 브리지에 저장하지 않는다(SHA-256 해시만).
   **구현(3단계 2차)**: `ReverseWssClient` → `HelloPayload.params(token, device, caps, pairCode)` 가 `PairingPayload`/`pairManual` 로 저장한 1회용 코드(Keystore 암호화 · 만료 시각 검사)를 `code`(대문자)로 싣는다. 브리지가 AUTHENTICATED 를 돌려주면 폰은 저장된 코드를 지운다. 이미 페어링된 뒤에는 `code` 키를 보내지 않는다(토큰 해시로만 인증).
+- **hello 응답 id(2026-12-25 후속)**: 브리지는 hello 요청의 `id` 를 그대로 응답에 돌려준다 — `id` 가 비지 않은 문자열 1~128자가 아니면 close `4001 bad_hello`(폰 `HelloAck` 은 `id == "hello-1"` 로 판별).
 - 인증 전 명령 차단. 인증된 제어 연결은 하나만. 같은 기기 재연결은 옛 세션 생존(≤2초) 확인 후 교체.
 - 실패 잠금: 5회/60초 → 5분. **토큰 인증 실패만** 집계(`AuthGate`). 중복 연결 거부·네트워크 오류는 미산입.
 
@@ -49,7 +50,7 @@
 | `screenshot` | — | mime, data(base64 JPEG ≤720px) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
 | `tap_node` | index (번호 · `tree` 응답의 `i`) 또는 text 또는 x,y | 같음 | **index 우선** → 텍스트(정확→부분 · text/contentDescription) → 좌표(하위 호환). 경계 0 노드·범위 밖 index 는 `node_not_found` (`NodeTarget`) |
-| `long_press` | x, y, duration_ms | 같음 | |
+| `long_press` | x, y, duration_ms | 같음 | 엔진(`dispatchCommand`·`AccessibilityBackend.longPress`)에는 있으나 **v1 `Protocol.METHODS`·브리지 `SUPPORTED_METHODS`·실행기에 없음** → 받으면 `-32601 method_not_found`(마스터 플랜 v1 최소 집합 아님 · 예약 — 2026-12-25 문서 정정) |
 | `swipe` | x, y, x2, y2, duration_ms | 같음 | |
 | `type_text` | text | 같음 | 아일랜드 문구는 항상 `검색창에 입력 중…`(내용 미표시) |
 | `key` | key: back/home/recents | 같음 | |
@@ -84,7 +85,8 @@
 - `GET /status` · `POST /command` (`{method, params, id, expiresAtMs?, wait_seconds?}`)
 - 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
 - **만료(v0.1.4)**: 실행기가 보낸 `expiresAtMs` 가 이미 지났으면 400 `command_expired`(-32002), 아니면 브리지 TTL(최대 30초)과 실행기 마감 중 이른 쪽을 `_expires_at_ms` 로 쓴다.
-- **응답 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`).
+- **응답 대기(v0.1.4)**: `wait_seconds`(0~30)를 주면 폰 응답을 기다렸다가 200 으로 그대로 돌려주고, 시간이 넘으면 `504 result_unknown`(-32003) — 재전송 없음. 실행기 `--wait 초` 옵션. 폰이 보낸 응답은 `id` 로 대기자에게 전달된다(`BridgeCore.deliver_phone_reply`). 같은 `id` 로 이미 대기 중이면 `409 duplicate_id`(-32600) — 대기자를 덮어쓰지 않는다(2026-12-25 후속).
+- **토큰 파일 권한**: POSIX 는 0600. Windows 는 `os.chmod` 가 읽기전용 속성만 바꿔 모드 비트가 0o666 그대로라 **icacls DACL**(현재 사용자·SYSTEM·Administrators 만)로 검사한다(fail-closed · 실행기) · 브리지 `_chmod_600` 이 `icacls /inheritance:r /grant:r "<user>:F"` 로 좁힌다(2026-12-25 후속 · DESKTOP-PN4EJCQ 실측).
 - **형식 오류 응답(v0.1.4)**: JSON 깨짐 -32700 · 비객체/잘못된 id -32600 · 모르는 메서드 -32601 · params 비객체·잘못된 만료/wait -32602 · 본문 1MiB 초과 400.
 - 페어링 토큰은 64자 hex 만 허용(아니면 `bad_token_format` · 페어 코드는 소모하지 않는다). 핸드셰이크 헤더·hello 읽기에 10초 상한.
 - 감사 로그: `state/audit.jsonl` — `ts, command_id, method, result, detail` 만(좌표·화면 내용 없음).

@@ -45,6 +45,8 @@ class ActionExecutor(
     private val killSwitch: KillSwitch,
     private val auditLog: AuditLog?,
     private val emit: (ActionEvent) -> Unit,
+    /** 설정 「감사 로그 기록」 토글(v0.1.4 후속) — false 면 감사 파일에 쓰지 않는다. */
+    private val auditEnabled: () -> Boolean = { true },
 ) {
     suspend fun run(
         action: PreparedAction,
@@ -133,6 +135,7 @@ class ActionExecutor(
 
     private fun audit(action: PreparedAction, result: String, elapsedMs: Long, reason: String?) {
         val log = auditLog ?: return
+        if (!auditEnabled()) return
         runCatching {
             log.append(
                 AuditEntry(

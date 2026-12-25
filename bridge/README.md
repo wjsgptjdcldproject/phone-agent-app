@@ -13,8 +13,17 @@ python3 bridge/phone_agent_bridge.py --state-dir ./bridge/state --port 8443 --lo
 curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
 
 # 4) 테스트
-python3 -m unittest discover -s bridge/tests -v   # 18 tests OK
+python3 -m unittest discover -s bridge/tests -v   # 31 tests OK
 ```
+
+## v0.1.4 후속(2026-12-25 저녁 · 미배포)
+- hello 프레임에 유효한 `id`(비지 않은 문자열 1~128자) 요구 — 없으면 close 4001 `bad_hello`(응답 id 를 그대로 돌려줘야 폰 `HelloAck` 이 인증을 알아본다).
+- 닫힌 소켓에 명령을 쓰면 502 `send_failed` · 세션 종료(`sender_task` 가 ws.closed 에서 예외).
+- `wait_seconds` 같은 `id` 로 이미 대기 중이면 409 `duplicate_id` — `begin_wait` 가 None 을 돌려쥐 대기자를 덮어쓰지 않는다.
+- WS 프레임의 길이·마스크·페이로드 읽기 실패를 모두 `WebSocketClosed` 로 통일(부분 프레임에서 `IncompleteReadError` 누수 방지).
+- Windows: `_chmod_600` 이 `icacls <file> /inheritance:r /grant:r "<user>:F"` 로 상태 파일 ACL 을 좁힌다(= 실측상 `DESKTOP-PN4EJCQ\wjsgp:(F)` 한 줄). 상태 폴더는 `%LOCALAPPDATA%\phone-agent-bridge` 처럼 사용자 프로파일 안에 둘 것.
+- 테스트 18 → **31**: 실제 로컬 HTTP API(asyncio 127.0.0.1) 6 — 403/200 · 1MiB 본문 상한(헤더만 보고 400) · JSON-RPC 오류 6종 · 폰 미연결 503 · wait 응답/409/504 · WS 흐름 3 — hello 페어링·명령 봉투·폰 응답 전달 · hello id 없으면 4001 · 닫힌 소켓 502.
+
 
 ## v0.1.4 보강
 - `POST /command` 에 `expiresAtMs`(이미 지났으면 400 `command_expired` -32002), `wait_seconds`(0~30 — 폰 응답을 기다려 200, 타임아웃 504 `result_unknown` -32003) 추가.

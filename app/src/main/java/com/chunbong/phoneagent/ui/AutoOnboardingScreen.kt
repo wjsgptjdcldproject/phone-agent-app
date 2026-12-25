@@ -83,12 +83,16 @@ fun AutoOnboardingScreen(
         autoState = autoState.settle()
         if (granted) message = null
         else message = "알림 권한이 거부됐어요 — 「알림 허용」을 다시 누르거나 「시스템 설정」에서 켜 주세요."
+        // 대화상자가 뜨지 않고 곧바로 결과 콜백이 오는 경우(2회 거부 후 「다시 묻지 않음」 등)에는
+        // onPause/onResume 이 없어 resumeTick 이 변하지 않는다 → stepTick 으로 다음 단계를 이어 간다(v0.1.4 후속).
+        stepTick += 1
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refresh()
         autoState = autoState.settle()
         if (granted) message = null
         else message = "카메라 권한이 거부됐어요 — 「카메라 허용」을 다시 누르거나 QR을 붙여 넣어도 됩니다."
+        stepTick += 1
     }
 
     /** 화면을 열지 못하면 그 단계를 건너뛰고 다음 단계 자동 요청을 이어 간다(대기 해제 + 트리거). */

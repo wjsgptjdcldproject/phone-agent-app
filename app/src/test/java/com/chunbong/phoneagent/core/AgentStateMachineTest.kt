@@ -166,6 +166,24 @@ class AgentStateMachineTest {
     }
 
     @Test
+    fun idleTimeoutUsesConfiguredWindowFromSettings() {
+        // v0.1.4 후속: 설정 「자동 OFF」(5/15/30/60분)를 실제로 적용한다 — 이전에는 늘 15분 상수였다.
+        val m = machine()
+        now = 1000L
+        m.onEvent(AgentEvent.PHONE_TURN_ON, now)
+        val fiveMin = 5 * 60_000L
+        assertFalse(m.isIdleTimeoutDue(now + fiveMin - 1, idleMs = fiveMin))
+        assertTrue(m.isIdleTimeoutDue(now + fiveMin, idleMs = fiveMin))
+        // 30분 설정이면 5분이 지나도 아직이다 · 60분 설정이면 30분이 지나도 아직이다
+        assertFalse(m.isIdleTimeoutDue(now + 10 * 60_000L, idleMs = 30 * 60_000L))
+        assertFalse(m.isIdleTimeoutDue(now + 45 * 60_000L, idleMs = 60 * 60_000L))
+        assertTrue(m.isIdleTimeoutDue(now + 60 * 60_000L, idleMs = 60 * 60_000L))
+        // 기본값은 종전 그대로 15분
+        assertFalse(m.isIdleTimeoutDue(now + 14 * 60_000L))
+        assertTrue(m.isIdleTimeoutDue(now + 15 * 60_000L))
+    }
+
+    @Test
     fun phoneTurnOffFromAnyState() {
         val m = machine()
         m.onEvent(AgentEvent.PHONE_TURN_ON)

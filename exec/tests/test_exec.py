@@ -79,6 +79,72 @@ class TokenAndEnvelopeTest(unittest.TestCase):
             pexec.build_envelope("island", {}, seq=1)
 
 
+class WindowsAclTest(unittest.TestCase):
+    """v0.1.4 후속 — Windows(nt) 토큰 파일 권한 검사.
+
+    실측(DESKTOP-PN4EJCQ · 2026-12-25): os.chmod(0o600) 후에도 st_mode 0o666 이라 POSIX 검사만으로는
+    항상 'permissions too open' 으로 거부됐다 → icacls DACL 을 본다. 아래 샘플은 실제 icacls 출력(ASCII 부분).
+    """
+
+    PROFILE_DEFAULT = (
+        "C:\\Users\\wjsgp\\AppData\\Local\\phone-agent-audit-probe\\local_token NT AUTHORITY\\SYSTEM:(I)(F)\n"
+        "                                                                 BUILTIN\\Administrators:(I)(F)\n"
+        "                                                                 DESKTOP-PN4EJCQ\\wjsgp:(I)(F)\n"
+        "\n1 \uac1c\uc758 \ud30c\uc77c\uc744 \ucc98\ub9ac\ud588\uc2b5\ub2c8\ub2e4.\n"
+    )
+    TIGHTENED = (
+        "C:\\Users\\wjsgp\\AppData\\Local\\phone-agent-audit-probe\\tight DESKTOP-PN4EJCQ\\wjsgp:(F)\n"
+        "\n1 \uac1c\uc758 \ud30c\uc77c\uc744 \ucc98\ub9ac\ud588\uc2b5\ub2c8\ub2e4.\n"
+    )
+    OPEN_WORKDIR = (
+        "C:\\pickle-work\\_win_tok_probe\\local_token BUILTIN\\Administrators:(I)(F)\n"
+        "                                          NT AUTHORITY\\SYSTEM:(I)(F)\n"
+        "                                          BUILTIN\\Users:(I)(RX)\n"
+        "                                          NT AUTHORITY\\Authenticated Users:(I)(M)\n"
+    )
+
+    def test_parse_icacls_entries_reads_accounts_only(self):
+        entries = pexec.parse_icacls_entries(self.PROFILE_DEFAULT)
+        self.assertEqual(
+            ["NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators", "DESKTOP-PN4EJCQ\\wjsgp"],
+            [a for a, _ in entries],
+        )
+        # 경로는 계정으로 잡히지 않는다
+        self.assertTrue(all("AppData" not in a for a, _ in entries))
+        # 머리말·요약 줄만 있으면 엔트리 0
+        self.assertEqual([], pexec.parse_icacls_entries("1 \uac1c\uc758 \ud30c\uc77c\uc744 \ucc98\ub9ac\ud588\uc2b5\ub2c8\ub2e4.\n"))
+        self.assertEqual([], pexec.parse_icacls_entries(""))
+
+    def test_windows_acl_private_allows_only_user_system_administrators(self):
+        # %LOCALAPPDATA% 기본 상속 ACL = SYSTEM·Administrators·현재 사용자 → 통과
+        self.assertTrue(pexec.windows_acl_is_private(pexec.parse_icacls_entries(self.PROFILE_DEFAULT), "wjsgp"))
+        # icacls /inheritance:r /grant:r "user:F" 후 = 사용자 한 줄 → 통과
+        self.assertTrue(pexec.windows_acl_is_private(pexec.parse_icacls_entries(self.TIGHTENED), "wjsgp"))
+        # 사용자 이름 대소문자 무시
+        self.assertTrue(pexec.windows_acl_is_private(pexec.parse_icacls_entries(self.PROFILE_DEFAULT), "WJSGP"))
+        # C:\\pickle-work 같은 공유 경로 = Users·Authenticated Users 가 있으니 거부(fail-closed)
+        self.assertFalse(pexec.windows_acl_is_private(pexec.parse_icacls_entries(self.OPEN_WORKDIR), "wjsgp"))
+        # 다른 사용자 계정만 있는 경우 · ACE 없음 · 빈 사용자명 → 거부
+        other = [("DESKTOP-PN4EJCQ\\someoneelse", "(F)")]
+        self.assertFalse(pexec.windows_acl_is_private(other, "wjsgp"))
+        self.assertFalse(pexec.windows_acl_is_private([], "wjsgp"))
+        self.assertFalse(pexec.windows_acl_is_private(pexec.parse_icacls_entries(self.TIGHTENED), ""))
+        self.assertFalse(pexec.windows_acl_is_private([("Everyone", "(F)")], "wjsgp"))
+        # 전체 제어가 아닌 읽기 ACE 라도 허용 계정 밖이면 거부
+        self.assertFalse(pexec.windows_acl_is_private([("BUILTIN\\Users", "(RX)")], "wjsgp"))
+
+    def test_windows_acl_check_is_only_for_nt_and_posix_mode_still_enforced(self):
+        # POSIX 경로는 종전 그대로(0600 만 통과) — 이 작업실(Linux)에서 회귀 확인
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "local_token"
+            path.write_text("ab" * 32, encoding="utf-8")
+            os.chmod(path, 0o600)
+            self.assertEqual("ab" * 32, pexec.read_local_token(path))
+            os.chmod(path, 0o640)
+            with self.assertRaises(pexec.ExecError):
+                pexec.read_local_token(path)
+
+
 class MockBridge(BaseHTTPRequestHandler):
     seen_headers = []
     require_no_tunnel = True

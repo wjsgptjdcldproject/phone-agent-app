@@ -14,6 +14,17 @@
 - 검증: **168 Kotlin + 18 브리지 + 9 실행기 테스트 PASS** · lintDebug Error 0. 상세: `docs/TESTING.md` 상단 v0.1.4 절.
 - **릴리스**: 커밋 `b900040` · 태그 `v0.1.4` · `build-phone-agent` run `51725967735` success → GitHub Release `phone-agent-v0.1.4.apk` 4,354,945 B · sha256 `cb01d2bd…b35f` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.4 · code 5 · released` (루트 `/version.json` sha256 `77e5ac87…52a2` 무변동). 실기기 설치는 SM_S928N 재연결 후 `work/phone-agent-s24u-qa-2026-12-25/CHECKLIST_v0.1.4_DEVICE.md`.
 
+## v0.1.4 후속 — 정밀 검수·보강 (2026-12-25 저녁 · main 커밋 · 미배포 — v0.1.5 빌드 없음)
+
+실기기 없이 할 수 있는 전수 검수에서 찾은 결함·테스트 공백을 보강했다. 치명 결함이 아니어서 새 태그·Release·`/phone-agent/` 재배포는 하지 않았다(라이브는 v0.1.4 그대로). 상세: `docs/TESTING.md` 최상단 절 · 감사 보고서 `work/phone-agent-audit-2026-12-25-eve/AUDIT_REPORT.md`.
+
+- **설정 미적용 2건 수정**: 「자동 OFF」(5/15/30/60분)가 상수 15분만 쓰던 것 → `isIdleTimeoutDue(idleMs = settings.autoOffMs)` · 「감사 로그 기록」을 꺼도 계속 기록하던 것 → `ActionExecutor(auditEnabled = { settings.auditLogEnabled })`.
+- **예외 시 상태 고착 방지**: 요청 처리 중 예외 → `KillSwitch.cancelRunning()` + `recoverAfterInternalError()`(BLOCKED → ARMED, STOP 은 세우지 않음) · 자동 온보딩 권한 결과 콜백에서 `stepTick += 1`(pause 없는 즉시 거부에도 다음 단계로).
+- **브리지**: hello 유효 id 요구(없으면 close 4001) · 닫힌 소켓 502 `send_failed` · `wait_seconds` 같은 id 409 `duplicate_id` · WS 부분 프레임 `WebSocketClosed` 통일 · Windows `_chmod_600` → `icacls` ACL 좁힘.
+- **실행기**: Windows 토큰 파일은 POSIX 모드 대신 `icacls` DACL(현재 사용자·SYSTEM·Administrators 만) 검사 — DESKTOP-PN4EJCQ 실측 4/4.
+- 검증: **173 Kotlin + 31 브리지 + 12 실행기** 테스트 PASS · lintDebug Error 0.
+- 실기기 재연결 1명령: `python3 work/phone-agent-audit-2026-12-25-eve/run_s928n_reconnect_qa.py` (SM_S928N 오프라인으로 미실시).
+
 ## v0.1.2 (2026-12-25 새벽) — SM_S928N 실기기 설치·권한·아일랜드 위치 보정
 
 - **아일랜드 위치 기준 = 「휴대폰 기준 가장 최상단, 중앙에서 우측」**(혜성 님 00:35 지시): `IslandPlacement.TOP_RIGHT` 신설·기본값.

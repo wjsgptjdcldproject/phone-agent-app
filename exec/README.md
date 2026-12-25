@@ -12,8 +12,13 @@ python3 exec/phone_agent_exec.py open_app package=com.kakao.talk
 python3 exec/phone_agent_exec.py stop
 python3 exec/phone_agent_exec.py tap x=540 y=1200 --wait 8   # 폰 응답을 최대 8초 기다림(브리지 200/504)
 
-python3 -m unittest discover -s exec/tests -v   # 9 tests OK
+python3 -m unittest discover -s exec/tests -v   # 12 tests OK
 ```
+
+## v0.1.4 후속(2026-12-25 저녁 · 미배포)
+- **Windows 토큰 파일 권한 실측 수정**: Windows 의 `os.chmod(0o600)` 는 읽기전용 속성만 바꿔 `st_mode` 가 0o666 그대로다(DESKTOP-PN4EJCQ 실측) → POSIX 모드 검사만으로는 **Windows 에서 항상 거부**됐다. `os.name == "nt"` 면 `icacls` DACL 이 현재 사용자·SYSTEM·Administrators 뿐인지 본다(아니면 거부 · fail-closed).
+- 토큰 파일은 사용자 프로파일 안(`%LOCALAPPDATA%\phone-agent-bridge\local_token`)에 둘 것 — `C:\pickle-work` 같은 공유 루트는 Users/Authenticated Users ACE 때문에 거부된다. 브리지 `_chmod_600` 이 실행 시 ACL 을 현재 사용자만으로 좁힌다.
+- 테스트 9 → **12**: `WindowsAclTest` 3 — icacls 파싱(실제 출력 샘플) · 허용 계정 3종만 통과 · 공유 경로·Everyone 등 거부 + POSIX 0600 회귀.
 
 ## v0.1.4 보강
 - `--wait 초` — 봉투에 `wait_seconds` 를 싣고 HTTP 타임아웃을 그만큼 늘린다(브리지가 폰 응답을 기다렸다가 200 윌은 504 `result_unknown`).

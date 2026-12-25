@@ -91,13 +91,17 @@ class AgentStateMachine(
         lastActivityAt = now
     }
 
-    fun isIdleTimeoutDue(now: Long = clock()): Boolean {
+    /**
+     * 무동작 자동 OFF 시각인가. [idleMs] 는 설정 「자동 OFF」(5/15/30/60분 · [AppSettings.autoOffMs])이 넘어온다.
+     * v0.1.4 후속: 이전에는 설정값과 무관하게 상수 15분([Guardrails.AUTO_OFF_IDLE_MS])만 썼다.
+     */
+    fun isIdleTimeoutDue(now: Long = clock(), idleMs: Long = Guardrails.AUTO_OFF_IDLE_MS): Boolean {
         if (state != AgentState.ARMED && state != AgentState.ARMED_SCREEN_OFF &&
             state != AgentState.PAUSED_LOCKED && state != AgentState.STOPPED
         ) {
             return false
         }
-        return now - lastActivityAt >= Guardrails.AUTO_OFF_IDLE_MS
+        return now - lastActivityAt >= idleMs
     }
 
     /** 한 이벤트를 적용하고 새 상태를 반환한다. 허용되지 않는 전이는 무시(상태 유지). */

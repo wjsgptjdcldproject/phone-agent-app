@@ -45,6 +45,21 @@ class SecurityModelsTest {
     }
 
     @Test
+    fun cancelRunningInvalidatesInFlightGenerationWithoutStopping() {
+        // v0.1.4 후속: 내부 오류 복구용 — STOP(stopped=true)은 세우지 않고 진행 세대만 무효화한다.
+        val ks = KillSwitch()
+        val gen = ks.beginAction()!!
+        val next = ks.cancelRunning()
+        assertTrue(next > gen)
+        assertFalse(ks.isCurrent(gen))          // 이미 시작된 파이프라인은 이어서 동작하지 않는다
+        assertFalse(ks.stopped)                  // STOP 은 아니다
+        val fresh = ks.beginAction()
+        assertNotNull(fresh)                     // 새 동작은 계속 받는다(재무장 불필요)
+        assertTrue(ks.isCurrent(fresh!!))
+        assertFalse(ks.isCurrent(gen))
+    }
+
+    @Test
     fun approvalGateIsOneTimeBoundAndExpires() {
         var now = 1_000L
         val gate = ApprovalGate(ttlMs = 60_000L) { now }

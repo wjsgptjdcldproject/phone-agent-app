@@ -29,6 +29,13 @@ class KillSwitch {
         return generation.incrementAndGet()
     }
 
+    /**
+     * 진행 중인 동작만 무효화한다(v0.1.4 후속) — STOP 은 아니다(`stopped` 는 그대로 두고 세대만 올린다).
+     * 요청 처리 중 내부 오류로 상태를 ARMED 로 되돌릴 때, 이미 시작된 리드타임 파이프라인이
+     * 이어서 제스처를 실행하지 않게 한다. `stopped=false` 이므로 새 동작은 계속 받을 수 있다.
+     */
+    fun cancelRunning(): Long = generation.incrementAndGet()
+
     /** 폰 스위치의 ON 에서만 호출. */
     fun rearm(onPhoneSwitch: Boolean) {
         if (!onPhoneSwitch) return

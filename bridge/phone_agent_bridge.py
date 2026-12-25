@@ -31,6 +31,7 @@ import socket
 import ssl
 import stat
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -85,6 +86,20 @@ def is_valid_phone_token(token: str) -> bool:
 
 def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_valid_rpc_id(value: Any) -> bool:
+    """JSON-RPC id 형식 — 비지 않은 문자열 1~128자(Protocol.parseRequestDetailed 와 같은 규칙)."""
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= 128
+
+
+def windows_acl_tighten_command(path: Path, username: str) -> List[str]:
+    """Windows 에서 상태 파일 ACL 을 현재 사용자만으로 좁히는 icacls 명령(argv) — 순수 함수(테스트 대상).
+
+    Windows 의 os.chmod 는 읽기전용 속성만 바꿔서 POSIX 0600 이 의미가 없다(실측: 0600 chmod 후에도 st_mode 0o666).
+    icacls /inheritance:r /grant:r "<user>:F" → 실측 출력이 `<PC>\\<user>:(F)` 한 줄만 남는다.
+    """
+    return ["icacls", str(path), "/inheritance:r", "/grant:r", f"{username}:F"]
 
 
 def new_local_token() -> str:
@@ -390,10 +405,18 @@ class BridgeCore:
         return 202, {"jsonrpc": "2.0", "id": command_id, "result": {"accepted": True, "seq": seq, "command_id": command_id}}
 
     # ---- 폰 응답 대기(로컬 API `wait_seconds` — 타임아웃하면 result_unknown)
-    def begin_wait(self, command_id: str, loop: asyncio.AbstractEventLoop) -> asyncio.Future:
-        """폰 응답을 기다릴 Future 를 등록한다. 반드시 `submit_command` 전에 불러야 경합이 없다."""
+    def begin_wait(self, command_id: str, loop: asyncio.AbstractEventLoop) -> Optional[asyncio.Future]:
+        """폰 응답을 기다릴 Future 를 등록한다. 반드시 `submit_command` 전에 불러야 경합이 없다.
+
+        같은 command_id 로 이미 대기 중이면 None — 새 Future 로 덮어쓰면 먼저 온 대기자가
+        영원히 응답을 못 받고 cancel_wait 이 나중 대기자를 지워 버리는 문제가 있었다(v0.1.4 후속).
+        """
+        key = str(command_id)
+        prev = self._pending.get(key)
+        if prev is not None and not prev.done():
+            return None
         fut = loop.create_future()
-        self._pending[str(command_id)] = fut
+        self._pending[key] = fut
         return fut
 
     def cancel_wait(self, command_id: str) -> None:
@@ -425,6 +448,21 @@ def _chmod_600(path: Path) -> None:
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
     except Exception:
         pass
+    if os.name == "nt":
+        # Windows: POSIX 모드 비트가 합성값(0o666)이라 chmod 가 소용없다 → icacls 로 ACL 을 현재 사용자만 남긴다.
+        # 경로당 한 번만 시도(감사 로그 append 때마다 icacls 를 부르지 않는다).
+        key = str(path)
+        if key not in _WINDOWS_ACL_TIGHTENED:
+            user = os.environ.get("USERNAME", "")
+            if user:
+                try:
+                    subprocess.run(windows_acl_tighten_command(path, user), capture_output=True, timeout=15)
+                    _WINDOWS_ACL_TIGHTENED.add(key)
+                except Exception:
+                    pass
+
+
+_WINDOWS_ACL_TIGHTENED: set = set()
 
 
 # ------------------------------------------------------------------ TLS 인증서(자체 서명 · DNS SAN 하나만)
@@ -531,27 +569,29 @@ class MinimalWebSocket:
         await self.writer.drain()
 
     async def _read_frame(self) -> Tuple[int, bytes]:
+        # 헤더·길이·마스크·페이로드 어느 지점에서든 연결이 끊기면 WebSocketClosed 로 통일한다(v0.1.4 후속 —
+        # 이전에는 헤더 첫 2바이트만 감싸고 나머지 readexactly 는 IncompleteReadError 가 그대로 올라갔다).
         try:
             head = await self.reader.readexactly(2)
+            b1, b2 = head[0], head[1]
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack(">H", await self.reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", await self.reader.readexactly(8))[0]
+            if length > MAX_FRAME_BYTES:
+                await self.close(1009, "frame_too_large")
+                raise WebSocketClosed("frame too large")
+            mask = await self.reader.readexactly(4) if masked else b"\x00\x00\x00\x00"
+            data = bytearray(await self.reader.readexactly(length))
+            if masked:
+                for i in range(length):
+                    data[i] ^= mask[i % 4]
+            return opcode, bytes(data)
         except (asyncio.IncompleteReadError, ConnectionError) as exc:
             raise WebSocketClosed(str(exc))
-        b1, b2 = head[0], head[1]
-        opcode = b1 & 0x0F
-        masked = bool(b2 & 0x80)
-        length = b2 & 0x7F
-        if length == 126:
-            length = struct.unpack(">H", await self.reader.readexactly(2))[0]
-        elif length == 127:
-            length = struct.unpack(">Q", await self.reader.readexactly(8))[0]
-        if length > MAX_FRAME_BYTES:
-            await self.close(1009, "frame_too_large")
-            raise WebSocketClosed("frame too large")
-        mask = await self.reader.readexactly(4) if masked else b"\x00\x00\x00\x00"
-        data = bytearray(await self.reader.readexactly(length))
-        if masked:
-            for i in range(length):
-                data[i] ^= mask[i % 4]
-        return opcode, bytes(data)
 
     @staticmethod
     def _encode_frame(opcode: int, payload: bytes) -> bytes:
@@ -704,6 +744,10 @@ class BridgeServer:
                 await ws.close(4001, "bad_hello"); return
             if not isinstance(msg, dict) or msg.get("method") != "hello":
                 await ws.close(4001, "hello_required"); return
+            hello_id = msg.get("id")
+            if not is_valid_rpc_id(hello_id):
+                # 응답 id 를 그대로 돌려줘야 폰(HelloAck: id == "hello-1")이 인증 성공을 알아본다 — 없으면 4001 로 끊는다.
+                await ws.close(4001, "bad_hello"); return
             params = msg.get("params") or {}
             if not isinstance(params, dict):
                 await ws.close(4001, "bad_hello"); return
@@ -716,17 +760,20 @@ class BridgeServer:
                 if not ok:
                     await ws.close(4001, reason); return
 
-            async def sender(text: str) -> None:
-                await ws.send_text(text)
+            def sender_task(text: str) -> None:
+                # 닫힌 소켓이면 예외를 올린다 → submit_command 가 502 send_failed · 세션 종료로 처리한다(v0.1.4 후속).
+                if ws.closed:
+                    raise ConnectionError("websocket closed")
+                asyncio.create_task(ws.send_text(text))
 
             # 같은 기기 재연결: 옛 세션 생존 확인(≤2초) — 여기서는 옛 last_seen 기준으로 판단
-            ok, reason = self.core.register_session(token, device, lambda t: asyncio.create_task(ws.send_text(t)))
+            ok, reason = self.core.register_session(token, device, sender_task)
             if not ok:
                 await ws.close(4001, reason)
                 return
             session = self.core.session
             session.ws = ws  # type: ignore[attr-defined]
-            await ws.send_text(json.dumps(rpc_ok(msg.get("id", "hello"), result_object(True, True, "authenticated"))))
+            await ws.send_text(json.dumps(rpc_ok(hello_id, result_object(True, True, "authenticated"))))
 
             # 폰 → 브리지 응답을 로컬 API 대기자에게 전달
             while True:
@@ -815,6 +862,9 @@ class BridgeServer:
                 wait_seconds = min(float(wait_seconds), MAX_WAIT_SECONDS)
                 command_id = raw_id or uuid.uuid4().hex
                 fut = self.core.begin_wait(command_id, asyncio.get_running_loop()) if wait_seconds > 0 else None
+                if wait_seconds > 0 and fut is None:
+                    await self._respond(writer, 409, rpc_error(command_id, -32600, "duplicate_id"))
+                    return
                 status, res = self.core.submit_command(
                     name, params or {}, req_id=command_id, expires_at_ms=payload.get("expiresAtMs"),
                 )
@@ -844,7 +894,7 @@ class BridgeServer:
     @staticmethod
     async def _respond(writer: asyncio.StreamWriter, status: int, obj: Dict[str, Any]) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}.get(status, "OK")
+        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}.get(status, "OK")
         head = (
             f"HTTP/1.1 {status} {reason}\r\n"
             "Content-Type: application/json; charset=utf-8\r\n"

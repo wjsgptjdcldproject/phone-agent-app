@@ -20,7 +20,6 @@ import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AgentStateMachine
 import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
-import com.chunbong.phoneagent.core.CommandEnvelope
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
@@ -106,10 +105,7 @@ class AgentController(private val context: Context) {
     private var wss: ReverseWssClient? = null
     private var wssConfigKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var wssConnectedOnce = false
-    private var pendingConfirmEnvelope: CommandEnvelope? = null
     private var pendingConfirmAction: PreparedAction? = null
-    private var pendingConfirmChallengeId: String? = null
     @Volatile
     private var lastForegroundPackage: String? = null
 
@@ -123,7 +119,8 @@ class AgentController(private val context: Context) {
         scope.launch {
             while (isActive) {
                 delay(IDLE_CHECK_INTERVAL_MS)
-                if (stateMachine.isIdleTimeoutDue()) {
+                // 설정 「자동 OFF」(5/15/30/60분)를 실제로 적용한다(v0.1.4 후속 — 이전엔 상수 15분만 썼다).
+                if (stateMachine.isIdleTimeoutDue(idleMs = settingsStore.get().autoOffMs)) {
                     stateMachine.onEvent(AgentEvent.IDLE_TIMEOUT)
                     teardownSession()
                     settingsStore.update { it.copy(agentOn = false) }
@@ -171,6 +168,8 @@ class AgentController(private val context: Context) {
             killSwitch = killSwitch,
             auditLog = auditLog,
             emit = { event -> onActionEvent(event) },
+            // 설정 「감사 로그 기록」 토글을 실제로 적용한다(v0.1.4 후속 — 이전에는 꺼도 계속 기록했다).
+            auditEnabled = { settingsStore.get().auditLogEnabled },
         )
         // 서비스가 새로 연결되면 상태는 OFF 로 시작(폰 ON 스위치를 눌러야 재무장).
         notifyState()
@@ -243,7 +242,6 @@ class AgentController(private val context: Context) {
         disconnectWss()
         AgentForegroundService.stop(context)
         approvalGate.invalidate()
-        pendingConfirmEnvelope = null
         pendingConfirmAction = null
     }
 
@@ -264,7 +262,6 @@ class AgentController(private val context: Context) {
                 onState = { st ->
                     scope.launch {
                         if (st == ReverseWssClient.LinkState.AUTHENTICATED) {
-                            wssConnectedOnce = true
                             // 새 세션 — 순번·명령 ID 리플레이 가드를 초기화한다.
                             replayGuard.reset()
                             // 1회용 페어 코드는 브리지가 소비했다 — 폰에서도 지운다.
@@ -311,7 +308,6 @@ class AgentController(private val context: Context) {
         killSwitch.stop()
         stateMachine.onEvent(AgentEvent.STOP)
         approvalGate.invalidate()
-        pendingConfirmEnvelope = null
         glass?.hide()
         stopWindow?.hide()
         disconnectWss()
@@ -382,7 +378,6 @@ class AgentController(private val context: Context) {
     private fun onScreenOff() {
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
-        pendingConfirmEnvelope = null
         glass?.hide()
         island?.hideImmediately()
         stopWindow?.hide()
@@ -497,9 +492,7 @@ class AgentController(private val context: Context) {
         stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
         island?.finishConfirm()
         val action = pendingConfirmAction
-        pendingConfirmEnvelope = null
         pendingConfirmAction = null
-        pendingConfirmChallengeId = null
         if (action != null) {
             scope.launch {
                 val resp = runExternalAction(action)
@@ -512,7 +505,6 @@ class AgentController(private val context: Context) {
 
     fun cancelConfirm() {
         approvalGate.invalidate()
-        pendingConfirmEnvelope = null
         pendingConfirmAction = null
         island?.finishConfirm()
         if (state == AgentState.CONFIRM) {
@@ -557,9 +549,25 @@ class AgentController(private val context: Context) {
         }
         val response = runCatching { handleRequest(request) }.getOrElse { t ->
             Log.w(TAG, "request failed", t)
+            recoverAfterInternalError()
             Protocol.error(request.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
         }
         wss?.send(Protocol.encodeResponse(response))
+    }
+
+    /**
+     * 요청 처리 중 예상 밖 예외(오버레이 addView 실패 등)가 나면 상태기계가 PREVIEW/ACTING/VERIFYING/CONFIRM 에
+     * 갇혀 이후 명령이 전부 busy 로 거부되는 일이 생긴다 → 진행 세대만 무효화하고 BLOCKED 로 ARMED 복귀한다.
+     * STOP(KillSwitch.stopped)은 세우지 않는다 — 일시적 오류로 폰 재무장을 요구하지 않기 위해서다.
+     */
+    private fun recoverAfterInternalError() {
+        killSwitch.cancelRunning()
+        approvalGate.invalidate()
+        pendingConfirmAction = null
+        stateMachine.onEvent(AgentEvent.BLOCKED)
+        glass?.hide()
+        island?.hideImmediately()
+        notifyState()
     }
 
     private suspend fun handleRequest(req: RpcRequest): RpcResponse {
@@ -588,17 +596,6 @@ class AgentController(private val context: Context) {
         if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
 
         return dispatchCommand(req, svc, confirmed = false)
-    }
-
-    /** CONFIRM 승인 뒤 다시 들어오는 경로 — 민감 게이트를 다시 통과시키지 않는다(이미 폰에서 확인). */
-    private suspend fun dispatchConfirmed(envelope: CommandEnvelope) {
-        val svc = service ?: return
-        val req = RpcRequest(id = envelope.commandId, method = envelope.method, params = envelope.params)
-        if (state != AgentState.ARMED) return
-        val response = runCatching { dispatchCommand(req, svc, confirmed = true) }.getOrElse {
-            Protocol.error(req.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
-        }
-        wss?.send(Protocol.encodeResponse(response))
     }
 
     private suspend fun dispatchCommand(req: RpcRequest, svc: AgentAccessibilityService, confirmed: Boolean): RpcResponse {
@@ -776,16 +773,14 @@ class AgentController(private val context: Context) {
             else -> false
         }
         if (sensitive && !confirmed) {
-            val challenge = approvalGate.request(
+            approvalGate.request(
                 commandId = id,
                 targetPackage = prepared.targetPackage,
                 actionKind = prepared.kind,
                 paramsHash = "${prepared.x},${prepared.y},${prepared.kind.key}".hashCode().toString(),
                 screenFingerprint = currentScreenFingerprint(),
             )
-            pendingConfirmEnvelope = null
             pendingConfirmAction = prepared
-            pendingConfirmChallengeId = challenge.id
             stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
             stateMachine.onEvent(AgentEvent.NEED_CONFIRM)
             onActionEvent(ActionEvent(ActionPhase.CONFIRM_REQUIRED, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, StopReason.CONFIRM_NEEDED, id))
@@ -797,7 +792,7 @@ class AgentController(private val context: Context) {
         return executed
     }
 
-    /** executor 파이프라인 실행 + CONFIRM 뒤 재실행을 위한 봉투 보관. */
+    /** executor 파이프라인 실행. CONFIRM 승인 뒤 재실행은 [approveConfirm] 이 보관한 [pendingConfirmAction] 으로 부른다. */
     private suspend fun runExternalAction(prepared: PreparedAction): RpcResponse? {
         val svc = service ?: return null
         val exec = executor ?: return null
@@ -808,9 +803,6 @@ class AgentController(private val context: Context) {
         val generation = killSwitch.beginAction() ?: return Protocol.errorFor(StopReason.STOPPED_BY_USER, prepared.commandId)
         val planner = svc.stopSnapPlanner()
         val stopWin = stopWindow
-
-        // CONFIRM 승인 뒤 재실행을 위해 봉투 보관(원격 재전송 아님)
-        pendingConfirmEnvelope = CommandEnvelope(prepared.commandId, 0L, 0L, "replay", JsonObject(emptyMap()))
 
         val result = exec.run(
             action = prepared,
@@ -876,9 +868,6 @@ class AgentController(private val context: Context) {
             put("error", JsonPrimitive(result.error))
             put("elapsed_ms", JsonPrimitive(prepared.durationMs))
         }
-        if (result.ok) {
-            pendingConfirmEnvelope = null
-        }
         return Protocol.ok(prepared.commandId, payload)
     }
 
@@ -912,7 +901,7 @@ class AgentController(private val context: Context) {
         val sw = stopWindow
         val isl = island
         val willExpand = isl != null && isl.willAutoExpand(event)
-        if (willExpand && planner != null && sw != null && isl != null && sw.isShowing) {
+        if (willExpand && planner != null && sw != null && sw.isShowing) {
             val density = service?.lastGeometry?.density ?: 1f
             when (val d = isl.planStopForCardExpansion(planner, sw.position, CARD_PREDICTED_ROWS, Guardrails.STOP_BUFFER_DP * density)) {
                 is SnapDecision.MoveTo -> sw.moveTo(d.position, d.animateMs)

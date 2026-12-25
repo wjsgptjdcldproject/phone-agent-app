@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
+import subprocess
 import sys
 import time
 import urllib.error
@@ -79,14 +81,76 @@ def default_token_path() -> Path:
     return Path.home() / ".config" / "phone-agent-bridge" / "local_token"
 
 
+# ---- 토큰 파일 권한 — POSIX 0600 / Windows ACL(icacls) ------------------------------------
+# icacls 한 줄 예시(실측 DESKTOP-PN4EJCQ · 2026-12-25):
+#   C:\Users\wjsgp\AppData\Local\phone-agent-bridge\local_token NT AUTHORITY\SYSTEM:(I)(F)
+#                                                                  BUILTIN\Administrators:(I)(F)
+#                                                                  DESKTOP-PN4EJCQ\wjsgp:(I)(F)
+_ACL_ENTRY_RE = re.compile(
+    r"((?:NT AUTHORITY|[A-Za-z0-9_.\-]+)\\[^\s:()]+|[A-Za-z0-9_.\-]+):((?:\([A-Za-z, ]+\))+)",
+    re.IGNORECASE,
+)
+_WINDOWS_PRIVATE_ACCOUNTS = {
+    "system", "nt authority\\system", "administrators", "builtin\\administrators",
+}
+
+
+def parse_icacls_entries(output: str) -> Sequence[Tuple[str, str]]:
+    """icacls 출력에서 (계정, 권한플래그) 목록을 뽑는다 — 순수 함수(테스트 대상).
+    경로·머리말·"처리한 파일" 요약 줄은 `계정:(...)` 패턴이 아니므로 무시된다."""
+    return [(m.group(1), m.group(2)) for m in _ACL_ENTRY_RE.finditer(output or "")]
+
+
+def windows_acl_is_private(entries: Sequence[Tuple[str, str]], username: str) -> bool:
+    """DACL 이 현재 사용자·SYSTEM·Administrators 뿐인가 — 순수 함수(테스트 대상 · fail-closed).
+    · 계정은 `<도메인|컴퓨터>\\<user>` 또는 `user` — 실측상 USERDOMAIN 은 WORKGROUP 이라 접두사로 판단하지 않는다.
+    · ACE 가 하나도 없거나 파싱 실패·다른 계정(Everyone·Users·Authenticated Users 등)이 있으면 False.
+    """
+    user = (username or "").strip().lower()
+    if not user or not entries:
+        return False
+    for account, _perms in entries:
+        a = account.strip().lower()
+        if a in _WINDOWS_PRIVATE_ACCOUNTS:
+            continue
+        if a == user or a.endswith("\\" + user):
+            continue
+        return False
+    return True
+
+
+def read_windows_acl(path: Path) -> str:
+    """icacls 로 파일 DACL 출력을 읽는다. 실패하면 빈 문자열(→ windows_acl_is_private False = 거부)."""
+    try:
+        r = subprocess.run(["icacls", str(path)], capture_output=True, timeout=15)
+    except Exception:
+        return ""
+    return (r.stdout or b"").decode("utf-8", errors="replace")
+
+
 def read_local_token(path: Path) -> str:
-    """로컬 토큰 읽기 — 파일은 소유자 전용(0600)이어야 한다. 아니면 거부."""
+    """로컬 토큰 읽기 — 소유자 전용이어야 한다. 아니면 거부.
+
+    · POSIX: 파일 모드 0600 (group/other 비트 0).
+    · Windows(v0.1.4 후속): `os.chmod` 는 읽기전용 속성만 바꿔 실측 st_mode 가 0o666 그대로다 →
+      POSIX 모드 검사를 쓰면 항상 거부되므로, 대신 icacls DACL 이 현재 사용자·SYSTEM·Administrators 뿐인지 본다(fail-closed).
+      브리지가 파일을 만들 때 icacls /inheritance:r /grant:r "<user>:F" 로 좁히고, 사용자 프로필(%LOCALAPPDATA%) 아래
+      기본 상속 ACL 도 실측상 같은 세 계정만 갖는다.
+    """
     p = Path(path)
     if not p.exists():
         raise ExecError(f"local token not found: {p}")
-    mode = stat.S_IMODE(p.stat().st_mode)
-    if mode & 0o077:
-        raise ExecError(f"local token permissions too open: {oct(mode)} (must be owner-only 0600)")
+    if os.name == "nt":
+        entries = parse_icacls_entries(read_windows_acl(p))
+        if not windows_acl_is_private(entries, os.environ.get("USERNAME", "")):
+            raise ExecError(
+                "local token ACL too open on Windows: only current user / SYSTEM / Administrators may have access "
+                f"(icacls '{p}' /inheritance:r /grant:r \"%USERNAME%\":F)"
+            )
+    else:
+        mode = stat.S_IMODE(p.stat().st_mode)
+        if mode & 0o077:
+            raise ExecError(f"local token permissions too open: {oct(mode)} (must be owner-only 0600)")
     token = p.read_text(encoding="utf-8").strip()
     if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
         raise ExecError("local token format invalid (expected 64 hex chars / 256bit)")

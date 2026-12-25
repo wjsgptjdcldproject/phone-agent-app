@@ -53,6 +53,7 @@
 - `KeystoreVault`: AndroidKeyStore AES-256-GCM. 설정(허용 목록·지문·호스트) · 테마 · 페어 토큰 저장에 사용.
 - `allowBackup=false`, `dataExtractionRules` 로 백업·기기 이전 제외.
 - 평문 HTTP 금지(`usesCleartextTraffic=false`, `network_security_config.xml`).
+- **PC 브리지·실행기 토큰 파일 권한(2026-12-25 후속)**: POSIX 는 0600. Windows 는 `os.chmod` 가 읽기전용 속성만 바꿔 모드 비트가 0o666 그대로라(POSIX 검사만 쓰면 항상 거부) 브리지 `_chmod_600` 이 `icacls /inheritance:r /grant:r "<user>:F"` 로 ACL 을 좁히고, 실행기는 `icacls` DACL 이 현재 사용자·SYSTEM·Administrators 뿐인지 본다(아니면 거부 · fail-closed). `%LOCALAPPDATA%` 아래 기본 상속 ACL 도 같은 세 계정만 갖는 것을 DESKTOP-PN4EJCQ 에서 실측했다. `C:\pickle-work` 같은 공유 루트 아래 토큰은 Users/Authenticated Users 가 들어 있어 거부된다 — 상태 폴더는 반드시 사용자 프로파일 안에 둔다.
 
 ## 7. 남은 위험·`[미확인]`
 

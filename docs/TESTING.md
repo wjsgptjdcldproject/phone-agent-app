@@ -1,5 +1,32 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.4 후속 — 정밀 검수·보강 (2026-12-25 저녁 · main 커밋 · **미배포** — v0.1.5 빌드 없음)
+
+`main` 의 v0.1.4(`b900040`/`877905c`) 위에 실기기 없이 할 수 있는 전수 검수에서 찾은 결함·테스트 공백을 보강했다. 치명 결함이 아니어서 **새 태그·Release·`/phone-agent/` 재배포는 하지 않았다** — 라이브 `/phone-agent/` 는 v0.1.4 그대로이며 아래 변경은 다음 릴리스에 포함된다. 감사 보고서: `work/phone-agent-audit-2026-12-25-eve/AUDIT_REPORT.md`.
+
+### 보강 내역
+- **설정 「자동 OFF」(5/15/30/60분) 미적용 결함**: `AgentStateMachine.isIdleTimeoutDue` 가 상수 15분(`Guardrails.AUTO_OFF_IDLE_MS`)만 쓰고 `AppSettings.autoOffMinutes` 를 무시했다 → `idleMs` 파라미터 추가, `AgentController` 가 `settingsStore.get().autoOffMs` 를 넘긴다. 테스트 `AgentStateMachineTest.idleTimeoutUsesConfiguredWindowFromSettings`.
+- **설정 「감사 로그 기록」 토글 미적용 결함**: `ActionExecutor` 가 토글과 무관하게 항상 감사 파일에 기록했다 → `auditEnabled: () -> Boolean` 주입(컨트롤러가 `settings.auditLogEnabled` 연결), false 면 쓰지 않는다. 테스트 `ActionExecutorTest`(신규 3: auditDisabledByToggleWritesNoFile · auditEnabledWritesWhitelistedEntry · stoppedGenerationNeverExecutesGesture).
+- **요청 처리 중 예외 시 상태 고착**: `handleFrame` 이 `handleRequest` 예외를 잡아 INTERNAL_ERROR 만 돌려주고 상태기계를 되돌리지 않아 PREVIEW/ACTING/VERIFYING/CONFIRM 에 갇히면 이후 명령이 전부 busy 로 거부됐다 → `KillSwitch.cancelRunning()`(STOP 은 아님 — 세대만 올림) + `recoverAfterInternalError()`(승인 폐기 · BLOCKED 로 ARMED 복귀 · 유리판/아일랜드 정리). 테스트 `SecurityModelsTest.cancelRunningInvalidatesInFlightGenerationWithoutStopping`.
+- **자동 온보딩 — pause 없이 끝나는 권한 결과 콜백**: 2회 거부('다시 묻지 않음') 등으로 대화상자 없이 곧바로 거부 콜백이 오면 `onPause/onResume` 이 없어 다음 단계로 넘어가지 않던 구멍 → 권한 결과 콜백에서도 `stepTick += 1`.
+- **정리**: 미사용 `authSentAt` · `wssConnectedOnce` · `pendingConfirmEnvelope`/`dispatchConfirmed`/`pendingConfirmChallengeId` 제거, `onActionEvent` 의 중복 null 검사 제거.
+- **브리지**: hello 프레임에 유효한 `id`(비지 않은 문자열 ≤128) 요구 — 없으면 close 4001 `bad_hello`(이전엔 응답 id 가 `"hello"`/null 이 되어 폰 `HelloAck` 이 인증을 못 알아봄) · 닫힌 소켓에 보내면 502 `send_failed` 로 세션 종료 · 같은 `id` 로 이미 `wait_seconds` 대기 중이면 409 `duplicate_id`(`begin_wait` 덮어쓰기 방지) · WS 프레임의 길이·마스크·페이로드 읽기 실패를 모두 `WebSocketClosed` 로 통일 · Windows 에서 `_chmod_600` 이 `icacls /inheritance:r /grant:r "<user>:F"` 로 ACL 을 좁힌다.
+- **실행기(Windows 토큰 권한)**: Windows 의 `os.chmod` 는 읽기전용 속성만 바꿔 실측상 `st_mode` 가 0o666 그대로 → 기존 POSIX 모드 검사(0600)로는 **Windows 에서 항상 거부**됐다. `os.name == "nt"` 면 `icacls` DACL(현재 사용자·SYSTEM·Administrators 만)을 검사하고 아니면 거부(fail-closed). 실측: DESKTOP-PN4EJCQ(`wjsgp`) Python 3.14.7 — `%LOCALAPPDATA%` 기본 상속 ACL 통과 · `C:\pickle-work`(Users/Authenticated Users 포함) 거부 · `_chmod_600` 후 `DESKTOP-PN4EJCQ\wjsgp:(F)` 한 줄 → 통과. 기록 `work/phone-agent-audit-2026-12-25-eve/logs/win_acl_probe_out.txt`.
+
+### v0.1.4 후속 검증 결과 (2026-12-25 저녁)
+
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **173 tests, 0 failed, 0 skipped** (v0.1.4 168 + 5) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 42 |
+| `python3 -m unittest discover -s bridge/tests` | **31 tests OK** (18 + 13: Hardening 4 · 실제 HTTP API 6 · WS 흐름 3) |
+| `python3 -m unittest discover -s exec/tests` | **12 tests OK** (9 + 3 Windows ACL) |
+| `python3 scripts/verify_blocked_config.py` | OK — 차단 42 · 하드 8 · 키워드 14 |
+| `python3 scripts/validate_workflows.py --dir .github/workflows` | OK — 워크플로 2개 · 액션 커밋 SHA 고정 |
+| Windows 실측(exec ACL + bridge icacls) | `logs/win_acl_probe_out.txt` 4/4 기대대로 |
+
+> 실기기 검증은 여전히 SM_S928N 오프라인으로 미실시 — 재연결 시 `work/phone-agent-audit-2026-12-25-eve/run_s928n_reconnect_qa.py`(1명령).
+
 ## v0.1.4 — 보강·검증·서명 배포 (2026-12-25 · 실기기 없이 가능한 단계)
 
 ### v0.1.4 코드 변경 (결함 수정 + 테스트)·versionCode 5 · versionName 0.1.4

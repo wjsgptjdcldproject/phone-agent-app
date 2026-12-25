@@ -5,6 +5,7 @@
 import asyncio
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -309,6 +310,352 @@ class BridgePureFunctionsTest(unittest.TestCase):
     def test_websocket_accept_key_rfc6455_example(self):
         # RFC 6455 예제: "dGhlIHNhbXBsZSBub25jZQ==" → "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         self.assertEqual("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", bridge.MinimalWebSocket.accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
+
+
+class BridgeHardeningTest(unittest.TestCase):
+    """v0.1.4 후속 — id 형식·중복 대기·잘린 WebSocket 프레임·Windows ACL 명령."""
+
+    def test_rpc_id_must_be_non_blank_string_within_128(self):
+        self.assertTrue(bridge.is_valid_rpc_id("hello-1"))
+        self.assertTrue(bridge.is_valid_rpc_id("c" * 128))
+        for bad in (None, "", "   ", 1, [], {}, "c" * 129):
+            self.assertFalse(bridge.is_valid_rpc_id(bad), repr(bad))
+
+    def test_windows_tighten_command_uses_icacls_inheritance_remove(self):
+        cmd = bridge.windows_acl_tighten_command(Path(r"C:\Users\wjsgp\AppData\Local\phone-agent-bridge\local_token"), "wjsgp")
+        self.assertEqual("icacls", cmd[0])
+        self.assertIn("/inheritance:r", cmd)
+        self.assertIn("/grant:r", cmd)
+        self.assertEqual("wjsgp:F", cmd[-1])
+
+    def test_truncated_websocket_frame_ends_recv_text_instead_of_raising(self):
+        async def run():
+            # 헤더는 텍스트 5바이트라고 하는데 2바이트만 오고 EOF → IncompleteReadError 가 새면 recv_text 가 터졌다
+            reader = asyncio.StreamReader()
+            reader.feed_data(bytes([0x81, 0x05]) + b"ab")
+            reader.feed_eof()
+
+            class DummyWriter:
+                def write(self, data):
+                    pass
+
+                async def drain(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            ws = bridge.MinimalWebSocket(reader, DummyWriter())
+            self.assertIsNone(await ws.recv_text(timeout=1.0))
+
+            # 정상 프레임은 그대로 읽는다(회귀 확인)
+            reader2 = asyncio.StreamReader()
+            reader2.feed_data(bytes([0x81, 0x02]) + b"hi")
+            reader2.feed_eof()
+            ws2 = bridge.MinimalWebSocket(reader2, DummyWriter())
+            self.assertEqual("hi", await ws2.recv_text(timeout=1.0))
+
+        asyncio.run(run())
+
+    def test_begin_wait_rejects_duplicate_command_id(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                core = bridge.BridgeCore(Path(tmp), clock=FakeClock())
+                loop = asyncio.get_running_loop()
+                f1 = core.begin_wait("dup-1", loop)
+                self.assertIsNotNone(f1)
+                self.assertIsNone(core.begin_wait("dup-1", loop))  # 덮어쓰지 않는다
+                self.assertIs(core._pending["dup-1"], f1)
+                core.cancel_wait("dup-1")
+                self.assertIsNotNone(core.begin_wait("dup-1", loop))  # 해제 후에는 다시 가능
+
+        asyncio.run(run())
+
+
+class BridgeHttpApiTest(unittest.IsolatedAsyncioTestCase):
+    """로컬 API(127.0.0.1) 실제 HTTP — 토큰·터널 헤더·1MiB 상한·오류 응답·wait/504.
+
+    기존 테스트는 BridgeCore 정책만 봤고 `_handle_http` 경로(본문 상한·JSON-RPC 400·wait_seconds)는 공백이었다.
+    """
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _raw(self, head: str, body: bytes = b"") -> tuple:
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        writer.write(head.encode("ascii") + b"\r\n\r\n" + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        status = int(head_b.split(b" ")[1])
+        return status, json.loads(payload.decode("utf-8"))
+
+    async def http(self, method: str, path: str, token=None, body: bytes = b"", extra=None):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        for k, v in (extra or {}).items():
+            headers.append(f"{k}: {v}")
+        return await self._raw(f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers), body)
+
+    def _pair_and_connect(self, sent):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "cd" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("cd" * 32, "Galaxy", sent.append)
+        self.assertTrue(ok, reason)
+
+    async def test_http_requires_loopback_token_and_no_tunnel_headers(self):
+        # 토큰 없음 · 틀린 토큰 · 터널 헤더 → 403
+        for kwargs in (
+            dict(token=None),
+            dict(token="0" * 64),
+            dict(token=self.token, extra={"CF-Connecting-IP": "203.0.113.5"}),
+            dict(token=self.token, extra={"cf-ray": "abc"}),
+        ):
+            status, body = await self.http("GET", "/status", **kwargs)
+            self.assertEqual(403, status, kwargs)
+            self.assertEqual("forbidden", body["error"])
+        status, body = await self.http("GET", "/status", token=self.token)
+        self.assertEqual(200, status)
+        self.assertFalse(body["connected"])
+        self.assertFalse(body["paired"])
+        self.assertEqual(4, self.core.rejected_requests)
+
+    async def test_http_body_over_one_mib_rejected(self):
+        # 헤더만 보내고 본문을 안 보내도 서버는 Content-Length 만 보고 400 — 상한 덕에 메모리를 잡지 않는다
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = (
+            "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"X-Phone-Agent-Token: {self.token}\r\nContent-Length: {1024 * 1024 + 1}\r\n\r\n"
+        )
+        writer.write(head.encode("ascii"))
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        self.assertIn(b" 400 ", raw.split(b"\r\n")[0])
+        self.assertIn(b"bad_content_length", raw)
+        self.assertEqual(0, self.core.forwarded_commands)
+
+    async def test_http_jsonrpc_format_errors(self):
+        # 잘못된 Content-Length · 깨진 JSON · 비객체 · 모르는 메서드 · params 비객체 · 잘못된 wait
+        status, body = await self._raw(
+            f"POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Phone-Agent-Token: {self.token}\r\nContent-Length: abc"
+        )
+        self.assertEqual(400, status)
+        self.assertEqual("bad_content_length", body["error"])
+
+        status, body = await self.http("POST", "/command", token=self.token, body=b"not json")
+        self.assertEqual((400, -32700), (status, body["error"]["code"]))
+        status, body = await self.http("POST", "/command", token=self.token, body=b"[1,2]")
+        self.assertEqual((400, -32600), (status, body["error"]["code"]))
+        status, body = await self.http("POST", "/command", token=self.token, body=json.dumps({"method": "shell"}).encode())
+        self.assertEqual((400, -32601), (status, body["error"]["code"]))
+        status, body = await self.http("POST", "/command", token=self.token, body=json.dumps({"method": "tap", "params": [1]}).encode())
+        self.assertEqual((400, -32602), (status, body["error"]["code"]))
+        status, body = await self.http("POST", "/command", token=self.token, body=json.dumps({"method": "tap", "wait_seconds": -1}).encode())
+        self.assertEqual((400, -32602), (status, body["error"]["code"]))
+        status, body = await self.http("POST", "/command", token=self.token, body=json.dumps({"method": "tap", "id": "  "}).encode())
+        self.assertEqual((400, -32600), (status, body["error"]["code"]))
+        # 404 경로
+        status, body = await self.http("GET", "/nope", token=self.token)
+        self.assertEqual((404, "not_found"), (status, body["error"]))
+        self.assertEqual(0, self.core.forwarded_commands)
+
+    async def test_http_command_without_phone_returns_503_no_queue(self):
+        body = json.dumps({"id": "cmd-503", "method": "tap", "params": {"x": 1, "y": 2}}).encode()
+        status, res = await self.http("POST", "/command", token=self.token, body=body)
+        self.assertEqual(503, status)
+        self.assertEqual("phone_not_connected", res["error"]["message"])
+        self.assertEqual(0, self.core.forwarded_commands)
+
+    async def test_http_wait_returns_phone_reply_and_rejects_duplicate_id(self):
+        sent = []
+        self._pair_and_connect(sent)
+        # 1) wait_seconds=2 로 보내고 폰 응답을 시늉한다 → 200 + 폰 응답 그대로
+        req = json.dumps({"id": "cmd-http-wait", "method": "tap", "params": {"x": 9, "y": 8}, "wait_seconds": 2}).encode()
+        task = asyncio.create_task(self.http("POST", "/command", token=self.token, body=req))
+        for _ in range(100):
+            if sent:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(1, len(sent))
+        envelope = json.loads(sent[0])
+        self.assertEqual("cmd-http-wait", envelope["id"])
+        reply = {"jsonrpc": "2.0", "id": "cmd-http-wait", "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+        self.assertTrue(self.core.deliver_phone_reply(reply))
+        status, res = await asyncio.wait_for(task, timeout=5)
+        self.assertEqual(200, status)
+        self.assertEqual("cmd-http-wait", res["id"])
+        self.assertTrue(res["result"]["ok"])
+        # 2) 같은 id 로 이미 대기 중이면 409 duplicate_id (덮어쓰지 않는다)
+        fut = self.core.begin_wait("dup-wait", asyncio.get_running_loop())
+        self.assertIsNotNone(fut)
+        dup = json.dumps({"id": "dup-wait", "method": "tap", "params": {}, "wait_seconds": 1}).encode()
+        status, res = await self.http("POST", "/command", token=self.token, body=dup)
+        self.assertEqual(409, status)
+        self.assertEqual("duplicate_id", res["error"]["message"])
+        self.assertIs(self.core._pending["dup-wait"], fut)
+        self.core.cancel_wait("dup-wait")
+
+    async def test_http_wait_timeout_returns_504_result_unknown(self):
+        sent = []
+        self._pair_and_connect(sent)
+        req = json.dumps({"id": "cmd-timeout", "method": "tap", "params": {}, "wait_seconds": 0.15}).encode()
+        status, res = await self.http("POST", "/command", token=self.token, body=req)
+        self.assertEqual(504, status)
+        self.assertEqual(bridge.RPC_ERR_RESULT_UNKNOWN, res["error"]["code"])
+        self.assertEqual("result_unknown", res["error"]["message"])
+        self.assertNotIn("cmd-timeout", self.core._pending)  # 대기 맵 정리
+        self.assertEqual(1, len(sent))  # 재전송 0
+
+
+class BridgeWebSocketFlowTest(unittest.IsolatedAsyncioTestCase):
+    """WSS 핸들러 실제 흐름(평문 스트림으로 대체) — hello 페어링·인증 응답 id·명령 봉투·폰 응답 전달."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        cert_path, key_path, _fp = bridge.ensure_self_signed_cert(Path(self.tmp.name) / "tls", bridge.BRIDGE_HOST)
+        self.server = bridge.BridgeServer(self.core, cert_path, key_path, "100.108.55.25", 0, 0)
+        self._orig_tailnet = bridge.is_tailnet_ipv4
+        bridge.is_tailnet_ipv4 = lambda ip: True  # 루프백에서도 핸들러를 태우기 위한 테스트 한정 대체
+        self.ws_srv = await asyncio.start_server(self.server._handle_ws, host="127.0.0.1", port=0)
+        self.port = self.ws_srv.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        bridge.is_tailnet_ipv4 = self._orig_tailnet
+        self.ws_srv.close()
+        await self.ws_srv.wait_closed()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _client_frame(text: str) -> bytes:
+        data = text.encode("utf-8")
+        mask = b"\x12\x34\x56\x78"
+        n = len(data)
+        if n < 126:
+            head = bytes([0x81, 0x80 | n])
+        elif n < 65536:
+            head = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
+        return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+    @staticmethod
+    async def _server_frame(reader) -> tuple:
+        head = await asyncio.wait_for(reader.readexactly(2), timeout=5)
+        opcode = head[0] & 0x0F
+        n = head[1] & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", await reader.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await reader.readexactly(8))[0]
+        payload = await reader.readexactly(n)
+        return opcode, payload
+
+    async def _connect(self):
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        writer.write(
+            b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        await writer.drain()
+        resp = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+        self.assertIn(b"101 Switching Protocols", resp)
+        return reader, writer
+
+    async def test_hello_pairs_device_authenticates_and_relays_reply(self):
+        code, _ = self.core.new_pair_code()
+        reader, writer = await self._connect()
+        try:
+            hello = {
+                "jsonrpc": "2.0", "id": "hello-1", "method": "hello",
+                "params": {"version": 1, "token": "ab" * 32, "device": "Galaxy", "code": code},
+            }
+            writer.write(self._client_frame(json.dumps(hello)))
+            await writer.drain()
+            opcode, payload = await self._server_frame(reader)
+            self.assertEqual(0x1, opcode)
+            ack = json.loads(payload.decode("utf-8"))
+            # 폰 HelloAck 이 알아보는 형식 — id == hello-1 · 성공 result(error 로 판단하지 않음)
+            self.assertEqual("hello-1", ack["id"])
+            self.assertTrue(ack["result"]["ok"])
+            self.assertIsNone(ack.get("error"))
+            self.assertTrue(self.core.pairing.token_hash)
+            # 페어링 완료 — 다음 연결부터 hello id 로 인증된다
+            # 명령 봉투 → 폰 응답 전달
+            fut = self.core.begin_wait("ws-cmd-1", asyncio.get_running_loop())
+            status, res = self.core.submit_command("tap", {"x": 1, "y": 2}, req_id="ws-cmd-1")
+            self.assertEqual(202, status)
+            opcode2, payload2 = await self._server_frame(reader)
+            self.assertEqual(0x1, opcode2)
+            env = json.loads(payload2.decode("utf-8"))
+            self.assertEqual("ws-cmd-1", env["id"])
+            self.assertEqual(1, env["params"]["_seq"])
+            self.assertEqual("ws-cmd-1", env["params"]["_command_id"])
+            self.assertIn("_expires_at_ms", env["params"])
+            reply = {"jsonrpc": "2.0", "id": "ws-cmd-1", "result": {"ok": True, "verified": True, "evidence": "gesture_completed", "error": ""}}
+            writer.write(self._client_frame(json.dumps(reply)))
+            await writer.drain()
+            got = await asyncio.wait_for(fut, timeout=5)
+            self.assertEqual("ws-cmd-1", got["id"])
+            self.assertTrue(got["result"]["ok"])
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_hello_without_id_is_closed_4001(self):
+        code, _ = self.core.new_pair_code()
+        reader, writer = await self._connect()
+        try:
+            hello = {"jsonrpc": "2.0", "method": "hello", "params": {"token": "ab" * 32, "device": "Galaxy", "code": code}}
+            writer.write(self._client_frame(json.dumps(hello)))
+            await writer.drain()
+            opcode, payload = await self._server_frame(reader)
+            self.assertEqual(0x8, opcode)  # close 프레임
+            self.assertEqual(4001, struct.unpack(">H", payload[:2])[0])
+            self.assertIsNone(self.core.session)
+            self.assertIsNone(self.core.pairing.token_hash)  # 페어링도 진행되지 않는다
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_command_when_phone_socket_closed_fails_send(self):
+        sent = []
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, _ = self.core.register_session("ab" * 32, "Galaxy", sent.append)
+        self.assertTrue(ok)
+        # 닫힌 소켓을 시늉하는 sender — submit_command 가 502 send_failed 로 처리하고 세션을 놓는다
+        class ClosedWs:
+            closed = True
+
+        ws = ClosedWs()
+
+        def sender_task(text):
+            if ws.closed:
+                raise ConnectionError("websocket closed")
+            sent.append(text)
+
+        self.core.session.sender = sender_task
+        status, body = self.core.submit_command("tap", {"x": 1, "y": 1}, req_id="closed-1")
+        self.assertEqual(502, status)
+        self.assertEqual(bridge.RPC_ERR_SEND_FAILED, body["error"]["code"])
+        self.assertFalse(self.core.session.alive)
 
 
 if __name__ == "__main__":

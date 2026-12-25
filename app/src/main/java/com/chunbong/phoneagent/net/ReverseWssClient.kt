@@ -56,7 +56,6 @@ class ReverseWssClient(
     private var authTimeoutTask: ScheduledFuture<*>? = null
     @Volatile
     private var awaitingHello: Boolean = false
-    private var authSentAt: Long = 0L
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .sslSocketFactory(pinnedSslSocketFactory(host, pinnedSha256), pinnedTrustManager(host, pinnedSha256))
@@ -143,7 +142,7 @@ class ReverseWssClient(
 
     /**
      * hello 응답 대기 상한(v0.1.4) — 브리지에 TCP가 붙어도 hello 응답이 안 오면
-     * 상태가 CONNECTING 에서 영원히 머물렀다(`authSentAt` 만 기록되고 쓰이지 않음).
+     * 상태가 CONNECTING 에서 영원히 머물렀다(이전에는 보내는 시각만 기록하고 쓰이지 않음).
      * 10초 안에 응답이 없으면 소켓을 끊고 백오프 재연결로 넘긴다.
      */
     private fun armAuthTimeout(webSocket: WebSocket) {
@@ -176,7 +175,6 @@ class ReverseWssClient(
                 pairCode = pairCodeProvider(),
             )
             val hello = RpcRequest(id = HELLO_ID, method = "hello", params = params)
-            authSentAt = System.currentTimeMillis()
             awaitingHello = true
             armAuthTimeout(webSocket)
             webSocket.send(Protocol.encodeRequest(hello))
