@@ -32,9 +32,23 @@
 | 검증 | 결과 |
 |---|---|
 | `./gradlew testDebugUnitTest` | **482 tests, 0 failed, 0 errors, 0 skipped** (75 XML · v0.2.0 463 + 19) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 79 |
 | `python3 -m unittest discover -s bridge/tests` | **72 tests OK** (v0.2.0 71 + 1) |
 | `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
 | `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 · 수정 0) |
+| 비밀값 스캔(커밋 `0ffc3ce` 30파일 1177+/113−) | `ghp_`·`github_pat_`·`BEGIN … PRIVATE KEY`·keystore 비밀번호 파일 **0건** · hs_err/APK/jks 커밋 0 |
+| `aapt` badging(CI 자산) | `package com.chunbong.phoneagent` · `versionCode 16` · `versionName 0.2.1` · `SYSTEM_ALERT_WINDOW` 없음 · 권한 추가 0 |
+| Actions | `build-phone-agent` run `51961711375` **success**(verify + release, attempt 1) · `android-build` `51961711248`(v0.2.1) success · `51961701661`(main `0ffc3ce`) success |
+| GitHub Release | `phone-agent-v0.2.1.apk` **4,519,751 B** · sha256 **`b8a16bd7f0c02052c18e9a8e03ef97b2b648d428292f7c3a123ff85aff1935c6`** (SHA256SUMS.txt · GitHub 자산 digest · gh release download sha256 전부 일치) · CI site-bundle artifact `17916658892` |
+| 서명 검증 | `apksigner verify --print-certs` → 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.2.0 과 동일 전용 키 · CI 자산·로컬 빌드 둘 다) |
+| 로컬 릴리스 빌드(검증용) | `assembleRelease` 성공 · 4,519,751 B · 같은 인증서 · sha256 `305c80023f3e9078c92306b437a9ad66ee0e5ca2a9e4f780ce5bbc7d6bc8da82` (**정본은 CI 자산 `b8a16bd7…35c6`**) |
+| `/phone-agent/` 배포 | deployment **`https://9a4def2c.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.2.1 · code 16 · released · tag v0.2.1 · sha256 b8a16bd7…35c6 · size 4,519,751` (파일 sha256 `11d587c6…baa4` = 번들) · `index.html` sha256 `e37ee646…90aa` (v0.2.1 안내 문단 추가) |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일(1.0.8) · `check_live_site.py` ok=25 mismatch=0 missing=1(`_headers` 기존과 동일) |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-233830` · `version.json.bak-20261226-233830` · `artifacts/index.html.before_v021` · `artifacts/version.json.before_v021` |
+| 실기기(SM_S928N · S9) | **비접촉** — adb 설치·조작 0건. 설치·검증 체크리스트는 보고서(`work/phone-agent-v021-release-2026-12-26/REPORT.md`) |
+| 터치 흔적 UX 미리보기 | `work/phone-agent-v021-release-2026-12-26/evidence/ux_touch_trace_strip.png` (정책 수치 그대로의 8프레임 시각화 — 실기기 렌더 아님) |
+
+> **릴리스 메모(로컬 Gradle OOM)**: 로컬 `assembleRelease` 1차가 R8 `minifyRelease` 중 네이티브 메모리 부족(`hs_err_pid41.log` — 4GB RAM·스왑 0)으로 중단됐고, `-Xmx720m -XX:MaxMetaspaceSize=260m -XX:ReservedCodeCacheSize=96m -Dorg.gradle.workers.max=1` 재시도에서 성공했다. **정본 자산은 CI 빌드**다.
 
 ## v0.2.0 — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 · QA B-1~B-5 (2026-12-26 · 서명 배포)
 

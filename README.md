@@ -15,7 +15,9 @@
 - **F4 (P1) app_map 전경 패키지 대조** — `tree` 응답에 `package`(실제 전경) 추가 · `HybridReadPolicy.hintMatchesForeground`/`resolveHint` · `bestMatch(hint, texts, foregroundPackage)` — 전경과 다른 앱의 힌트는 무시(fail-closed). 브리지는 `tree` 응답의 `package` 로 `ui_pkg` 를 보정(스트림 없이도 스테일 해소).
 - **F5 (P1) `if_none_match` rev 비교** — `handleScreenshot` 이 `readSemanticTree(fresh = true)` **전에** `revBefore`·`hashBefore` 를 캡처해 비교하고, rev 일치 시에는 직전 스크린샷의 의미 트리 다이제스트까지 같아야 `unchanged:true`(응답 `matched:"rev"|"frame_hash"`).
 - **✨ 터치 흔적 UX (혜성 님 확정)** — `TouchTracePolicy`: 전체 가시 **950ms(0.85~1.1초)** · 90ms 빠른 등장(easeOutBack) · 탭 순간 글래스 점 플래시(240ms) · **2중 글로우 리플 링**(`theme.rippleRings` 1~3 · `theme.rippleSpeedMs` 존중 360~520ms · 페이드아웃 전 종료) · 끝 300ms smoothstep 페이드아웃 · 60ms 뒤 창 제거. **실행 타임라인 불변**(고속 모드 리드 80ms · 재확인 40ms 그대로 — 실행과 시각 잔상 완전 분리). `CursorRenderer.drawTouchPointer`(방사형 액센트 글로우 + 글래스 코어 + 크리스프 링 + 플래시) · `drawGlowRing`(넓은 발광 언더레이 + 또렷한 링). 다음 터치가 오면 새 `showSeq` 로 이전 잔상을 갈아 끼운다.
-- **검증**: **482 Kotlin**(v0.2.0 463 + 19) · **72 브리지**(71 + 1) · **32 실행기** PASS · lintDebug Error 0 · validators OK · `SM_S928N`·`S9` **비접촉**(실기기 설치·검증 체크리스트는 보고서 §).
+- **검증**: **482 Kotlin**(v0.2.0 463 + 19) · **72 브리지**(71 + 1) · **32 실행기** PASS · lintDebug Error 0 / Warning 79 · validators OK · 로컬 `assembleRelease` 도 동일 크기·동일 인증서(검증용, sha256 `305c8002…da82`).
+- **릴리스**: 커밋 `0ffc3ce` · 태그 `v0.2.1` · `build-phone-agent` run `51961711375` success(verify + release, attempt 1) · `android-build` run `51961711248` success → GitHub Release `phone-agent-v0.2.1.apk` 4,519,751 B · sha256 `b8a16bd7f0c02052c18e9a8e03ef97b2b648d428292f7c3a123ff85aff1935c6` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.2.1 · code 16 · released` (deployment `9a4def2c.ai-chatroom-download.pages.dev` · 번들 sha256 `11d587c6…baa4` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 mismatch 0).
+- **실기기(SM_S928N · S9)**: **비접촉** — adb 설치·조작 0건. 실기기 설치·검증 체크리스트는 보고서(`work/phone-agent-v021-release-2026-12-26/REPORT.md`)에 첨부.
 
 ## v0.2.0 (2026-12-26) — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 수정 · 실기기 QA B-1~B-5 (versionCode 15)
 
