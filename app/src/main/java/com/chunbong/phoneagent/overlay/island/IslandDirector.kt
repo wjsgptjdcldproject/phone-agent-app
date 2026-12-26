@@ -48,6 +48,9 @@ class IslandDirector(
 
     /** 지금 대기 문구를 표시 중인가(false = 동작·결과 표시 중). */
     private var waitingMode: Boolean = false
+
+    /** v0.2.0 (B-3) — 지금 세션 명령 한 줄(대기 아님)을 보여 주고 있는가. 이때는 옛 ActionPhrases 진행 문구로 덮지 않는다. */
+    fun isShowingSessionCommand(): Boolean = isPersistent && !waitingMode
     private var persistentText: String = ""
 
     fun configure(config: IslandConfig) {

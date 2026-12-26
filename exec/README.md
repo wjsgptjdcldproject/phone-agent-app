@@ -25,6 +25,10 @@ python3 exec/phone_agent_exec.py --operation op-<operation_id>
 python3 -m unittest discover -s exec/tests -v   # 30 tests OK
 ```
 
+## v0.2.0 (2026-12-26) — 화면 이벤트 스트림 메서드 3종
+- `SUPPORTED_METHODS` + `stream_start`(min_interval_ms=… quiet_ms=… max_per_sec=…) · `stream_stop` · `stream_state` — 셸 금지 유지 · `VERIFY_REQUIRED_METHODS` 대상 아님.
+- `session_start fast_mode=true` 로 세션 토글 고속 모드 전달 가능. 테스트 30 → **32** (`StreamMethodTest` 2).
+
 ## v0.1.13 (2026-12-26) — 작업 세션 메서드 3종
 - `SUPPORTED_METHODS` + `session_start` · `session_end` · `session_status` (셸·미지원 메서드 금지 유지 · `VERIFY_REQUIRED_METHODS` 불변).
 - 테스트 28 → **30**: `SessionMethodTest` 2.

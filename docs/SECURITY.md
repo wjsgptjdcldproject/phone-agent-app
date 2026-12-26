@@ -77,3 +77,13 @@
 5. 실패 잠금(5회/60초→5분)·4MiB·레이트리밋 수치의 우리 앱 적합성.
 6. API 30~33 보안 창 오류 코드(`SECURE_SURFACE` 등) 동작.
 7. `TYPE_ACCESSIBILITY_OVERLAY` 의 One UI 상태바 대비 z-order(번호 17) · 접근성 컨텍스트 `WindowMetrics`/`displayCutout` 정확도(18) · add/remove 지연·PSS(19) · `FLAG_NOT_TOUCHABLE` 이 접근성 제스처·STOP 터치를 방해하지 않는지(20) · 60fps 실현(21) · 비대칭 홀/폴더블/가로(22).
+
+## 8. v0.2.0 — 스마트 보안 가드 v2 (L0/L1/L2 · 행동 기준)
+
+- **판정 단위**: 화면 글자 → **행동 + 타깃(누르는 노드) + 필드(입력 대상)**.
+- **L0(항상 허용)**: `key(back/home/recents)` · `swipe` · `tree` · `screenshot` · 비금융 허용 앱 `open_app` — 패키지 불변식(차단 42 · 하드 8 · allowlist default-deny) 통과 시 화면 글자를 보지 않는다.
+- **L1(읽기 마스킹 · 탐색 계속)**: 일반 앱 산문의 민감 단어는 차단 사유가 아니라 `kw` 라벨 · 데이터 모양(계좌·카드·주민·휴대폰·이메일·긴 숫자)은 `[redacted:<kind>]` · 스크린샷은 보이는 flagged 노드만 검게, 못 덮으면 캡처를 버리지 않고 `mode:"text"` 로 강등.
+- **L2(CONFIRM · 폰 생체/기기 인증)**: ① 짧은 위험 버튼 라벨(`≤30자 · ≤4단어` · `SmartGuardPolicy.RISK_LABELS` — 송금·이체·결제·구매·주문·삭제·전송·보내기·구독·탈퇴·차단·신고·로그아웃·로그인·인증·등록·허용·전화 걸기) ② 위험 리소스 id(`send|delete|pay|buy|order|checkout|submit|add_to_cart|unsubscribe|logout`) ③ 민감 입력 필드(OTP·카드번호·계좌번호·비밀번호·CVC·주민등록번호 힌트/id/inputType) ④ 확인 대화상자 버튼(「삭제하시겠습니까? [취소][확인]」의 [확인]·[예]).
+- **비밀번호 필드는 필드 단위**: 화면에 비밀번호 필드가 있어도 `back`/`home`/`open_app`·다른 필드 탭은 허용 — 그 필드를 탭하거나 입력할 때만 `PASSWORD_FIELD`.
+- **불변식 유지**: 차단 패키지 42(읽기 포함 거부)·하드 차단 8·allowlist default-deny·CONFIRM 미승인 상태 전 원격 동작 거부·리드타임(일반 250ms / 고속 80ms 는 폰 로컬 토글에서만)·시각화 실패 시 탭 0·STOP 하드 킬·잠금·화면 꺼짐 거부·미분류 키워드 fail-closed(`KEYWORD_GUARD`).
+

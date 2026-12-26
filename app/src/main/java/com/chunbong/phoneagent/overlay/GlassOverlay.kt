@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.PreviewLeadPolicy
+import com.chunbong.phoneagent.core.PreviewOverlayPolicy
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.overlay.island.Easing
 import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
@@ -188,7 +189,8 @@ class GlassOverlayView(context: Context) : View(context) {
     }
 
     companion object {
-        const val FADE_OUT_MS = 150L
+        /** v0.2.0 — 클릭 잔상(350ms 페이드아웃 유지 후 자동 정리 — [PreviewOverlayPolicy.GHOST_FADE_MS]). */
+        const val FADE_OUT_MS = PreviewOverlayPolicy.GHOST_FADE_MS
     }
 }
 
@@ -219,11 +221,11 @@ class GlassOverlayController(private val service: AccessibilityService) {
         return v
     }
 
-    /** 페이드아웃 완료 뒤 여유 시간([PreviewLeadPolicy.WINDOW_HOLD_MS]) 후 자동 제거. */
+    /** 페이드아웃 완료 뒤 여유 시간([PreviewOverlayPolicy.GHOST_HOLD_MS]) 후 자동 제거. */
     private fun scheduleAutoRemove() {
         val v = view ?: return
         val token = removeToken
-        v.postDelayed({ if (token == removeToken) removeWindow() }, PreviewLeadPolicy.WINDOW_HOLD_MS)
+        v.postDelayed({ if (token == removeToken) removeWindow() }, PreviewOverlayPolicy.GHOST_HOLD_MS)
     }
 
     private fun addWindow(): Boolean {

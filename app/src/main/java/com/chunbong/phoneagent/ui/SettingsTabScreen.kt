@@ -97,6 +97,12 @@ fun SettingsTabScreen(
                 ToggleRow("소리·진동", settings.soundAndVibration) { save(settings.copy(soundAndVibration = it)) }
                 ToggleRow("요청 시 1회성 스크린샷 허용 (캡처 후 즉시 폐기)", settings.oneShotScreenshotAllowed) { save(settings.copy(oneShotScreenshotAllowed = it)) }
                 ToggleRow("감사 로그 기록 (명령 ID·결과만)", settings.auditLogEnabled) { save(settings.copy(auditLogEnabled = it)) }
+                // v0.2.0 — 고속 모드(폰 로컬 토글): 리드 250→80ms · 고정 650ms 후검증 대기 제거(이벤트 기반) · 중복 재읽기 축소
+                ToggleRow("고속 모드 (리드 80ms · 이벤트 기반 후검증 · tap_node 180~330ms 목표)", settings.fastMode) { save(settings.copy(fastMode = it)) }
+                Text(
+                    "고속 모드는 폰에서만 바꿀 수 있어요. STOP·가드·재확인 불변식은 그대로이고 리드타임만 짧아집니다(기본은 꺼짐=리드 250ms).",
+                    fontSize = 11.5.sp, color = LocalAurora.current.ink2Color,
+                )
                 Text("자동 OFF (무동작) · v0.1.12 「항상」 = 저전력 상시 대기", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppSettings.AUTO_OFF_CHOICES.forEach { min ->

@@ -1544,5 +1544,338 @@ class BridgeV013HttpSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(body["session_active"])
 
 
+class BridgeV020EventsPureTest(unittest.TestCase):
+    """v0.2.0 — ui_diff 파싱 · app-map 힌트 변환 · 스트림 메서드 허용(순수 정책)."""
+
+    def test_stream_methods_are_supported_and_validation_keeps_shell_blocked(self):
+        for m in ("stream_start", "stream_stop", "stream_state"):
+            self.assertIn(m, bridge.SUPPORTED_METHODS)
+        self.assertNotIn("shell", bridge.SUPPORTED_METHODS)
+        # stream_state · stream_stop 은 세션을 열지 않는다 · stream_start 는 연다
+        self.assertIn("stream_state", bridge.NON_ACTIVITY_METHODS)
+        self.assertIn("stream_stop", bridge.NON_ACTIVITY_METHODS)
+        self.assertNotIn("stream_start", bridge.NON_ACTIVITY_METHODS)
+
+    def test_parse_ui_diff_validates_and_summarises(self):
+        ev = bridge.parse_ui_diff({
+            "rev": 17, "t": 1766740000123, "pkg": "com.towneers.www", "reason": "window_state",
+            "settled": True, "total": 41,
+            "added": [{"i": 22, "t": "노트북"}], "changed": [{"i": 9}], "removed": [12, 13],
+        })
+        self.assertEqual(17, ev["rev"])
+        self.assertEqual("com.towneers.www", ev["pkg"])
+        self.assertEqual(4, ev["changed_count"])
+        self.assertEqual(41, ev["total"])
+        self.assertEqual(1, len(ev["added"]))
+        # rev 없음·문자열·음수·비객체 → None
+        self.assertIsNone(bridge.parse_ui_diff({"rev": "abc"}))
+        self.assertIsNone(bridge.parse_ui_diff({"rev": -1}))
+        self.assertIsNone(bridge.parse_ui_diff({"rev": True}))
+        self.assertIsNone(bridge.parse_ui_diff("nope"))
+        # 배열이 아니면 빈 목록으로 정규화
+        ev2 = bridge.parse_ui_diff({"rev": 1, "added": "x", "changed": None, "removed": 5})
+        self.assertEqual(0, ev2["changed_count"])
+        self.assertEqual([], ev2["added"])
+
+    def test_app_map_hint_from_v1_map_and_hint_schema(self):
+        v1 = {
+            "schema": "phone-agent-app-map/v1", "package": "com.towneers.www",
+            "screens": {
+                "home": {"title": "홈 (중고거래 피드)", "clickables_sample": ["검색", "알림", {"text": "전체"}]},
+                "empty": {"title": "빈 화면"},
+            },
+        }
+        hint = bridge.app_map_hint_from_map(v1)
+        self.assertEqual("com.towneers.www", hint["package"])
+        self.assertEqual(1, len(hint["screens"]))  # 앵커 없는 화면은 뺀다
+        self.assertEqual("홈 (중고거래 피드)", hint["screens"][0]["name"])
+        self.assertEqual(["검색", "알림", "전체"], hint["screens"][0]["anchors"])
+        # 배열 스키마도 받는다
+        hint2 = bridge.app_map_hint_from_map({"package": "p.q", "screens": [{"name": "results", "anchors": ["검색 결과", "정렬"]}]})
+        self.assertEqual("results", hint2["screens"][0]["name"])
+        self.assertEqual(["검색 결과", "정렬"], hint2["screens"][0]["anchors"])
+        # 잘못된 입력
+        self.assertIsNone(bridge.app_map_hint_from_map("x"))
+        self.assertIsNone(bridge.app_map_hint_from_map({"package": "p", "screens": {}}))
+
+    def test_note_ui_diff_updates_ring_and_snapshot(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name), clock=FakeClock())
+            self.assertEqual(0, core.ui_rev)
+            ev = core.note_ui_diff({"rev": 5, "pkg": "com.a", "added": [{"i": 1}], "changed": [], "removed": [], "total": 3})
+            self.assertEqual(5, ev["rev"])
+            self.assertEqual(5, core.ui_rev)
+            self.assertEqual("com.a", core.ui_pkg)
+            self.assertEqual(1, len(core.ui_events_since(4)))
+            self.assertEqual(0, len(core.ui_events_since(5)))
+            # 더 작은 rev 는 ui_rev 를 되돌리지 않는다
+            core.note_ui_diff({"rev": 3, "pkg": "com.b", "added": [], "changed": [], "removed": []})
+            self.assertEqual(5, core.ui_rev)
+            self.assertIsNone(core.note_ui_diff({"rev": "bad"}))
+            snap = core.ui_snapshot()
+            self.assertEqual(5, snap["rev"])
+            self.assertEqual(2, snap["events"])
+        finally:
+            tmp.cleanup()
+
+    def test_submit_command_attaches_app_map_hint_to_tree_only_when_missing(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name), clock=FakeClock())
+            code, _ = core.new_pair_code()
+            core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+            sent = []
+            ok, reason = core.register_session("ab" * 32, "Galaxy", sent.append)
+            self.assertTrue(ok, reason)
+            core.note_ui_diff({"rev": 1, "pkg": "com.towneers.www", "added": [], "changed": [], "removed": []})
+            code_, res = core.store_app_map({"package": "com.towneers.www", "screens": [{"name": "home", "anchors": ["검색", "알림"]}]})
+            self.assertEqual(200, code_)
+            # tree → app_map_hint 자동 첨부
+            status, _ = core.submit_command("tree", {})
+            self.assertEqual(202, status)
+            env = json.loads(sent[-1])
+            self.assertEqual("home", env["params"]["app_map_hint"]["screens"][0]["name"])
+            # 이미 hint 를 보냈으면 덮지 않는다
+            core.submit_command("tree", {"hint": {"package": "x", "screens": [{"name": "s", "anchors": ["a"]}]}})
+            env2 = json.loads(sent[-1])
+            self.assertEqual("x", env2["params"]["hint"]["package"])
+            self.assertNotIn("app_map_hint", env2["params"])
+            # tree 외 메서드에는 붙지 않는다
+            core.submit_command("tap_node", {"text": "검색"})
+            env3 = json.loads(sent[-1])
+            self.assertNotIn("app_map_hint", env3["params"])
+            # stream_start 는 세션을 시작한다(activity) · stream_stop/state 는 아니다
+            core.activity_session["active"] = False
+            core.submit_command("stream_state", {})
+            self.assertFalse(core.activity_session["active"])
+            core.submit_command("stream_start", {})
+            self.assertTrue(core.activity_session["active"])
+            core.submit_command("stream_stop", {})
+            self.assertTrue(core.activity_session["active"])  # 해제는 세션을 만들지도 끝내지도 않는다(명령 규칙상 유지)
+            # app_map 조회
+            self.assertEqual("home", core.app_map_for("com.towneers.www")["screens"][0]["name"])
+            self.assertIsNone(core.app_map_for("unknown.pkg"))
+        finally:
+            tmp.cleanup()
+
+
+class BridgeV020HttpEventsTest(unittest.IsolatedAsyncioTestCase):
+    """v0.2.0 — GET /events 롱폴 · /ui/state · /app-map · /session/start fast_mode."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _http(self, method, path, token=None, body=b""):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+        writer.write(head.encode("ascii") + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _connect(self):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def test_events_requires_token_returns_since_and_long_polls(self):
+        status, _ = await self._http("GET", "/events?since=0")
+        self.assertEqual(403, status)
+        status, body = await self._http("GET", "/events?since=abc", token=self.token)
+        self.assertEqual(400, status)
+        self.assertEqual("invalid_since", body["error"])
+        status, body = await self._http("GET", "/events?since=0&timeout_ms=abc", token=self.token)
+        self.assertEqual(400, status)
+        # 이벤트 없음 → timeout 50ms 뒤 timeout:true
+        t0 = asyncio.get_running_loop().time()
+        status, body = await self._http("GET", "/events?since=0&timeout_ms=50", token=self.token)
+        self.assertEqual(200, status)
+        self.assertTrue(body["timeout"])
+        self.assertEqual([], body["events"])
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - t0, 0.03)
+        # 이벤트가 있으면 즉시 반환
+        self.core.note_ui_diff({"rev": 4, "pkg": "com.towneers.www", "reason": "content", "added": [{"i": 1, "t": "검색"}], "changed": [], "removed": [], "total": 12})
+        status, body = await self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token)
+        self.assertEqual(200, status)
+        self.assertFalse(body["timeout"])
+        self.assertEqual(4, body["rev"])
+        self.assertEqual(1, body["count"])
+        self.assertEqual("검색", body["events"][0]["added"][0]["t"])
+        # since 가 최신이면 다시 대기(이벤트 없음) → timeout
+        status, body = await self._http("GET", "/events?since=4&timeout_ms=30", token=self.token)
+        self.assertTrue(body["timeout"])
+        self.assertEqual(0, body["count"])
+
+    async def test_long_poll_wakes_when_phone_pushes_ui_diff(self):
+        self._connect()
+        loop = asyncio.get_running_loop()
+
+        async def poll():
+            return await self._http("GET", "/events?since=0&timeout_ms=2000", token=self.token)
+
+        task = asyncio.create_task(poll())
+        await asyncio.sleep(0.05)
+        self.assertTrue(self.core.note_ui_diff({"rev": 9, "pkg": "com.kakao.talk", "reason": "window_state", "added": [{"i": 0, "t": "채팅"}], "changed": [], "removed": []}))
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertFalse(body["timeout"])
+        self.assertEqual(9, body["rev"])
+        self.assertEqual("com.kakao.talk", body["pkg"])
+        self.assertEqual(1, body["count"])
+
+    async def test_ui_state_and_app_map_endpoints(self):
+        status, body = await self._http("GET", "/ui/state", token=self.token)
+        self.assertEqual(200, status)
+        self.assertEqual(0, body["rev"])
+        # app-map 없음 → 404
+        status, _ = await self._http("GET", "/app-map?package=com.towneers.www", token=self.token)
+        self.assertEqual(404, status)
+        # POST /app-map (v1 스키마) → 200 · GET 으로 힌트 조회
+        v1 = {"schema": "phone-agent-app-map/v1", "package": "com.towneers.www",
+              "screens": {"home": {"title": "홈", "clickables_sample": ["검색", "알림"]}}}
+        status, body = await self._http("POST", "/app-map", token=self.token, body=json.dumps(v1, ensure_ascii=False).encode())
+        self.assertEqual(200, status)
+        self.assertTrue(body["ok"])
+        self.assertEqual(1, body["screens"])
+        self.assertEqual(["검색", "알림"], body["hint"]["screens"][0]["anchors"])
+        status, body = await self._http("GET", "/app-map?package=com.towneers.www", token=self.token)
+        self.assertEqual(200, status)
+        self.assertEqual("홈", body["hint"]["screens"][0]["name"])
+        # 잘못된 app-map → 400
+        status, body = await self._http("POST", "/app-map", token=self.token, body=b"not json")
+        self.assertEqual(400, status)
+        status, body = await self._http("POST", "/app-map", token=self.token, body=b"{}")
+        self.assertEqual(400, status)
+
+    async def test_session_start_forwards_fast_mode_and_validates(self):
+        self._connect()
+        status, body = await self._http("POST", "/session/start", token=self.token, body=json.dumps({"label": "고속 탐색", "fast_mode": True}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("session_start", env["method"])
+        self.assertIs(True, env["params"]["fast_mode"])
+        self.assertEqual("고속 탐색", env["params"]["label"])
+        status, body = await self._http("POST", "/session/start", token=self.token, body=json.dumps({"fast_mode": "yes"}).encode())
+        self.assertEqual(400, status)
+        self.assertEqual("invalid_fast_mode", body["error"]["message"])
+        # /status 에 ui 요약 필드
+        status, body = await self._http("GET", "/status", token=self.token)
+        self.assertEqual(200, status)
+        self.assertIn("ui_rev", body)
+        self.assertIn("ui_pkg", body)
+        self.assertIn("ui_events", body)
+
+
+class BridgeV020WsNotificationTest(unittest.IsolatedAsyncioTestCase):
+    """v0.2.0 — WSS 로 올라온 `ui_diff` notification(id 없음)을 응답 대기자에게 보내지 않고 이벤트로 기록한다."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        cert_path, key_path, _fp = bridge.ensure_self_signed_cert(Path(self.tmp.name) / "tls", bridge.BRIDGE_HOST)
+        self.server = bridge.BridgeServer(self.core, cert_path, key_path, "100.108.55.25", 0, 0)
+        self._orig_tailnet = bridge.is_tailnet_ipv4
+        bridge.is_tailnet_ipv4 = lambda ip: True
+        self.ws_srv = await asyncio.start_server(self.server._handle_ws, host="127.0.0.1", port=0)
+        self.port = self.ws_srv.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        bridge.is_tailnet_ipv4 = self._orig_tailnet
+        self.ws_srv.close()
+        await self.ws_srv.wait_closed()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _client_frame(text: str) -> bytes:
+        data = text.encode("utf-8")
+        mask = b"\x12\x34\x56\x78"
+        n = len(data)
+        if n < 126:
+            head = bytes([0x81, 0x80 | n])
+        elif n < 65536:
+            head = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
+        return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+    @staticmethod
+    async def _server_frame(reader) -> tuple:
+        head = await asyncio.wait_for(reader.readexactly(2), timeout=5)
+        opcode = head[0] & 0x0F
+        n = head[1] & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", await reader.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await reader.readexactly(8))[0]
+        payload = await reader.readexactly(n)
+        return opcode, payload
+
+    async def test_ui_diff_notification_is_recorded_not_treated_as_reply(self):
+        code, _ = self.core.new_pair_code()
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        try:
+            writer.write(
+                b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            await writer.drain()
+            await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            hello = {"jsonrpc": "2.0", "id": "hello-1", "method": "hello",
+                     "params": {"version": 1, "token": "ab" * 32, "device": "Galaxy", "code": code}}
+            writer.write(self._client_frame(json.dumps(hello)))
+            await writer.drain()
+            _op, payload = await self._server_frame(reader)
+            self.assertEqual("hello-1", json.loads(payload.decode("utf-8"))["id"])
+            # 폰이 ui_diff notification(id 없음) 푸시
+            note = {"jsonrpc": "2.0", "method": "ui_diff", "params": {
+                "rev": 11, "t": 1, "pkg": "com.towneers.www", "reason": "content", "settled": True, "total": 5,
+                "added": [{"i": 0, "t": "노트북"}], "changed": [], "removed": []}}
+            writer.write(self._client_frame(json.dumps(note, ensure_ascii=False)))
+            await writer.drain()
+            # 브리지 코어가 이벤트로 기록할 때까지 잠깐 대기
+            for _ in range(50):
+                if self.core.ui_rev == 11:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(11, self.core.ui_rev)
+            self.assertEqual("com.towneers.www", self.core.ui_pkg)
+            self.assertEqual(1, len(self.core.ui_events_since(0)))
+            # 그 뒤 정상 응답은 대기자에게 그대로 전달된다
+            fut = self.core.begin_wait("after-note", asyncio.get_running_loop())
+            status, _res = self.core.submit_command("status", {}, req_id="after-note")
+            self.assertEqual(202, status)
+            _op2, env_payload = await self._server_frame(reader)
+            self.assertEqual("after-note", json.loads(env_payload.decode("utf-8"))["id"])
+            reply = {"jsonrpc": "2.0", "id": "after-note", "result": {"ok": True, "verified": True, "evidence": "status", "error": ""}}
+            writer.write(self._client_frame(json.dumps(reply)))
+            await writer.drain()
+            got = await asyncio.wait_for(fut, timeout=5)
+            self.assertEqual("after-note", got["id"])
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

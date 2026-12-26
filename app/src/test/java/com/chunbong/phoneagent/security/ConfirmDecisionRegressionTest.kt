@@ -87,9 +87,10 @@ class ConfirmDecisionRegressionTest {
         )
         assertTrue(controllerRequiresConfirm(deleteButton, 1000, 2050))
 
-        // OR 규칙의 대가: 같은 대화상자의 [취소] 탭도 화면의 「삭제」 때문에 CONFIRM 이 걸린다 — 안전 쪽으로 감수
-        assertTrue(
-            "OR 규칙에서는 [취소] 도 CONFIRM(거짓 양성 감수 — 감사 V19-F1 패치안 ①)",
+        // v0.2.0 — 스마트 가드 L2: 실제 위험 타깃만 CONFIRM. 같은 대화상자의 [취소] 는 확인 버튼이 아니므로 확인 없음
+        //  (v0.1.10 OR 규칙은 [취소] 까지 CONFIRM 이었다 — 대상 기준으로 정교하게 바꿨다).
+        assertFalse(
+            "v0.2.0: [취소] 는 확인 버튼이 아니다",
             controllerRequiresConfirm(deleteDialog, 300, 2050),
         )
 

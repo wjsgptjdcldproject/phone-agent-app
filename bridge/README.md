@@ -29,6 +29,14 @@ curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" \
 
 `--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
 
+## v0.2.0 (2026-12-26) — 화면 이벤트 스트림(ui_diff 롱폴) · app-map 캐시 힌트 · fast_mode
+- **`SUPPORTED_METHODS` + `stream_start` · `stream_stop` · `stream_state`** (셸 금지 유지) · `NON_ACTIVITY_METHODS` + `stream_state`·`stream_stop`(세션을 열지 않는다).
+- **`ui_diff` notification**: 폰이 보내는 `{"jsonrpc":"2.0","method":"ui_diff","params":{rev,t,pkg,reason,settled,changed_count,total,added,changed,removed}}`(id 없음)는 응답 대기자에게 가지 않고 `BridgeCore.note_ui_diff` 로 링 버퍼(2000)에 기록된다.
+- **`GET /events?since=<rev>&timeout_ms=<ms>`**(로컬 토큰 · 롱폴 ≤30000) → `{ok, since, rev, pkg, timeout, events, count}` · `GET /ui/state` → `{ok, rev, pkg, last_at, events, last, stream_active}`.
+- **app-map 캐시 힌트**: `POST /app-map`(힌트 배열 스키마 또는 `phone-agent-app-map/v1` 객체 · ≤512KB) → `state_dir/app_maps/<package>.json` · `GET /app-map?package=` · `tree` 명령에 `app_map_hint` 자동 첨부(이미 `hint`/`app_map_hint` 가 있으면 그대로).
+- `/session/start` body `fast_mode:true|false`(선택 · 비불리언 400 `invalid_fast_mode`) → `session_start` 로 전달 · `GET /status` + `ui_rev`·`ui_pkg`·`ui_events`.
+- 테스트 61 → **71** (`BridgeV020EventsPureTest` 5 · `BridgeV020HttpEventsTest` 4 · `BridgeV020WsNotificationTest` 1).
+
 ## v0.1.13 (2026-12-26) — 작업 세션 엔드포인트 · 정직한 연결 진단
 - **콘솔 편의 엔드포인트(로컬 토큰·루프백·터널 헤더 거부 동일)**:
   - `POST /session/start` body `{"label":"당근 UI 탐색", "idle_timeout_ms":60000}`(둘 다 선택) → 폰 RPC `session_start` 전달 → 202 `{ok, accepted, id, method, session:{active,label,…}, connection:{connected,last_seen_at,disconnect_reason,…}, response}` · 폰 미연결 503

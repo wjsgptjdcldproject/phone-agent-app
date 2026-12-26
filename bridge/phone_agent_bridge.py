@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlparse
@@ -71,14 +72,24 @@ SUPPORTED_METHODS = {
     "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
     # v0.1.13 — 작업 세션(상시 아일랜드 수명): session_start · session_end · session_status
     "session_start", "session_end", "session_status",
+    # v0.2.0 — 화면 이벤트 스트림(변화 diff 구독): stream_start · stream_stop · stream_state
+    "stream_start", "stream_stop", "stream_state",
 }
 # v0.1.13 — 작업 세션(브리지 측 사본 추적) · 폰 ActivitySessionPolicy 와 같은 기본값
 SESSION_IDLE_TIMEOUT_MS = 60000
 SESSION_MIN_IDLE_TIMEOUT_MS = 10000
 SESSION_MAX_IDLE_TIMEOUT_MS = 300000
 SESSION_LABEL_MAX = 24
-# 세션을 시작·연장하지 않는 메서드(조회·인증·STOP·세션 상태/종료)
-NON_ACTIVITY_METHODS = {"hello", "status", "stop", "session_status", "session_end"}
+# 세션을 시작·연장하지 않는 메서드(조회·인증·STOP·세션 상태/종료 · v0.2.0 스트림 상태/해제)
+NON_ACTIVITY_METHODS = {"hello", "status", "stop", "session_status", "session_end", "stream_state", "stream_stop"}
+# v0.2.0 — AccessiblityEvent 스트림(변화 diff): 브리지 링 버퍼 · 롱폴 기한 · app-map 캐시 한도
+MAX_UI_EVENTS = 2000
+EVENTS_DEFAULT_TIMEOUT_MS = 10000
+EVENTS_MAX_TIMEOUT_MS = 30000
+APP_MAP_MAX_BYTES = 512 * 1024
+APP_MAP_MAX_SCREENS = 40
+APP_MAP_MAX_ANCHORS = 24
+APP_MAP_ANCHOR_MAX_CHARS = 40
 TAILNET_CGNAT = ("100.64.0.0", "100.127.255.255")  # 100.64.0.0/10
 
 
@@ -220,6 +231,114 @@ def pending_operation_of(reply: Any) -> Optional[Dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ 브리지 코어(순수 상태·정책)
+# ------------------------------------------------------------------ v0.2.0 ui_diff · app-map 순수 함수(테스트 대상)
+def parse_ui_diff(params: Any) -> Optional[Dict[str, Any]]:
+    """폰이 보낸 `ui_diff` 알림 params 를 검증·요약한다. rev 가 숫자가 아니면 None(무시)."""
+    if not isinstance(params, dict):
+        return None
+    rev = params.get("rev")
+    if isinstance(rev, bool) or not isinstance(rev, (int, float)):
+        return None
+    rev = int(rev)
+    if rev < 0:
+        return None
+
+    def _arr(name: str) -> List[Any]:
+        v = params.get(name)
+        return v if isinstance(v, list) else []
+
+    added = _arr("added")
+    changed = _arr("changed")
+    removed = _arr("removed")
+    total = params.get("total")
+    total = int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else 0
+    t = params.get("t")
+    t = int(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else 0
+    return {
+        "rev": rev,
+        "t": t,
+        "pkg": str(params.get("pkg") or "")[:128],
+        "reason": str(params.get("reason") or "")[:32],
+        "settled": bool(params.get("settled", True)),
+        "changed_count": len(added) + len(changed) + len(removed),
+        "total": total,
+        "added": added,
+        "changed": changed,
+        "removed": removed,
+    }
+
+
+def app_map_hint_from_map(map_obj: Any) -> Optional[Dict[str, Any]]:
+    """app-map v1(`screens` 객체) 또는 힌트 스키마(`screens` 배열) → 폰 `app_map_hint` 압축본.
+
+    반환: {"package": ..., "screens": [{"name": ..., "anchors": [...]}]} — 앵커가 없는 화면은 뺀다.
+    """
+    if not isinstance(map_obj, dict):
+        return None
+    pkg = str(map_obj.get("package") or "").strip()[:128]
+    screens = map_obj.get("screens")
+    out: List[Dict[str, Any]] = []
+    if isinstance(screens, list):
+        for sc in screens[:APP_MAP_MAX_SCREENS]:
+            if not isinstance(sc, dict):
+                continue
+            name = str(sc.get("name") or "").strip()
+            anchors = _anchor_list(sc.get("anchors"))
+            if name and anchors:
+                out.append({"name": name[:80], "anchors": anchors})
+    elif isinstance(screens, dict):
+        for key, sc in list(screens.items())[:APP_MAP_MAX_SCREENS]:
+            if not isinstance(sc, dict):
+                continue
+            name = str(sc.get("title") or key or "").strip()
+            anchors = _anchor_list(sc.get("anchors"))
+            if not anchors:
+                anchors = _anchors_from_samples(sc.get("clickables_sample"))
+            if not anchors:
+                anchors = _anchors_from_samples(sc.get("elements"))
+            if name and anchors:
+                out.append({"name": name[:80], "anchors": anchors})
+    if not out:
+        return None
+    return {"package": pkg, "screens": out}
+
+
+def _anchor_list(value: Any) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for a in value:
+        if isinstance(a, str):
+            text = a.strip()[:APP_MAP_ANCHOR_MAX_CHARS]
+            if text and text not in out:
+                out.append(text)
+        if len(out) >= APP_MAP_MAX_ANCHORS:
+            break
+    return out
+
+
+def _anchors_from_samples(value: Any) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for a in value:
+        text = ""
+        if isinstance(a, str):
+            text = a
+        elif isinstance(a, dict):
+            for k in ("text", "label", "name", "title", "desc"):
+                v = a.get(k)
+                if isinstance(v, str) and v.strip():
+                    text = v
+                    break
+        text = text.strip()[:APP_MAP_ANCHOR_MAX_CHARS]
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= APP_MAP_MAX_ANCHORS:
+            break
+    return out
+
+
 @dataclasses.dataclass
 class PairingState:
     token_hash: Optional[str] = None
@@ -287,6 +406,14 @@ class BridgeCore:
             "active": False, "label": "", "started_at": None, "last_command_at": None,
             "last_method": None, "command_count": 0, "idle_timeout_ms": SESSION_IDLE_TIMEOUT_MS,
         }
+        # v0.2.0 — AccessiblityEvent 스트림(변화 diff): 링 버퍼 · 최신 rev · 롱폴 대기자 · app-map 캐시 힌트
+        self.ui_events: "deque[Dict[str, Any]]" = deque(maxlen=MAX_UI_EVENTS)
+        self.ui_rev: int = 0
+        self.ui_pkg: str = ""
+        self.ui_last_at: Optional[float] = None
+        self._ui_waiters: List[asyncio.Future] = []
+        self.app_maps: Dict[str, Dict[str, Any]] = {}
+        self._load_app_maps()
         self._load_core_state()
 
     # ---- 파일
@@ -523,6 +650,103 @@ class BridgeCore:
             "disconnect_reason": self.disconnect_reason,
         }
 
+    # ---- v0.2.0 AccessiblityEvent 스트림(변화 diff) · 롱폴 · app-map 캐시
+    def note_ui_diff(self, params: Any, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """폰의 `ui_diff` 알림(JSON-RPC notification)을 링 버퍼에 넣고 롱폴 대기자를 깨운다."""
+        ev = parse_ui_diff(params)
+        if ev is None:
+            return None
+        ev["received_at"] = self.clock() if now is None else now
+        self.ui_events.append(ev)
+        self.ui_rev = max(self.ui_rev, ev["rev"])
+        if ev["pkg"]:
+            self.ui_pkg = ev["pkg"]
+        self.ui_last_at = ev["received_at"]
+        waiters, self._ui_waiters = self._ui_waiters, []
+        for fut in waiters:
+            if not fut.done():
+                fut.set_result(ev)
+        return ev
+
+    def ui_events_since(self, since_rev: int) -> List[Dict[str, Any]]:
+        return [e for e in self.ui_events if e["rev"] > since_rev]
+
+    def ui_snapshot(self) -> Dict[str, Any]:
+        last = self.ui_events[-1] if self.ui_events else None
+        return {
+            "rev": self.ui_rev,
+            "pkg": self.ui_pkg,
+            "last_at": self.ui_last_at,
+            "events": len(self.ui_events),
+            "last": last,
+            "stream_active": bool(self.activity_session.get("active")) and self.session is not None and bool(self.session.alive),
+        }
+
+    async def wait_ui_event(self, since_rev: int, timeout_ms: int) -> Tuple[bool, List[Dict[str, Any]]]:
+        """`since_rev` 뒤의 새 ui_diff 를 최대 `timeout_ms` 동안 기다린다(롱폴). 반환 (timed_out, events)."""
+        existing = self.ui_events_since(since_rev)
+        if existing:
+            return False, existing
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._ui_waiters.append(fut)
+        try:
+            await asyncio.wait_for(fut, timeout=max(0.0, timeout_ms / 1000.0))
+            return False, self.ui_events_since(since_rev)
+        except asyncio.TimeoutError:
+            return True, self.ui_events_since(since_rev)
+        finally:
+            if fut in self._ui_waiters:
+                self._ui_waiters.remove(fut)
+
+    # ---- app-map 캐시(힌트)
+    def _app_maps_dir(self) -> Path:
+        return self.state_dir / "app_maps"
+
+    def _load_app_maps(self) -> None:
+        d = self._app_maps_dir()
+        if not d.is_dir():
+            return
+        for f in sorted(d.glob("*.json"))[:64]:
+            try:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            hint = app_map_hint_from_map(obj)
+            if hint is None:
+                continue
+            key = hint.get("package") or f.stem
+            self.app_maps[key] = hint
+
+    def store_app_map(self, map_obj: Any) -> Tuple[int, Dict[str, Any]]:
+        """app-map JSON(힌트 스키마 또는 v1)을 받아 `state_dir/app_maps/<package>.json` 에 저장하고 힌트를 갱신한다."""
+        hint = app_map_hint_from_map(map_obj)
+        if hint is None:
+            return 400, {"ok": False, "error": "invalid_app_map"}
+        pkg = hint.get("package") or ""
+        key = pkg if pkg else "_generic"
+        safe = "".join(ch for ch in key if ch.isalnum() or ch in "._-")[:96] or "_generic"
+        d = self._app_maps_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{safe}.json"
+        path.write_text(json.dumps(map_obj, ensure_ascii=False), encoding="utf-8")
+        _chmod_600(path)
+        self.app_maps[key] = hint
+        return 200, {"ok": True, "package": pkg, "screens": len(hint["screens"]), "hint": hint}
+
+    def app_map_for(self, package: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        key = (package or self.ui_pkg or "").strip()
+        if key and key in self.app_maps:
+            return self.app_maps[key]
+        if "" in self.app_maps:
+            return self.app_maps[""]
+        if "_generic" in self.app_maps:
+            return self.app_maps["_generic"]
+        return None
+
+    def app_map_hint_for(self, package: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return self.app_map_for(package)
+
     # ---- 로컬 제어 API 인증
     def local_api_allowed(self, remote_host: Optional[str], header_names: Iterable[str], presented_token: Optional[str]) -> bool:
         if not is_loopback_host(remote_host):
@@ -572,11 +796,17 @@ class BridgeCore:
         # v0.1.7 A18 — 이 명령을 기다리는 대기자가 있으면 어느 세션의 것인지 기록한다.
         if str(command_id) in self._pending:
             self._pending_owner[str(command_id)] = sess.session_id
+        out_params: Dict[str, Any] = dict(params or {})
+        # v0.2.0 — `tree` 에 app-map 캐시 힌트를 자동으로 붙인다(에이전트가 hint 를 생략해도 화면 식별).
+        if method == "tree" and "hint" not in out_params and "app_map_hint" not in out_params:
+            hint = self.app_map_hint_for()
+            if hint is not None:
+                out_params["app_map_hint"] = hint
         envelope = {
             "jsonrpc": "2.0",
             "id": command_id,
             "method": method,
-            "params": dict(params or {}, _seq=seq, _expires_at_ms=deadline_ms, _command_id=command_id),
+            "params": dict(out_params, _seq=seq, _expires_at_ms=deadline_ms, _command_id=command_id),
         }
         self.forwarded_commands += 1
         try:
@@ -1216,6 +1446,10 @@ class BridgeServer:
                 except Exception:
                     continue
                 if isinstance(reply, dict):
+                    # v0.2.0 — ui_diff 는 응답이 아닌 JSON-RPC notification(폰 → 브리지 푸시 · id 없음).
+                    if reply.get("method") == "ui_diff" and "id" not in reply:
+                        self.core.note_ui_diff(reply.get("params"))
+                        continue
                     # v0.1.8 A12 — 승인 중간 응답·최종 결과(operation_id)를 기록하고 대기자에게 전달한다.
                     self.core.observe_phone_reply(reply)
         except WebSocketClosed:
@@ -1301,7 +1535,59 @@ class BridgeServer:
                     "disconnect_reason": conn["disconnect_reason"],
                     "session_active": sess_snap["active"],
                     "session_label": sess_snap["label"],
+                    # v0.2.0 — 화면 이벤트 스트림(변화 diff) 요약
+                    "ui_rev": self.core.ui_rev,
+                    "ui_pkg": self.core.ui_pkg,
+                    "ui_events": len(self.core.ui_events),
                 })
+                return
+            if method == "GET" and path_only == "/events":
+                # v0.2.0 — AccessiblityEvent 스트림(변화 diff) 롱폴. since(rev) 뒤의 ui_diff 를 최대 timeout_ms 동안 기다린다.
+                since_raw = (query.get("since") or ["0"])[0]
+                timeout_raw = (query.get("timeout_ms") or [str(EVENTS_DEFAULT_TIMEOUT_MS)])[0]
+                try:
+                    since = int(since_raw)
+                except (TypeError, ValueError):
+                    await self._respond(writer, 400, {"ok": False, "error": "invalid_since"}); return
+                try:
+                    timeout_ms = int(timeout_raw)
+                except (TypeError, ValueError):
+                    await self._respond(writer, 400, {"ok": False, "error": "invalid_timeout"}); return
+                timeout_ms = max(0, min(timeout_ms, EVENTS_MAX_TIMEOUT_MS))
+                timed_out, events = await self.core.wait_ui_event(since, timeout_ms)
+                await self._respond(writer, 200, {
+                    "ok": True,
+                    "since": since,
+                    "rev": self.core.ui_rev,
+                    "pkg": self.core.ui_pkg,
+                    "timeout": timed_out,
+                    "events": events,
+                    "count": len(events),
+                })
+                return
+            if method == "GET" and path_only == "/ui/state":
+                # v0.2.0 — 최신 화면 diff 상태(rev · pkg · 마지막 이벤트) — 폰 명령 없음.
+                await self._respond(writer, 200, {"ok": True, **self.core.ui_snapshot()})
+                return
+            if method == "GET" and path_only == "/app-map":
+                # v0.2.0 — app-map 캐시 힌트 조회(에이전트 화면 식별용).
+                pkg = (query.get("package") or [""])[0]
+                hint = self.core.app_map_for(pkg or None)
+                if hint is None:
+                    await self._respond(writer, 404, {"ok": False, "error": "unknown_app_map"})
+                else:
+                    await self._respond(writer, 200, {"ok": True, "hint": hint})
+                return
+            if method == "POST" and path_only == "/app-map":
+                # v0.2.0 — app-map(힌트 스키마 또는 phone-agent-app-map/v1) 등록 → `tree` 요청에 자동 힌트.
+                if len(body) > APP_MAP_MAX_BYTES:
+                    await self._respond(writer, 400, {"ok": False, "error": "app_map_too_large"}); return
+                try:
+                    map_obj = json.loads(body.decode("utf-8") or "{}")
+                except Exception:
+                    await self._respond(writer, 400, {"ok": False, "error": "invalid_app_map"}); return
+                code, res = self.core.store_app_map(map_obj)
+                await self._respond(writer, code, res)
                 return
             if method == "GET" and path_only == "/session/status":
                 # v0.1.13 — 작업 세션 상태(브리지 사본) + 정직한 연결 진단. 폰으로 명령을 보내지 않는다.
@@ -1331,6 +1617,11 @@ class BridgeServer:
                         if not is_number(payload.get("idle_timeout_ms")):
                             await self._respond(writer, 400, rpc_error("", -32602, "invalid_idle_timeout")); return
                         params["idle_timeout_ms"] = payload.get("idle_timeout_ms")
+                    # v0.2.0 — 세션 토글 고속 모드(세션 동안만 · 선택)
+                    if "fast_mode" in payload:
+                        if not isinstance(payload.get("fast_mode"), bool):
+                            await self._respond(writer, 400, rpc_error("", -32602, "invalid_fast_mode")); return
+                        params["fast_mode"] = payload.get("fast_mode")
                 command_id = uuid.uuid4().hex
                 status, res = self.core.submit_command(name, params, req_id=command_id)
                 if status != 202:

@@ -18,8 +18,16 @@ import com.chunbong.phoneagent.PhoneAgentApp
 import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
+import com.chunbong.phoneagent.core.ActionTiming
 import com.chunbong.phoneagent.core.ActivitySession
 import com.chunbong.phoneagent.core.ActivitySessionPolicy
+import com.chunbong.phoneagent.core.AppMapCache
+import com.chunbong.phoneagent.core.FastModePolicy
+import com.chunbong.phoneagent.core.FrameHashPolicy
+import com.chunbong.phoneagent.core.HybridReadPolicy
+import com.chunbong.phoneagent.core.PreviewOverlayPolicy
+import com.chunbong.phoneagent.core.StreamConfig
+import com.chunbong.phoneagent.engine.SemanticTreePolicy
 import com.chunbong.phoneagent.core.AgentEvent
 import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AgentStateMachine
@@ -82,11 +90,13 @@ import com.chunbong.phoneagent.overlay.islandConfig
 import com.chunbong.phoneagent.overlay.island.IslandOverlayController
 import com.chunbong.phoneagent.security.AllowlistGuard
 import com.chunbong.phoneagent.security.ApprovalGate
+import com.chunbong.phoneagent.security.FieldSignal
 import com.chunbong.phoneagent.security.GuardContext
 import com.chunbong.phoneagent.security.GuardDecision
 import com.chunbong.phoneagent.security.GuardedAction
 import com.chunbong.phoneagent.security.KeywordScope
 import com.chunbong.phoneagent.security.KeywordScan
+import com.chunbong.phoneagent.security.SmartGuardPolicy
 import com.chunbong.phoneagent.security.toGuardJson
 import com.chunbong.phoneagent.security.KeystoreVault
 import com.chunbong.phoneagent.security.KeywordGuard
@@ -104,6 +114,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -180,6 +191,11 @@ class AgentController(private val context: Context) {
     private var sessionCommandInFlight: String? = null
     /** v0.1.13 — 기기 기본 홈(런처) 패키지(1회 해석) — open_app 출발점으로만 허용([AllowlistGuard.launcherPackages]). */
     private val homeLauncherPackages: Set<String> by lazy { resolveHomePackages() }
+    /** v0.2.0 — app-map 캐시 힌트(앱별 화면 앵커) — params `hint`/`app_map_hint` 로 받아 저장, 다음 tree/동작 요청에서 재사용. */
+    private val appMapCache = AppMapCache()
+    /** v0.2.0 — 지금 표시 중인 세션 명령 한 줄(배너·진행 문구 통일용 — B-3). */
+    @Volatile
+    private var currentCommandLabel: String = ""
     /** v0.1.12 — ON 세션(STOP 창 부착 · FGS · WSS)이 살아 있는가. 화면 꺼짐 대기(ARMED)에서도 유지된다. */
     private var sessionAlive: Boolean = false
     /** v0.1.12 — BOOT_COMPLETED 자동 복귀를 접근성 서비스 연결까지 보류 중인가. */
@@ -280,7 +296,33 @@ class AgentController(private val context: Context) {
             sessionActive = activitySession.active,
             sessionLabel = activitySession.label,
             lastDisconnectReason = lastDisconnectReason,
+            // v0.2.0 — 고속 모드(폰 설정 또는 세션 토글) · AccessibilityEvent 스트림 구독 여부.
+            fastMode = isFastMode(),
+            streamActive = service?.streamConfig != null,
         )
+    }
+
+    // ------------------------------------------------------------ v0.2.0 고속 모드 · 타이밍
+    /** 지금 고속 모드인가 — 세션 토글(`session_start.fast_mode`) 우선, 없으면 폰 로컬 설정(`AppSettings.fastMode`). */
+    private fun isFastMode(): Boolean = FastModePolicy.resolve(settingsStore.get().fastMode, activitySession.fastMode)
+
+    private fun currentTiming(): ActionTiming = FastModePolicy.timingOf(isFastMode())
+
+    /** v0.2.0 — 고속 모드 안내 한 줄(배너·문서·보고용 상수). */
+    private fun fastModeTag(timing: ActionTiming): String = if (timing.fast) "fast" else "normal"
+
+    /** v0.2.0 — 응답 `timings` — 단계별 시각 대신 타임라인 실측: total · fast · 리드·재확인·후검증 설정값. */
+    private fun timingsJson(t0: Long): JsonObject {
+        val tm = currentTiming()
+        return buildJsonObject {
+            put("total_ms", JsonPrimitive(SystemClock.uptimeMillis() - t0))
+            put("fast", JsonPrimitive(tm.fast))
+            put("lead_ms", JsonPrimitive(tm.leadMs))
+            put("reconfirm_ms", JsonPrimitive(tm.reconfirmAtMs))
+            put("post_verify_ms", JsonPrimitive(tm.postVerifyAtMs))
+            put("observe_timeout_ms", JsonPrimitive(tm.observeTimeoutMs))
+            put("reuse_snapshot_ms", JsonPrimitive(tm.reuseSnapshotMs))
+        }
     }
 
     /**
@@ -376,9 +418,12 @@ class AgentController(private val context: Context) {
         if (method == "session_start") {
             val label = str(req.params, "label")
             val idle = num(req.params, "idle_timeout_ms")?.toLong()
-            val started = activitySession.start(now, label, idle)
-            Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms started=$started")
-            island?.showSessionWaiting(CommandLabelPolicy.sessionStartLabel(activitySession.label))
+            // v0.2.0 — 세션 토글 고속 모드(`fast_mode: true/false`, 선택) — 그 세션이 끝나면 사라진다.
+            val fast = bool(req.params, "fast_mode")
+            val started = activitySession.start(now, label, idle, fast)
+            currentCommandLabel = CommandLabelPolicy.sessionStartLabel(activitySession.label)
+            Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms fast=$fast started=$started")
+            island?.showSessionWaiting(currentCommandLabel)
             scheduleSessionTimer()
             ensureSessionTick()
             applyKeepScreenOn()
@@ -395,6 +440,7 @@ class AgentController(private val context: Context) {
             "long_press" -> CommandLabelPolicy.longPressLabel(resolveTapLabel(svc, req.params), keywords)
             else -> CommandLabelPolicy.commandLabel(method)
         }
+        currentCommandLabel = label
         Log.i(TAG, "session command $method (autoStart=${!wasActive}) label='$label'")
         island?.showSessionCommand(label)
         scheduleSessionTimer()
@@ -435,6 +481,7 @@ class AgentController(private val context: Context) {
         } else {
             island?.refreshSessionWaiting(waitingText(now))
         }
+        currentCommandLabel = ""
         applyKeepScreenOn()
         publishUi()
     }
@@ -453,7 +500,10 @@ class AgentController(private val context: Context) {
     private fun clearActivitySession(reason: SessionEndReason) {
         lastSessionEndReason = reason.key
         sessionCommandInFlight = null
+        currentCommandLabel = ""
         activitySession.end()
+        // v0.2.0 — 이벤트 스트림 구독은 세션 동안만 — 세션이 끝나면 비용 0 상태로 돌린다.
+        service?.stopStream()
         cancelSessionTimer()
         sessionTickJob?.cancel()
         sessionTickJob = null
@@ -495,7 +545,8 @@ class AgentController(private val context: Context) {
     private fun resolveTapLabel(svc: AgentAccessibilityService, params: JsonObject?): String? {
         str(params, "text")?.takeIf { it.isNotBlank() }?.let { return it }
         val index = num(params, "index")?.toInt() ?: return null
-        val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull() ?: return null
+        // v0.2.0 — 의미 스냅샷 캐시 재사용(같은 명령의 tree 재읽기 제거 예약).
+        val tree = runCatching { svc.readSemanticTree(fresh = false, maxAgeMs = 120) }.getOrNull() ?: return null
         val node = tree.nodes.getOrNull(index) ?: return null
         return node.text.ifBlank { node.contentDescription }.ifBlank { node.hint }.ifBlank { null }
     }
@@ -533,6 +584,8 @@ class AgentController(private val context: Context) {
             sw.onUnexpectedDetach = { onStopWindowLost() }
         }
         island = IslandOverlayController(service) { themeRepository.load().islandConfig() }
+        // v0.2.0 — AccessibilityEvent 스트림(변화 diff) 알림 콜백 → 역방향 WSS `ui_diff` 알림으로 푸시.
+        service.onUiDiff = { frame -> sendUiDiffFrame(frame) }
         service.lastGeometry?.let { g -> island?.updateScreenGeometry(g.screenW, g.cx, g.cy, g.holeD, isTablet(g), isLandscape(g)) }
         executor = ActionExecutor(
             backend = service.backend!!,
@@ -560,6 +613,8 @@ class AgentController(private val context: Context) {
         islandPreviewJob = null
         // 먼저 컨트롤러들을 「창 추가 금지」 상태로 만든다 — 그 사이 프레임 콜백이 돌아도 addView 0.
         island?.markServiceLost()
+        service?.onUiDiff = null
+        service?.stopStream()
         if (state != AgentState.OFF) {
             stopAll(notifyIsland = false)
         } else {
@@ -587,6 +642,13 @@ class AgentController(private val context: Context) {
             lastForegroundPackage = foregroundPackage
             // 화면 내용 변경 → CONFIRM 대기 항목은 화면 지문 대조에서 걸러진다(ApprovalGate).
         }
+    }
+
+    /** v0.2.0 — `ui_diff` 알림 프레임(JSON-RPC notification · id 없음)을 인증된 현재 연결로 푸시한다. */
+    private fun sendUiDiffFrame(frame: String) {
+        val client = wss ?: return
+        if (client.state != ReverseWssClient.LinkState.AUTHENTICATED) return
+        client.send(frame, client.currentEpoch)
     }
 
     private fun isTablet(g: ScreenGeometry): Boolean = g.screenW.toFloat() / g.density >= 600f
@@ -1564,6 +1626,10 @@ class AgentController(private val context: Context) {
             // v0.1.13 — 세션 상태 조회(세션을 시작·연장하지 않는다 · 깨우지 않음).
             return Protocol.ok(id, sessionJson())
         }
+        if (req.method == "stream_state") {
+            // v0.2.0 — 이벤트 스트림 구독 상태 조회(세션을 시작·연장하지 않는다 · 깨우지 않음).
+            return Protocol.ok(id, streamJson(service))
+        }
         // 상태 게이트
         when (state) {
             AgentState.ARMED -> Unit
@@ -1587,7 +1653,8 @@ class AgentController(private val context: Context) {
         }
         // v0.1.13 — 실제 명령이 실행되는 순간 세션 자동 시작(또는 연장) + 아일랜드에 이 동작 한 줄 표시.
         //  status·hello·stop·session_status 는 시작·연장하지 않는다(ActivitySessionPolicy.NON_SESSION_METHODS).
-        if (StandbyPolicy.shouldWake(req.method)) beginCommandSession(req, svc)
+        // v0.2.0 — stream_state·stream_stop 도 세션을 열지 않는다(스트림 해제가 새 세션을 만드는 역전 방지).
+        if (StandbyPolicy.shouldWake(req.method) && ActivitySessionPolicy.isSessionCommand(req.method)) beginCommandSession(req, svc)
 
         // v0.1.6 PA-6 — tree·screenshot 조회도 관찰 활동으로 집계(관찰 중 자동 OFF 방지).
         if (ObservationActivity.countsAsActivity(req.method)) stateMachine.markActivity()
@@ -1598,84 +1665,29 @@ class AgentController(private val context: Context) {
         val id = req.id
         val params = req.params
         val method = req.method
+        val t0 = SystemClock.uptimeMillis()
         return when (req.method) {
-            "tree" -> {
-                // v0.1.12 — 같은 스냅샷으로 검사·마스킹한다(선택 뒤 화면이 바뀌는 틈 0).
-                svc.refreshWindows()
-                val tree = svc.treeReader.read(svc.rootInActiveWindow)
-                val ctx = collectContext(svc, GuardedAction.TREE, tree = tree)
-                when (val decision = guard().decide(ctx)) {
-                    is GuardDecision.Denied -> deniedResponse(id, decision)
-                    GuardDecision.Allowed -> {
-                        val scan = guard().keywordScan(ctx)
-                        // PROSE 일치만 있는 일반 앱 화면 — 일치 노드에만 [redacted] 표식(텍스트 자체는 여전히 싣지 않는다).
-                        val redacted = if (scan.scope == KeywordScope.PROSE) scan.maskedNodeIndices.toSet() else emptySet()
-                        val result = buildJsonObject {
-                            put("ok", JsonPrimitive(true))
-                            put("verified", JsonPrimitive(true))
-                            put("evidence", JsonPrimitive("tree"))
-                            put("nodes", JsonPrimitive(tree.toSummaryJson(redacted)))
-                            put("truncated", JsonPrimitive(tree.truncated))
-                            if (redacted.isNotEmpty()) put("keyword_guard", scan.toGuardJson(method))
-                        }
-                        Protocol.ok(id, result)
-                    }
-                }
+            // v0.2.0 (B-1) — session_start 분기가 없어 -32601(method_not_found) → 아일랜드 「오류 · 모르는 명령」 3초가 떴다.
+            "session_start" -> Protocol.ok(id, sessionJson())
+
+            // v0.2.0 — AccessibilityEvent 스트림(변화 diff) 구독 시작/해제. 구독 없으면 비용 0.
+            "stream_start" -> {
+                svc.startStream(StreamConfig.fromParams(params))
+                Protocol.ok(id, streamJson(svc, "stream_start"))
             }
 
-            "screenshot" -> {
-                val settings = settingsStore.get()
-                if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
-                svc.refreshWindows()
-                val shotTree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
-                val ctx = collectContext(svc, GuardedAction.SCREENSHOT, tree = shotTree)
-                when (val decision = guard().decide(ctx)) {
-                    is GuardDecision.Denied -> deniedResponse(id, decision)
-                    GuardDecision.Allowed -> {
-                        val bmp = svc.screenshotter?.captureOnce()
-                        if (bmp == null) {
-                            Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
-                        } else {
-                            // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
-                            svc.refreshWindows()
-                            val afterTree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
-                            val afterCtx = collectContext(svc, GuardedAction.SCREENSHOT, tree = afterTree)
-                            val afterDecision = guard().decide(afterCtx)
-                            if (afterDecision is GuardDecision.Denied) {
-                                bmp.recycle()
-                                return deniedResponse(id, afterDecision)
-                            }
-                            val scan = guard().keywordScan(afterCtx)
-                            val prose = scan.scope == KeywordScope.PROSE
-                            // v0.1.12 → v0.1.13 — PROSE 일치 노드 중 **뷰포트 안에 보이는 것만** 검게 덮는다.
-                            //  · 0크기·화면 밖 노드는 보이지 않으므로 건너뛴다(그 노드 때문에 캡처를 버리지 않는다).
-                            //  · 보이는 노드인데 가리지 못했거나 손상된 경우만 fail-closed(redaction_unavailable).
-                            val plan = if (prose) redactScreenshot(bmp, afterTree, scan, svc) else null
-                            if (prose && plan == null) {
-                                bmp.recycle()
-                                Protocol.errorForKeyword(
-                                    StopReason.KEYWORD_GUARD, id, scan.categoryKey, scan.scope.key, "redaction_unavailable", method,
-                                )
-                            } else {
-                                val b64 = encodeJpeg(bmp)
-                                val result = buildJsonObject {
-                                    put("ok", JsonPrimitive(true))
-                                    put("verified", JsonPrimitive(true))
-                                    put("evidence", JsonPrimitive("screenshot"))
-                                    put("mime", JsonPrimitive("image/jpeg"))
-                                    put("data", JsonPrimitive(b64))
-                                    if (prose && plan != null) put("keyword_guard", scan.toGuardJson(method, plan.maskedRegions, plan.invisible))
-                                }
-                                Protocol.ok(id, result)
-                            }
-                        }
-                    }
-                }
+            "stream_stop" -> {
+                svc.stopStream()
+                Protocol.ok(id, streamJson(svc, "stream_stop"))
             }
+
+            "tree" -> handleTree(id, svc, params, t0)
+
+            "screenshot" -> handleScreenshot(id, svc, params, t0)
 
             "tap" -> {
                 val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch, t0)
             }
 
             "tap_node" -> {
@@ -1683,22 +1695,24 @@ class AgentController(private val context: Context) {
                 val index = num(params, "index")?.toInt()
                 val text = str(params, "text")
                 if (index != null || !text.isNullOrBlank()) {
-                    val tree = svc.treeReader.read(svc.rootInActiveWindow)
+                    // v0.2.0 — 요청당 스냅샷 1개: 여기서 읽은 의미 트리를 buildPrepared · collectContext 가 그대로 쓴다.
+                    val reuse = currentTiming().reuseSnapshotMs
+                    val tree = svc.readSemanticTree(fresh = reuse <= 0L, maxAgeMs = reuse)
                     val node = NodeTarget.resolve(tree, index, text) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
                     val point = NodeTarget.center(node) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
                     // v0.1.8 A06 — 고른 노드의 식별 정보와 다시 해석할 번호/텍스트를 함께 보관한다.
-                    val prepared = buildPrepared(id, ActionKind.TAP, point.first, point.second, params, sourceIndex = index, sourceText = text, resolvedNode = node)
-                    executePrepared(id, svc, prepared, confirmed, method, epoch)
+                    val prepared = buildPrepared(id, ActionKind.TAP, point.first, point.second, params, sourceIndex = index, sourceText = text, resolvedNode = node, tree = tree)
+                    executePrepared(id, svc, prepared, confirmed, method, epoch, t0)
                 } else {
                     val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                    executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch)
+                    executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch, t0)
                 }
             }
 
             "long_press" -> {
                 val action = buildAction(id, ActionKind.LONG_PRESS, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val duration = num(params, "duration_ms")?.toLong() ?: 600L
-                executePrepared(id, svc, buildPrepared(id, ActionKind.LONG_PRESS, action.first, action.second, params, durationMs = duration), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.LONG_PRESS, action.first, action.second, params, durationMs = duration), confirmed, method, epoch, t0)
             }
 
             "swipe" -> {
@@ -1707,12 +1721,12 @@ class AgentController(private val context: Context) {
                 val x2 = num(params, "x2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val y2 = num(params, "y2")?.toInt() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
                 val duration = num(params, "duration_ms")?.toLong() ?: 300L
-                executePrepared(id, svc, buildPrepared(id, ActionKind.SWIPE, x, y, params, x2 = x2, y2 = y2, durationMs = duration), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.SWIPE, x, y, params, x2 = x2, y2 = y2, durationMs = duration), confirmed, method, epoch, t0)
             }
 
             "type_text" -> {
                 val text = str(params, "text") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed, method, epoch, t0)
             }
 
             "key" -> {
@@ -1723,15 +1737,167 @@ class AgentController(private val context: Context) {
                     "recents" -> ActionKind.KEY_RECENTS
                     else -> return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_key")
                 }
-                executePrepared(id, svc, buildPrepared(id, kind, 0, 0, params), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, kind, 0, 0, params), confirmed, method, epoch, t0)
             }
 
             "open_app" -> {
                 val pkg = str(params, "package") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_package")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed, method, epoch)
+                executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed, method, epoch, t0)
             }
 
             else -> Protocol.error(id, Protocol.Errors.METHOD_NOT_FOUND, "method_not_found")
+        }
+    }
+
+    /**
+     * v0.2.0 — `tree`(4종 하이브리드의 기본 읽기 · 초경량 의미 트리).
+     *  · `t`(텍스트 · 데이터 모양 `[redacted:<kind>]` 마스킹 · 비밀번호 필드 텍스트 제외) · `d`(설명) · `f`(플래그 비트) · `id` · 최대 200노드.
+     *  · L1 — 산문·액션 라벨의 민감 단어는 차단하지 않고 노드 `kw` 라벨 + `keyword_guard{tier:L1}` 메타로만 표시한다.
+     *  · app-map 캐시 힌트(params `hint`/`app_map_hint` 또는 폰 캐시)를 대조해 `app_map:{screen, matched, missing, complete}` 를 붙인다.
+     *  · hybrid — 트리로 텍스트를 못 읽는 예외 화면(WebView·Canvas 등)이면 `needs_screenshot:true` 로 알리고 `read_mode` 를 밝힌다.
+     */
+    private fun handleTree(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
+        val hintObj = (params?.get("hint") as? JsonObject) ?: (params?.get("app_map_hint") as? JsonObject)
+        val parsedHint = HybridReadPolicy.parseHint(hintObj)
+        if (parsedHint != null) appMapCache.put(parsedHint)
+        // v0.2.0 — 스냅샷 1개 공유: 읽기 → 가드 → 스캔 → 요약.
+        val tree = svc.readSemanticTree(fresh = true)
+        val ctx = collectContext(svc, GuardedAction.TREE, tree = tree)
+        when (val decision = guard().decide(ctx)) {
+            is GuardDecision.Denied -> return deniedResponse(id, decision)
+            is GuardDecision.NeedsConfirm -> return deniedResponse(id, GuardDecision.Denied(decision.reason, null, decision.detail))
+            GuardDecision.Allowed -> Unit
+        }
+        val scan = guard().keywordScan(ctx)
+        val labels = scan.hits.groupBy { it.nodeIndex }.toSortedMap().mapValues { it.value.first().category.key }
+        val hint = parsedHint ?: appMapCache.get(svc.foregroundPackage ?: tree.rootPackage)
+        val match = HybridReadPolicy.bestMatch(hint, tree.nodes.flatMap { listOf(it.text, it.contentDescription) })
+        val sem = svc.lastSemantic()
+        val needsShot = HybridReadPolicy.needsScreenshot(sem?.textNodeCount ?: 0, sem?.nodes?.size ?: tree.nodes.size)
+        val readMode = HybridReadPolicy.chooseMode(svc.streamConfig != null, match != null, needsShot)
+        val result = buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("verified", JsonPrimitive(true))
+            put("evidence", JsonPrimitive("tree"))
+            put("nodes", JsonPrimitive(SemanticTreePolicy.summaryJson(tree.nodes, redacted = emptySet(), includeText = true, labels = labels)))
+            put("truncated", JsonPrimitive(tree.truncated))
+            put("count", JsonPrimitive(tree.nodes.size))
+            put("text_nodes", JsonPrimitive(sem?.textNodeCount ?: 0))
+            put("rev", JsonPrimitive(svc.currentRev()))
+            put("needs_screenshot", JsonPrimitive(needsShot))
+            put("read_mode", JsonPrimitive(readMode.key))
+            match?.let { put("app_map", it.toJson()) }
+            if (scan.matched) put("keyword_guard", scan.toGuardJson("tree", tier = "L1"))
+            put("timings", timingsJson(t0))
+        }
+        return Protocol.ok(id, result)
+    }
+
+    /**
+     * v0.2.0 — `screenshot`(4종 하이브리드의 **예외** 읽기).
+     *  · `if_none_match`(rev 또는 frame_hash) 해시 스킵 → 무변경이면 이미지 없이 `unchanged:true, rev`.
+     *  · `max_w` · `q` · `crop` 선택 · 워커 스레드 인코딩.
+     *  · L1 — 일치 노드 중 보이는 것만 검게 덮는다(화면 밖·0크기는 건너뜀). 덮을 수 없으면 **캡처를 버리지 않고 텍스트 모드**로 강등한다(4005·데드엔드 금지).
+     */
+    private suspend fun handleScreenshot(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
+        val settings = settingsStore.get()
+        if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
+        val ifNoneMatch = str(params, "if_none_match")
+        val maxW = num(params, "max_w")?.toInt()?.coerceIn(240, 1440) ?: Guardrails.SCREENSHOT_MAX_WIDTH_PX
+        val quality = num(params, "q")?.toInt()?.coerceIn(30, 90) ?: 70
+        val crop = (params?.get("crop") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() }
+            ?.takeIf { it.size == 4 }?.toIntArray()
+        val shotTree = svc.readSemanticTree(fresh = true)
+        val ctx = collectContext(svc, GuardedAction.SCREENSHOT, tree = shotTree)
+        when (val decision = guard().decide(ctx)) {
+            is GuardDecision.Denied -> return deniedResponse(id, decision)
+            is GuardDecision.NeedsConfirm -> return deniedResponse(id, GuardDecision.Denied(decision.reason, null, decision.detail))
+            GuardDecision.Allowed -> Unit
+        }
+        val rev = svc.currentRev()
+        val hash = svc.screenshotter?.lastFrameHash ?: 0L
+        // v0.2.0 — 해시 스킵: 화면이 그대로면 이미지를 다시 만들지 않는다.
+        if (FrameHashPolicy.matchesIfNoneMatch(ifNoneMatch, rev, hash)) {
+            val unchanged = buildJsonObject {
+                put("ok", JsonPrimitive(true))
+                put("verified", JsonPrimitive(true))
+                put("evidence", JsonPrimitive("screenshot_unchanged"))
+                put("unchanged", JsonPrimitive(true))
+                put("rev", JsonPrimitive(rev))
+                put("frame_hash", JsonPrimitive(FrameHashPolicy.hexOf(hash)))
+                put("timings", timingsJson(t0))
+            }
+            return Protocol.ok(id, unchanged)
+        }
+        val bmp = svc.screenshotter?.captureOnce(maxWidthPx = maxW, crop = crop)
+            ?: return Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
+        // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
+        val afterTree = svc.readSemanticTree(fresh = true)
+        val afterCtx = collectContext(svc, GuardedAction.SCREENSHOT, tree = afterTree)
+        val afterDecision = guard().decide(afterCtx)
+        if (afterDecision is GuardDecision.Denied) {
+            bmp.recycle()
+            return deniedResponse(id, afterDecision)
+        }
+        val scan = guard().keywordScan(afterCtx)
+        val plan = if (scan.matched) redactScreenshot(bmp, afterTree, scan, svc) else null
+        if (scan.matched && (plan == null || !plan.safe)) {
+            // v0.2.0 — fail-closed 대신 텍스트 모드로 강등(4005 데드엔드 금지). 원문 데이터 모양은 마스킹된 텍스트만.
+            bmp.recycle()
+            val labels = scan.hits.groupBy { it.nodeIndex }.toSortedMap().mapValues { it.value.first().category.key }
+            val textMode = buildJsonObject {
+                put("ok", JsonPrimitive(true))
+                put("verified", JsonPrimitive(true))
+                put("evidence", JsonPrimitive("screenshot_text_mode"))
+                put("mode", JsonPrimitive("text"))
+                put("redacted", JsonPrimitive(true))
+                put("rev", JsonPrimitive(svc.currentRev()))
+                put("nodes", JsonPrimitive(SemanticTreePolicy.summaryJson(afterTree.nodes, redacted = emptySet(), includeText = true, labels = labels)))
+                put("keyword_guard", scan.toGuardJson("screenshot", tier = "L1"))
+                put("redaction_reason", JsonPrimitive("redaction_unavailable"))
+                put("timings", timingsJson(t0))
+            }
+            return Protocol.ok(id, textMode)
+        }
+        val frameHash = svc.screenshotter?.lastFrameHash ?: 0L
+        val b64 = encodeJpeg(bmp, quality)
+        val result = buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("verified", JsonPrimitive(true))
+            put("evidence", JsonPrimitive("screenshot"))
+            put("mime", JsonPrimitive("image/jpeg"))
+            put("data", JsonPrimitive(b64))
+            put("rev", JsonPrimitive(svc.currentRev()))
+            put("frame_hash", JsonPrimitive(FrameHashPolicy.hexOf(frameHash)))
+            if (scan.matched && plan != null) put("keyword_guard", scan.toGuardJson("screenshot", plan.maskedRegions, plan.invisible, tier = "L1"))
+            put("timings", timingsJson(t0))
+        }
+        return Protocol.ok(id, result)
+    }
+
+    /** v0.2.0 — `stream_start` · `stream_stop` · `stream_state` 응답(이벤트 스트림 진단 스냅샷). */
+    private fun streamJson(svc: AgentAccessibilityService?, evidence: String = "stream"): JsonObject {
+        val st = svc?.streamState() ?: emptyMap()
+        val cfg = st["config"] as? StreamConfig
+        return buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("verified", JsonPrimitive(true))
+            put("evidence", JsonPrimitive(evidence))
+            put("active", JsonPrimitive(st["active"] == true))
+            put("rev", JsonPrimitive((st["rev"] as? Long) ?: 0L))
+            put("emitted", JsonPrimitive((st["emitted"] as? Int) ?: 0))
+            put("pending", JsonPrimitive(st["pending"] == true))
+            put("event_seq", JsonPrimitive((st["event_seq"] as? Long) ?: 0L))
+            put("last_event_type", JsonPrimitive((st["last_event_type"] as? String) ?: ""))
+            put("last_diff_at_ms", JsonPrimitive((st["last_diff_at_ms"] as? Long) ?: 0L))
+            put("last_diff_changed", JsonPrimitive((st["last_diff_changed"] as? Int) ?: 0))
+            if (cfg != null) {
+                put("min_interval_ms", JsonPrimitive(cfg.minIntervalMs))
+                put("quiet_ms", JsonPrimitive(cfg.quietMs))
+                put("max_per_sec", JsonPrimitive(cfg.maxPerSec))
+                put("types", JsonArray(cfg.types.sorted().map { JsonPrimitive(it) }))
+            }
         }
     }
 
@@ -1755,21 +1921,28 @@ class AgentController(private val context: Context) {
         sourceIndex: Int? = null,
         sourceText: String? = null,
         resolvedNode: NodeSnapshot? = null,
+        tree: TreeSnapshot? = null,
     ): PreparedAction {
         val svc = service
-        val label = svc?.let { appLabel(it, it.foregroundPackage) }.orEmpty()
+        // v0.2.0 (B-2) — open_app 진행 문구는 직전 전경 앱이 아니라 **대상 앱** 이름(`당근 여는 중`)이어야 한다.
+        val labelPkg = if (kind == ActionKind.OPEN_APP) openAppPackage else svc?.foregroundPackage
+        val label = svc?.let { appLabel(it, labelPkg) }.orEmpty()
         val pkg = if (kind == ActionKind.OPEN_APP) openAppPackage else (svc?.foregroundPackage ?: "")
         // 대상 노드 사각형(빛 테두리) — 탭 지점을 포함하는 가장 작은 클릭 가능 노드
-        val tree = svc?.let { runCatching { it.treeReader.read(it.rootInActiveWindow) }.getOrNull() }
-        val rect = resolvedNode?.bounds
-            ?: TargetIdentityPolicy.nodeAt(tree?.nodes.orEmpty(), x, y)?.bounds
+        // v0.2.0 — 호출자가 넘겨준 의미 스냅샷을 재사용한다(중복 재읽기 제거). 없으면 캐시(≤60ms)에서 꺼내 쓴다.
+        val snap = tree ?: svc?.let { runCatching { it.readSemanticTree(fresh = false, maxAgeMs = 60) }.getOrNull() }
+        val hasCoords = PreviewOverlayPolicy.usesCoordinateOverlay(kind)
+        val rect = if (!hasCoords) RectX.EMPTY
+        else resolvedNode?.bounds
+            ?: TargetIdentityPolicy.nodeAt(snap?.nodes.orEmpty(), x, y)?.bounds
             ?: RectX(x - 24f, y - 24f, x + 24f, y + 24f)
+        val effectiveTree = snap
         // v0.1.8 A06 — 준비 시점 대상 식별 정보(전경·창·회전·화면 크기·노드·포커스 노드).
         val identity = svc?.let { s ->
             val g = s.lastGeometry
             TargetIdentityPolicy.capture(
                 kind = kind,
-                tree = tree,
+                tree = effectiveTree,
                 foregroundPackage = s.foregroundPackage,
                 windowId = s.rootWindowId() ?: -1,
                 rotation = s.displayRotation(),
@@ -1802,6 +1975,7 @@ class AgentController(private val context: Context) {
         confirmed: Boolean,
         method: String,
         epoch: Long,
+        t0: Long = SystemClock.uptimeMillis(),
     ): RpcResponse {
         val guardCtx = collectContext(
             svc,
@@ -1828,6 +2002,8 @@ class AgentController(private val context: Context) {
             onActionEvent(ActionEvent(phase, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, reason, id))
             return deniedResponse(id, decision)
         }
+        // v0.2.0 — 스마트 가드 L2(CONFIRM): 실제 위험 버튼 라벨 · 위험 리소스 id · 민감 입력 필드 · 확인 대화상자 → 폰 확인.
+        val guardNeedsConfirm = decision is GuardDecision.NeedsConfirm
         // v0.1.13 — open_app 멱등성: 대상 패키지가 이미 전경이면 startActivity 를 다시 부르지 않고 즉시 성공한다.
         //  (사용자 제보: 이미 열린 당근을 자꾸 다시 열어 깜빡임 · 아일랜드 `앱 여는 중` 반복)
         if (prepared.kind == ActionKind.OPEN_APP && prepared.openAppPackage.isNotBlank() && prepared.openAppPackage == svc.foregroundPackage) {
@@ -1851,7 +2027,7 @@ class AgentController(private val context: Context) {
             ActionKind.TYPE_TEXT -> false
             else -> false
         }
-        if (sensitive && !confirmed) {
+        if ((sensitive || guardNeedsConfirm) && !confirmed) {
             val challenge = approvalGate.request(
                 commandId = id,
                 targetPackage = prepared.targetPackage,
@@ -1871,12 +2047,12 @@ class AgentController(private val context: Context) {
             return Protocol.ok(id, ConfirmOperationPolicy.pendingResult(op.operationId, id, method, challenge.expiresAtMs))
         }
 
-        val executed = runExternalAction(prepared) ?: return Protocol.errorFor(StopReason.UNKNOWN, id)
+        val executed = runExternalAction(prepared, t0) ?: return Protocol.errorFor(StopReason.UNKNOWN, id)
         return executed
     }
 
     /** executor 파이프라인 실행. CONFIRM 승인 뒤 재실행은 [approveConfirm] 이 보관한 [pendingConfirmAction] 으로 부른다. */
-    private suspend fun runExternalAction(prepared: PreparedAction): RpcResponse? {
+    private suspend fun runExternalAction(prepared: PreparedAction, t0: Long = SystemClock.uptimeMillis()): RpcResponse? {
         val svc = service ?: return null
         val exec = executor ?: return null
         if (state != AgentState.ARMED) return null
@@ -1889,30 +2065,43 @@ class AgentController(private val context: Context) {
         // v0.1.11 — STOP 은 우측 상단 엣지 핸들(접힘/펼침)로 고정. 동작 대상과 겹칠 때 다른 위치로 스냅 이동하지 않는다.
         // v0.1.8 A05 — 재확인 시점의 동작 전 화면 지문(동작 뒤 변화 관찰의 기준).
         var beforeDigest: PostVerifyPolicy.UiDigest? = null
+        var eventSeqBefore = 0L
+        // v0.2.0 — 고속 모드 타임라인(폰 설정 또는 세션 토글) · 좌표 없는 동작은 유리판 생략(B-4).
+        val timing = currentTiming()
+        val coordinateOverlay = PreviewOverlayPolicy.needsGlassOverlay(prepared.kind)
 
         val result = exec.run(
             action = prepared,
             generation = generation,
             preview = {
-                val theme = themeRepository.load()
-                // v0.1.6 PA-4 — "시각화 못 하면 탭 안 함" 불변식: glass 가 없거나 addWindow 가 실패하면 false 를
-                //  그대로 돌려줘 ActionExecutor 가 preview_failed 로 중단하게 한다(v0.1.5 는 무조건 true).
-                // v0.1.7 A03 — 창 부착 + **첫 프레임 커밋**까지 기다려 그 커밋 시각을 리드타임 시작으로 넘긴다.
-                //  부착 실패·커밋 타임아웃이면 null → preview_failed(탭 0).
-                glass?.showAndAwaitCommit(
-                    target = prepared.targetRect,
-                    tapX = prepared.x,
-                    tapY = prepared.y,
-                    label = bannerLabel(prepared.appLabel, prepared.kind),
-                    theme = theme,
-                    leadMs = Guardrails.LEAD_TIME_MS,
-                ) ?: return@run null
+                if (!coordinateOverlay) {
+                    // v0.2.0 (B-4) — open_app · key · type_text · screenshot · tree 처럼 좌표가 없는 동작은
+                    //  GlassOverlay(커서·리플·빛 테두리·배너)를 완전히 생략한다 — (0,0) 번쩍임·화면 전체 테두리 제거.
+                    //  진행 문구는 상시 아일랜드 한 줄이 담당한다. 리드타임은 요청 시각부터 잰다.
+                    SystemClock.uptimeMillis()
+                } else {
+                    val theme = themeRepository.load()
+                    // v0.1.6 PA-4 — "시각화 못 하면 탭 안 함" 불변식: glass 가 없거나 addWindow 가 실패하면 false 를
+                    //  그대로 돌려줘 ActionExecutor 가 preview_failed 로 중단하게 한다.
+                    // v0.1.7 A03 — 창 부착 + **첫 프레임 커밋**까지 기다려 그 커밋 시각을 리드타임 시작으로 넘긴다.
+                    // v0.2.0 — 배너 문구는 세션 명령 한 줄(CommandLabelPolicy)과 같은 문구로 통일(B-3).
+                    glass?.showAndAwaitCommit(
+                        target = prepared.targetRect,
+                        tapX = prepared.x,
+                        tapY = prepared.y,
+                        label = currentCommandLabel.ifEmpty { bannerLabel(prepared.appLabel, prepared.kind) },
+                        theme = theme,
+                        leadMs = timing.leadMs,
+                    ) ?: return@run null
+                }
             },
             recheck = {
                 if (!isInteractive() || isKeyguardLocked()) return@run StopReason.SCREEN_OFF
-                svc.refreshWindows()
-                // v0.1.8 A05 — 동작 전 관찰 기준(전경·창 목록·활성 창 트리 지문).
-                beforeDigest = svc.uiDigest()
+                // v0.2.0 — 같은 스냅샷 공유(고속: 방금 읽은 스냅샷 재사용 ≤120ms · 일반: 새로 읽기)
+                val reuse = timing.reuseSnapshotMs
+                svc.refreshWindowsCached()
+                beforeDigest = svc.uiDigest(maxAgeMs = reuse)
+                val treeNow = svc.readSemanticTree(fresh = reuse <= 0L, maxAgeMs = reuse)
                 val ctx = collectContext(
                     svc,
                     when (prepared.kind) {
@@ -1923,56 +2112,83 @@ class AgentController(private val context: Context) {
                         else -> GuardedAction.TAP
                     },
                     openAppTarget = prepared.openAppPackage.ifEmpty { null },
+                    // v0.2.0 — 재확인도 탭 대상 필드 신호를 그대로 넘긴다(L2 판정 일관성).
+                    tapX = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.x else null,
+                    tapY = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.y else null,
+                    tree = treeNow,
                     escapeKey = SafeNavigationPolicy.isEscapeKind(prepared.kind),
                 )
-                (guard().decide(ctx) as? GuardDecision.Denied)?.let { return@run it.reason }
+                when (val recheckDecision = guard().decide(ctx)) {
+                    is GuardDecision.Denied -> return@run recheckDecision.reason
+                    // v0.2.0 — 재확인에서 L2(CONFIRM)가 새로 필요해졌다 → 바뀐 화면이므로 취소(다시 요청하면 CONFIRM).
+                    is GuardDecision.NeedsConfirm -> return@run StopReason.TARGET_CHANGED
+                    GuardDecision.Allowed -> Unit
+                }
                 // v0.1.8 A06 — 캡처 대기 뒤 다시 해석한 대상이 준비 때와 같은가(창·회전·노드·경계·텍스트).
-                if (!targetStillSame(svc, prepared)) return@run StopReason.TARGET_CHANGED
+                if (!targetStillSame(svc, prepared, treeNow)) return@run StopReason.TARGET_CHANGED
+                // v0.2.0 — 경량 보안 프로브(비트맵 복사 0 · 하드웨어 버퍼 close 만).
                 val probeOk = svc.screenshotter?.probeSecureSignal() ?: false
                 if (!probeOk) return@run StopReason.CAPTURE_SECURE
                 null
             },
-            // v0.1.8 A05 — 상태명이 아니라 동작 유형별 관측 결과로 사후 검증한다.
+            // v0.1.8 A05 — 상태명이 아니라 동작 유형별 관측 결과로 사후 검증한다. v0.2.0 — 이벤트 기반 settle.
             postVerify = {
-                observePostVerify(svc, prepared, beforeDigest)
+                observePostVerify(svc, prepared, beforeDigest, timing, eventSeqBefore)
             },
             // v0.1.7 A01 — 마지막 suspend(재확인) 뒤 메인 스레드에서 세대·상태·서비스·화면·표시 유지를 한 번에 재확인.
             beforeDispatch = {
-                DispatchGate.decide(
+                val decision = DispatchGate.decide(
                     generationCurrent = killSwitch.isCurrent(generation),
                     state = state,
                     serviceSame = service === svc,
                     screenInteractive = isInteractive(),
                     keyguardLocked = isKeyguardLocked(),
-                    previewVisible = glass?.isShowing == true,
+                    // v0.2.0 — 좌표 없는 동작은 유리판을 띄우지 않으므로 "표시 유지" 조건 대상이 아니다.
+                    previewVisible = if (coordinateOverlay) glass?.isShowing == true else true,
                 )
+                if (decision == null) {
+                    eventSeqBefore = svc.eventSeq()
+                    // 동작 뒤 후검증은 새 화면을 읽어야 한다 — 동작 전 스냅샷 캐시를 무효화한다.
+                    svc.invalidateSnapshot()
+                }
+                decision
             },
+            timing = timing,
         )
-        // v0.1.7 A03 — 동작 뒤 유리판 정리(자동 제거보다 먼저 확실히 내린다).
-        glass?.hide()
+        // v0.2.0 (B-5) — 정상 완료 뒤 glass?.hide() 즉시 제거 금지: 실제 tap/swipe 좌표는 350ms 페이드아웃 잔상 유지 후 자동 정리.
+        //  hide() 는 STOP·취소·화면 꺼짐·오류 때만 즉시.
+        if (!PreviewOverlayPolicy.keepsGhostAfterAction(coordinateOverlay, result.ok, result.error)) {
+            glass?.hide()
+        }
 
+        val now = SystemClock.uptimeMillis()
         val payload = buildJsonObject {
             put("ok", JsonPrimitive(result.ok))
             put("verified", JsonPrimitive(result.verified))
             put("evidence", JsonPrimitive(result.evidence))
             put("error", JsonPrimitive(result.error))
-            put("elapsed_ms", JsonPrimitive(prepared.durationMs))
+            // v0.2.0 — elapsed_ms 는 실제 경과(요청 수신→응답) · gesture_ms 는 제스처 지속값(옛 elapsed_ms 자리).
+            put("elapsed_ms", JsonPrimitive(now - t0))
+            put("gesture_ms", JsonPrimitive(prepared.durationMs))
+            put("rev", JsonPrimitive(svc.currentRev()))
+            put("events", JsonPrimitive((svc.eventSeq() - eventSeqBefore).coerceAtLeast(0L)))
+            put("settled_ms", JsonPrimitive(now - t0))
+            put("mode", JsonPrimitive(fastModeTag(timing)))
+            put("timings", timingsJson(t0))
         }
         return Protocol.ok(prepared.commandId, payload)
     }
 
     /**
      * v0.1.8 A06 — 재검사 시점의 대상을 준비 때와 **같은 규칙으로 다시 해석**해 비교한다.
-     * 창·회전·화면 크기·전경 패키지·노드 식별(패키지·클래스·리소스 id·경계·텍스트 해시)·포커스 노드 중
-     * 하나라도 달라지면 false → TARGET_CHANGED 로 취소한다.
+     * v0.2.0 — 재검사에서 새로 읽은 의미 스냅샷([tree])을 그대로 쓴다(중복 재읽기 0).
      */
-    private fun targetStillSame(svc: AgentAccessibilityService, prepared: PreparedAction): Boolean {
+    private fun targetStillSame(svc: AgentAccessibilityService, prepared: PreparedAction, tree: TreeSnapshot? = null): Boolean {
         val preparedIdentity = prepared.identity ?: return false
-        val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
         val g = svc.lastGeometry
         val current = TargetIdentityPolicy.capture(
             kind = prepared.kind,
-            tree = tree,
+            tree = tree ?: runCatching { svc.readSemanticTree(fresh = false, maxAgeMs = 80) }.getOrNull(),
             foregroundPackage = svc.foregroundPackage,
             windowId = svc.rootWindowId() ?: -1,
             rotation = svc.displayRotation(),
@@ -1989,25 +2205,30 @@ class AgentController(private val context: Context) {
     }
 
     /**
-     * v0.1.8 A05 — 동작 유형별 관측 조건을 기한([PostVerifyPolicy.OBSERVE_TIMEOUT_MS]) 안에 확인한다.
-     *  · open_app → 대상 패키지가 전경인가 · type_text → 포커스된 편집 노드 텍스트가 입력값과 같은가
-     *  · key(home) → 홈 패키지가 전경인가 · tap·swipe·long_press·back·recents → 화면 지문이 달라졌는가
-     * 관측하지 못하면 verified=false(억지 성공 선언 0).
+     * v0.1.8 A05 → v0.2.0 — 동작 유형별 관측 조건을 [timing].observeTimeoutMs 안에 확인한다.
+     *  · `open_app` → 대상 패키지가 전경인가 · `type_text` → 포커스된 편집 노드 텍스트가 입력값과 같은가
+     *  · `key(home)` → 홈 패키지가 전경인가 · `tap·swipe·long_press·back·recents` → 화면 지문이 달라졌는가
+     * v0.2.0 — **이벤트 기반 settle**: 고정 650ms 대기 + 100ms 폴링 대신,
+     *  ① 새 UI 이벤트(`eventSeq > seqBefore`)가 올 때까지 잠자고(`awaitUiEvent`) → ② quiet_ms 정적 뒤 판정 → ③ 즉시 반환.
+     *  관측하지 못하면 verified=false(억지 성공 선언 0).
      */
     private suspend fun observePostVerify(
         svc: AgentAccessibilityService,
         prepared: PreparedAction,
         before: PostVerifyPolicy.UiDigest?,
+        timing: ActionTiming = currentTiming(),
+        seqBefore: Long = 0L,
     ): PostVerifyPolicy.PostVerifyOutcome {
         val basis = PostVerifyPolicy.basisFor(prepared.kind)
         if (basis == PostVerifyPolicy.VerifyBasis.NONE) {
             return PostVerifyPolicy.PostVerifyOutcome(false, "postverify:not_observable")
         }
-        val deadline = SystemClock.uptimeMillis() + PostVerifyPolicy.OBSERVE_TIMEOUT_MS
+        val deadline = SystemClock.uptimeMillis() + timing.observeTimeoutMs
         while (true) {
-            runCatching { svc.refreshWindows() }
+            runCatching { svc.refreshWindowsCached() }
             val after: PostVerifyPolicy.UiDigest? = when (basis) {
-                PostVerifyPolicy.VerifyBasis.UI_CHANGED, PostVerifyPolicy.VerifyBasis.HOME_PACKAGE -> svc.uiDigest()
+                PostVerifyPolicy.VerifyBasis.UI_CHANGED, PostVerifyPolicy.VerifyBasis.HOME_PACKAGE ->
+                    svc.uiDigest(maxAgeMs = timing.observeIntervalMs)
                 else -> null
             }
             val input = PostVerifyPolicy.PostVerifyInput(
@@ -2022,8 +2243,24 @@ class AgentController(private val context: Context) {
             )
             val outcome = PostVerifyPolicy.evaluate(input)
             if (outcome.verified) return outcome
-            if (SystemClock.uptimeMillis() >= deadline) return outcome
-            delay(PostVerifyPolicy.OBSERVE_INTERVAL_MS)
+            val now = SystemClock.uptimeMillis()
+            if (now >= deadline) return outcome
+            val eventBasis = basis == PostVerifyPolicy.VerifyBasis.UI_CHANGED || basis == PostVerifyPolicy.VerifyBasis.HOME_PACKAGE
+            if (eventBasis) {
+                if (svc.eventSeq() == seqBefore) {
+                    // 아직 새 UI 이벤트가 없다 — 이벤트가 오면 즉시 깨고, 기한이면 실패로 끝난다(폴링 0).
+                    val remain = (deadline - now).coerceAtLeast(1L)
+                    val gotEvent = svc.awaitUiEvent(seqBefore, remain)
+                    val left = deadline - SystemClock.uptimeMillis()
+                    if (gotEvent && left > 0L) delay(minOf(timing.quietMs, left))   // quiet 정적 뒤 판정
+                } else {
+                    // 이벤트는 이미 왔다 — quiet/간격만큼만 기다렸다 다시 판정
+                    val left = deadline - SystemClock.uptimeMillis()
+                    if (left > 0L) delay(minOf(timing.observeIntervalMs, left))
+                }
+            } else {
+                delay(minOf(timing.observeIntervalMs, (deadline - now).coerceAtLeast(1L)))
+            }
         }
     }
 
@@ -2122,10 +2359,21 @@ class AgentController(private val context: Context) {
         tree: TreeSnapshot? = null,
         escapeKey: Boolean = false,
     ): GuardContext {
-        svc.refreshWindows()
-        val tr = tree ?: runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+        // v0.2.0 — 창 캐시 + 의미 스냅샷 공유(같은 명령 안의 중복 재읽기 제거).
+        svc.refreshWindowsCached()
+        // 시의 스냅샷은 같은 명령에서 방금 읽은 것을 우선 재사용한다(80ms — 명령 처리 시간 안).
+        val tr = tree ?: runCatching {
+            svc.readSemanticTree(fresh = false, maxAgeMs = maxOf(currentTiming().reuseSnapshotMs, 80L))
+        }.getOrNull()
         val tapTargetText = if (tr != null && tapX != null && tapY != null)
             TargetIdentityPolicy.labelAt(tr.nodes, tapX, tapY)?.takeIf { it.isNotBlank() } else null
+        // v0.2.0 — 스마트 가드 L2 필드 신호: 탭 지점 노드(가장 작은 노드) · type_text 대상(포커스된 편집 노드).
+        val tapSignal: FieldSignal? = if (tr != null && tapX != null && tapY != null) {
+            TargetIdentityPolicy.nodeAt(tr.nodes, tapX, tapY)?.let { SemanticTreePolicy.signalOf(it) }
+        } else null
+        val focusedSignal: FieldSignal? = if (action == GuardedAction.TYPE_TEXT) {
+            runCatching { svc.focusedEditableSnapshot() }.getOrNull()?.let { SemanticTreePolicy.signalOf(it) }
+        } else null
         return GuardContext(
             action = action,
             foregroundPackage = svc.foregroundPackage,
@@ -2141,6 +2389,8 @@ class AgentController(private val context: Context) {
             passwordField = tr?.hasPasswordField() ?: false,
             keywordNodes = tr?.keywordNodes() ?: emptyList(),
             escapeKey = escapeKey,
+            tapTarget = tapSignal,
+            focusedField = focusedSignal,
         )
     }
 
@@ -2169,9 +2419,9 @@ class AgentController(private val context: Context) {
         return if (clean.isEmpty()) what else "$clean $what"
     }
 
-    private fun encodeJpeg(bitmap: Bitmap): String {
+    private fun encodeJpeg(bitmap: Bitmap, quality: Int = 70): String {
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 90), out)
         bitmap.recycle()
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
@@ -2216,6 +2466,16 @@ class AgentController(private val context: Context) {
             put("wss_last_disconnect_reason", JsonPrimitive(wss?.lastDisconnectReason ?: ""))
             put("wss_last_disconnect_at_ms", JsonPrimitive(wss?.lastDisconnectAtMs ?: 0L))
             put("wss_last_connected_at_ms", JsonPrimitive(wss?.lastConnectedAtMs ?: 0L))
+            // v0.2.0 — 고속 모드(설정/세션 토글) · 이벤트 스트림 · 스냅샷 rev · 하이브리드 읽기 힌트.
+            val tm = currentTiming()
+            put("fast_mode", JsonPrimitive(isFastMode()))
+            put("fast_mode_setting", JsonPrimitive(settingsStore.get().fastMode))
+            put("fast_mode_session", activitySession.fastMode?.let { JsonPrimitive(it) } ?: JsonPrimitive(""))
+            put("lead_ms", JsonPrimitive(tm.leadMs))
+            put("post_verify_ms", JsonPrimitive(tm.postVerifyAtMs))
+            put("stream_active", JsonPrimitive(service?.streamConfig != null))
+            put("rev", JsonPrimitive(service?.currentRev() ?: 0L))
+            put("app_map_hint_cached", JsonPrimitive(appMapCache.size()))
         }
     }
 
@@ -2234,6 +2494,9 @@ class AgentController(private val context: Context) {
             put("session_elapsed_ms", JsonPrimitive(activitySession.elapsedMs(now)))
             put("session_command_count", JsonPrimitive(snap.commandCount))
             put("session_started_at_ms", JsonPrimitive(snap.startedAtMs))
+            // v0.2.0 — 세션 토글 고속 모드(null = 설정 따름) · 실제 적용 고속 여부.
+            put("session_fast_mode", snap.fastMode?.let { JsonPrimitive(it) } ?: JsonPrimitive(""))
+            put("fast_mode", JsonPrimitive(isFastMode()))
             put("last_command", JsonPrimitive(lastCommandMethod ?: ""))
             put("last_error", JsonPrimitive(lastErrorReason ?: ""))
             put("last_session_end_reason", JsonPrimitive(lastSessionEndReason ?: ""))

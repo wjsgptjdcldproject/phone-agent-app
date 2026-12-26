@@ -211,13 +211,24 @@ class KeywordGuard(keywords: List<String>) {
 }
 
 /** scan 결과 → 응답의 `keyword_guard` 메타데이터(허용된 읽기 전용 조회에 붙인다). */
-fun KeywordScan.toGuardJson(action: String, maskedRegions: Int? = null, skippedInvisible: Int? = null): JsonObject = buildJsonObject {
+fun KeywordScan.toGuardJson(action: String, maskedRegions: Int? = null, skippedInvisible: Int? = null, tier: String = GuardTier.L1.key): JsonObject = buildJsonObject {
     put("applied", JsonPrimitive(true))
+    // v0.2.0 — 가드 등급(L1 = 읽기 마스킹 · 탐색 계속). 차단 사유가 아니라 라벨이다.
+    put("tier", JsonPrimitive(tier))
     put("action", JsonPrimitive(action))
     put("keyword_scope", JsonPrimitive(scope.key))
     categoryKey?.let { put("keyword_category", JsonPrimitive(it)) }
     primaryCondition?.let { put("matched_condition", JsonPrimitive(it)) }
     put("masked_nodes", JsonArray(maskedNodeIndices.map { JsonPrimitive(it) }))
+    // v0.2.0 — 노드별 L1 라벨 {node, cat}(카테고리 키만 · 원문 키워드 문자열 없음)
+    put("labels", JsonArray(
+        hits.groupBy { it.nodeIndex }.toSortedMap().map { (idx, hs) ->
+            buildJsonObject {
+                put("node", JsonPrimitive(idx))
+                put("cat", JsonPrimitive(hs.first().category.key))
+            }
+        }
+    ))
     if (maskedRegions != null) put("masked_regions", JsonPrimitive(maskedRegions))
     // v0.1.13 — 0크기·화면 밖이라 보이지 않아 가리기를 건너뛴 노드 수(실제 덮은 사각형은 masked_regions).
     if (skippedInvisible != null) put("skipped_invisible", JsonPrimitive(skippedInvisible))

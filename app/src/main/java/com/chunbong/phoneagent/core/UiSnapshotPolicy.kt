@@ -27,6 +27,10 @@ data class UiSnapshot(
     val sessionLabel: String = "",
     /** v0.1.13 — 마지막 WSS 끊김 사유(정직한 구분: pong_timeout · replaced · timeout · network_error …). */
     val lastDisconnectReason: String? = null,
+    /** v0.2.0 — 지금 「고속 모드」 로 동작하는가(폰 설정 또는 세션 토글) — 홈 화면 표시용. */
+    val fastMode: Boolean = false,
+    /** v0.2.0 — AccessibilityEvent 스트림(변화 diff 구독)이 켜져 있는가. */
+    val streamActive: Boolean = false,
 )
 
 object UiSnapshotPolicy {
@@ -55,6 +59,12 @@ object UiSnapshotPolicy {
     /** v0.1.13 — 마지막 WSS 끊김 사유 한 줄(정직한 구분). 없으면 null. */
     fun disconnectReasonLabel(ui: UiSnapshot): String? =
         ui.lastDisconnectReason?.let { "연결 끊김 · ${ActivitySessionPolicy.disconnectReasonText(it)}" }
+
+    /** v0.2.0 — 고속 모드 한 줄(홈 화면 소개용): `켜짐 (리드 80ms)` 또는 `꺼짐 (리드 250ms)`. */
+    fun fastModeLabel(ui: UiSnapshot): String = if (ui.fastMode) "켜짐 · 리드 80ms" else "꺼짐 · 리드 250ms"
+
+    /** v0.2.0 — 화면 변화 감시 한 줄. */
+    fun streamLabel(ui: UiSnapshot): String = if (ui.streamActive) "구독 중 · 변화 diff 푸시" else "꺼짐"
 
     /**
      * 서비스가 시스템에 의해 해제(unbind)된 뒤 다시 붙었거나 꺼져 있을 때 보여 줄 안내.

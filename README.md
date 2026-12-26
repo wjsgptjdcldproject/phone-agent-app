@@ -1,9 +1,25 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.13 (작업 세션 상시 아일랜드 · 실시간 동작 압줄)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.0 (4종 하이브리드 화면 읽기 · 스마트 가드 L0/L1/L2 · 고속 모드 · 실기기 QA B-1~B-5)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.0 (2026-12-26) — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 수정 · 실기기 QA B-1~B-5 (versionCode 15)
+
+혜성 님 전면 승인(2026-12-26 19:41 KST: `"전부 고치고 업데이트 하고 적용까지 너가 해. 점검까지 하고 당근 & 카톡 UI 적용해봐"`)과 `SM_S928N v0.1.13` 실기기·당근 22화면 QA(`work/sm-s928n-v0113-qa-2026-12-26/REPORT.md` · B-1~B-5 · 4005 실측)를 반영했다. 설계 정본: `work/phone-agent-v02-benchmark-2026-12-26/V02_ARCHITECTURE.md`. 상세: `docs/TESTING.md` v0.2.0 절 · `docs/PROTOCOL.md` §7-3 · 보고서: `work/phone-agent-v020-release-2026-12-26/REPORT.md`.
+
+- **4종 하이브리드 화면 읽기**
+  - ① **app-map 캐시 힌트**(`core/HybridReadPolicy.kt` · `AppMapCache`) — `tree` 응답의 `app_map:{package, screen, matched, missing, complete}` 로 "지금 어느 화면인지" 즉시 대조(힌트 스키마 배열 + `phone-agent-app-map/v1` 객체 스키마 모두). 브리지 `GET/POST /app-map` · `tree` 요청에 자동 힌트 첨부.
+  - ② **AccessibilityEvent 스트림**(`core/EventStreamPolicy.kt` · `EventCoalescer` · `UiDiffPolicy`) — `stream_start`/`stream_stop`/`stream_state` · 이벤트 핸들러 즉시 반환(트리 읽기·`refreshWindows()` 0) · 코얼레싱(120ms 간격·초당 8회·quiet 80ms) → 워커 스레드 의미 스냅샷 diff → **`ui_diff` JSON-RPC notification** → 브리지 `GET /events?since=rev&timeout_ms=` 롱폴.
+  - ③ **초경량 의미 트리**(`engine/SemanticTreePolicy.kt`) — `tree` 응답에 **`t`(텍스트 마스킹) · `d`(설명) · `f`(플래그 비트) · `id`** 포함 · 래퍼 축소 · 중복 제거 · 보이는 노드 우선 · 캡 200 · 데이터 모양 `[redacted:kind]` · 비밀번호 필드 텍스트 제외 · **API 33+ prefetch**(`getChild(i, FLAG_PREFETCH_DESCENDANTS_DEPTH_FIRST or FLAG_PREFETCH_UNINTERRUPTIBLE)`).
+  - ④ **예외 시에만 screenshot 1장** — 트리에 읽을 텍스트가 없으면 `needs_screenshot:true` · `read_mode` · `screenshot` `if_none_match`(rev|frame_hash) 해시 스킵 · `max_w`·`q`·`crop` · 워커 스레드 인코딩 · **프로브 경량화(18MB 비트맵 복사 제거)**.
+- **속도 · 고속 모드(`core/FastModePolicy.kt`)** — 폰 설정 토글(`AppSettings.fastMode`, 설정 탭) 또는 세션 토글(`session_start.fast_mode`): 리드 250→80ms · 재확인 270→40ms · **고정 650ms 후검증 대기 제거**(이벤트 기반 settle: `awaitUiEvent` + quiet 60ms) · 같은 스냅샷 재사용(≤120ms) · 명령당 트리 재읽기 5~6회→1회 · 응답 `rev`·`events`·`settled_ms`·`mode`·`timings`. 일반 모드는 v0.1.13 타임라인 그대로.
+- **스마트 가드 v2 (`security/SmartGuardPolicy.kt` · `AllowlistGuard.kt` · `ScreenGuard.kt`)** — L0(항상 허용: key·swipe·tree·screenshot·비금융 허용 open_app) / L1(산문 민감 단어·데이터 모양은 차단이 아니라 라벨 `kw`·마스킹 · `screenshot` 못 덮으면 **텍스트 모드 강등** · `redaction_unavailable` 폐기) / L2(CONFIRM — 짧은 위험 버튼 라벨 `송금·결제하기·삭제·보내기…` · 위험 리소스 id · 민감 입력 필드(OTP·카드·계좌·비밀번호) · 확인 대화상자 버튼). 비밀번호 필드는 **필드 단위**(화면에 있어도 back/home/open_app 허용 · 그 필드만 거부). 진단 `error.data` 에 `guard_tier`·`guard_rule` · 미분류 키워드는 fail-closed 유지.
+- **커서 · 리플(B-4·B-5)** — 좌표 없는 동작(`open_app`·`key`·`type_text`·`screenshot`·`tree`)은 `GlassOverlay` **완전 생략**(`PreviewOverlayPolicy.needsGlassOverlay`) → (0,0) 번쩍임·화면 전체 테두리 제거 · 실제 tap/swipe 좌표는 **350ms 페이드아웃 잔상**(`GHOST_FADE_MS`) 후 자동 정리 · `hide()` 즉시는 STOP·취소·화면 꺼짐·오류만.
+- **실기기 QA B-1~B-3** — B-1 `dispatchCommand` `session_start` 분기(정상 `sessionJson` · 「오류 · 모르는 명령」 제거) · B-2 `open_app` 진행 문구 대상 앱 라벨(`당근 여는 중`) · B-3 세션 명령 한 줄이 옛 `ActionPhrases` 에 덮이지 않게(`isShowingSessionCommand`) · 배너 문구 통일.
+- **브리지/실행기** — `SUPPORTED_METHODS` + `stream_start`·`stream_stop`·`stream_state` · `BridgeCore.note_ui_diff`·`ui_events_since`·`wait_ui_event`·`store_app_map`·`app_map_hint_for` · `GET /events`(롱폴)·`GET /ui/state`·`GET/POST /app-map` · `/session/start` `fast_mode` · `/status` `ui_rev`·`ui_pkg`·`ui_events` · `tree` 자동 app-map 힌트.
+- **검증**: **463 Kotlin**(v0.1.13 408 + 55) · **71 브리지**(61 + 10) · **32 실행기**(30 + 2) PASS · lintDebug Error 0 / Warning 79 · validators OK.
 
 ## v0.1.13 (2026-12-26) — 작업 세션 상시 아일랜드 + 매 동작 한 줄 표시 + 실전 P0 3건 (versionCode 14)
 

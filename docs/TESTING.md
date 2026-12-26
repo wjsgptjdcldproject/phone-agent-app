@@ -1,5 +1,38 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.0 — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 · QA B-1~B-5 (2026-12-26 · 서명 배포)
+
+보고서: `work/phone-agent-v020-release-2026-12-26/REPORT.md` · 설계: `work/phone-agent-v02-benchmark-2026-12-26/V02_ARCHITECTURE.md` · 실기기 QA: `work/sm-s928n-v0113-qa-2026-12-26/REPORT.md`.
+
+### 신규 순수 정책(단위 테스트 대상)
+- `core/FastModePolicy.kt` — `ActionTiming`(NORMAL=Guardrails 그대로 · FAST: 리드 80 · 재확인 40 · 후검증 0 · 관측 350/40 · quiet 60 · 재사용 120) · `resolve(settings, session)` · `timingOf`.
+- `core/PreviewOverlayPolicy.kt` — 좌표 기반 동작만 유리판(`usesCoordinateOverlay`) · `GHOST_FADE_MS=350` · `keepsGhostAfterAction` · `hidesImmediately`.
+- `core/DataMaskPolicy.kt` — `[redacted:card|rrn|phone|account|number|email]` (순서: 카드→주민→휴대폰→계좌→긴 숫자→이메일).
+- `core/FrameHashPolicy.kt` — 64×64 격자 FNV 64bit 해시 · `matchesIfNoneMatch(rev|hex)`.
+- `core/EventStreamPolicy.kt` — `StreamConfig`(기본 120ms/80ms/8 · 클램프) · `EventCoalescer`(leading + trailing quiet · 초당 8회) · `UiDiffPolicy.diff/eventJson/notificationFrame/summaryOf`(텍스트 60자 마스킹).
+- `core/HybridReadPolicy.kt` — `needsScreenshot(text, meaningful)` · `chooseMode` · `parseHint`(배열 + app-map v1 객체) · `bestMatch` · `AppMapCache`.
+- `engine/SemanticTreePolicy.kt` — 의미 노드 필터 · 중복 제거 · 보이는 노드 우선 정렬 · 캡 200 · 플래그 비트 · `nodeJson/summaryJson`(t·d·f·id·kw·redacted·password 제외) · `signalOf` · `toDiffNodes`.
+- `security/SmartGuardPolicy.kt` — `GuardTier` · `FieldSignal` · `isRiskLabel` · `isRiskId` · `isSensitiveField` · `dialogConfirm` · `isDialogConfirmTap`.
+
+### 배선(컨트롤러 · 서비스 · 오버레이)
+- `AgentAccessibilityService` — `onAccessibilityEvent` 즉시 반환(트리·refreshWindows 0) · `uiEventSeq`/`lastUiEventAtMs` · 창 캐시(`refreshWindowsCached`) · 스냅샷 저장소(`readSemanticTree(fresh, maxAgeMs)` · `snapshotRev` · `invalidateSnapshot`) · 스트림(`startStream/stopStream/streamState` · 코얼레서 · `phone-agent-events` 워커 → `onUiDiff`) · `awaitUiEvent` · `readModeHint`.
+- `AgentController` — `dispatchCommand` `session_start`(B-1) · `stream_*` · `handleTree` · `handleScreenshot` · `buildPrepared`(B-2 대상 앱 라벨 · 좌표 없는 동작 `RectX.EMPTY` · 트리 재사용) · `executePrepared`(NeedsConfirm → CONFIRM) · `runExternalAction`(고속 타임라인 · 좌표 없는 동작 유리판 생략 B-4 · 350ms 잔상 B-5 · `elapsed_ms` 실측 · `rev`·`events`·`settled_ms`·`timings`) · `observePostVerify`(이벤트 기반 settle) · `collectContext`(tapTarget·focusedField 신호) · `statusJson/sessionJson/streamJson` · `publishUi`(fastMode·streamActive).
+- `GlassOverlay` — `FADE_OUT_MS = PreviewOverlayPolicy.GHOST_FADE_MS`(350ms) · `GHOST_HOLD_MS`(60ms) 후 자동 제거.
+- `IslandOverlayController`/`IslandDirector` — `isShowingSessionCommand()` 일 때 옛 ActionPhrases 진행 문구로 덮지 않는다(B-3).
+- `Screenshotter` — `probeSecureSignal` 비트맵 복사 0 · `captureOnce(maxWidthPx, crop)` 워커 스레드 · `lastFrameHash`.
+- `ActionExecutor` — `timing: ActionTiming = FastModePolicy.NORMAL` · 고속 모드 고정 후검증 대기 생략.
+- UI — 설정 탭 「고속 모드」 토글 · 홈 「고속 모드」·「화면 변화 감시」 행.
+- 브리지 — `SUPPORTED_METHODS` +3 · `parse_ui_diff` · `app_map_hint_from_map` · `note_ui_diff` · `ui_events_since` · `wait_ui_event` · `store_app_map` · `app_map_for/app_map_hint_for` · `GET /events` · `GET /ui/state` · `GET/POST /app-map` · `/session/start` `fast_mode` · `/status` `ui_rev/ui_pkg/ui_events` · `tree` 자동 힌트 · WSS `ui_diff` notification 처리.
+- 실행기 — `SUPPORTED_METHODS` + `stream_start`·`stream_stop`·`stream_state`.
+
+### 테스트 (신규 +55 → 463 Kotlin · +10 → 71 브리지 · +2 → 32 실행기)
+- `FastModePolicyTest` 4 · `PreviewOverlayPolicyTest` 3 · `DataMaskPolicyTest` 4 · `FrameHashPolicyTest` 3 · `EventStreamPolicyTest` 5 · `HybridReadPolicyTest` 5 · `SemanticTreePolicyTest` 6 · `SmartGuardV020Test` 14 · `ControllerV020RegressionTest` 7 · `SessionFastModeTest` 4 — 합 55.
+- 갱신(의도된 계약 변경): `ProtocolTest`(17 메서드) · `TreeSummaryRedactionTest`(v0.2 텍스트 포함·캡 200) · `AllowlistGuardTest` · `KeywordGuardV012Test` · `KeywordGuardV013Test` · `ConfirmDecisionRegressionTest`(취소는 CONFIRM 아님) — 스마트 가드 v2 L0/L1/L2.
+- Python: `BridgeV020EventsPureTest` 5 · `BridgeV020HttpEventsTest` 4 · `BridgeV020WsNotificationTest` 1 → 71 · `StreamMethodTest` 2 → 32.
+
+### 실기기
+이번 릴리스는 `SM_S928N`·`S9` **비접촉**(다른 작업이 SM_S928N 사용 중 — 설치·실기기 QA 는 메인에서 v0.2.0 APK 로 이어간다).
+
 ## v0.1.13 — 작업 세션 상시 아일랜드 · 실시간 동작 압줄 · 실전 P0 3건 (2026-12-26 · 서명 배포)
 
 혜성 님 지시(아일랜드 상시 표시 · 하나하나 동작 표시 · `16:56~17:08 KST` 실전 P0 제보 3건)를 반영했다. 보고서: `work/phone-agent-v0113-release-2026-12-26/REPORT.md`.

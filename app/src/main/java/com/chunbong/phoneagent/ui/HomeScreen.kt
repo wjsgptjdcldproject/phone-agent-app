@@ -277,6 +277,9 @@ fun HomeScreen(
                 StatusRow("마지막 연결 끊김", reasonLabel, look.accent4Color)
             }
             StatusRow("자동 OFF", AppSettings.autoOffLabel(settings.autoOffMinutes), look.inkColor)
+            // v0.2.0 — 고속 모드(리드 80ms · 이벤트 기반 후검증) · 화면 변화 감시 스트림
+            StatusRow("고속 모드", UiSnapshotPolicy.fastModeLabel(ui), if (ui.fastMode) look.upColor else look.ink2Color)
+            StatusRow("화면 변화 감시", UiSnapshotPolicy.streamLabel(ui), if (ui.streamActive) look.upColor else look.ink2Color)
             StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)", look.inkColor)
         }
 

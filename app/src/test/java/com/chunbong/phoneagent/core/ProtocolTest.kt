@@ -25,12 +25,16 @@ class ProtocolTest {
         assertTrue(Protocol.parseRequest("""{"jsonrpc":"2.0","id":"c1","method":"shell"}""").isFailure)
         assertTrue(Protocol.parseRequest("not json").isFailure)
         assertTrue(Protocol.parseRequest("""{"jsonrpc":"1.0","id":"c1","method":"tap"}""").isFailure)
-        assertEquals(14, Protocol.METHODS.size)
+        assertEquals(17, Protocol.METHODS.size)
         assertFalse("shell" in Protocol.METHODS)
         // v0.1.13 — 작업 세션 메서드 3종
         assertTrue("session_start" in Protocol.METHODS)
         assertTrue("session_end" in Protocol.METHODS)
         assertTrue("session_status" in Protocol.METHODS)
+        // v0.2.0 — 화면 이벤트 스트림(변화 diff 구독) 3종
+        assertTrue("stream_start" in Protocol.METHODS)
+        assertTrue("stream_stop" in Protocol.METHODS)
+        assertTrue("stream_state" in Protocol.METHODS)
         // 아일랜드·원격 UI 필드 없음
         assertTrue(Protocol.METHODS.none { it.contains("island") || it.contains("theme") || it.contains("stop_position") })
     }

@@ -193,24 +193,14 @@ class KeywordGuardV012Test {
     // ------------------------------------------------------------ AllowlistGuard: 읽기 허용 · 쓰기 차단
 
     @Test
-    fun proseKeywordAllowsReadOnlyTreeAndScreenshotOnly() {
+    fun proseKeywordIsL1MaskedNotBlockedInV02() {
         val g = allowlistGuard()
         val prose = listOf(KeywordNode(2, text = "어제 결제한 거 환불 됐어요?"))
 
-        // 읽기 전용 → 허용(컨트롤러가 마스킹)
-        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.TREE, keywordNodes = prose)))
-        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.SCREENSHOT, keywordNodes = prose)))
-
-        // 쓰기·탭·전송·이동 → 계속 KEYWORD_GUARD 차단 + 진단 메타데이터
-        for (a in listOf(GuardedAction.TAP, GuardedAction.LONG_PRESS, GuardedAction.SWIPE, GuardedAction.TYPE_TEXT, GuardedAction.KEY)) {
-            val d = g.decide(ctx(a, keywordNodes = prose))
-            assertTrue("$a → $d", d is GuardDecision.Denied)
-            d as GuardDecision.Denied
-            assertEquals("$a", StopReason.KEYWORD_GUARD, d.reason)
-            assertEquals("payment", d.detail?.keywordCategory)
-            assertEquals("prose", d.detail?.keywordScope)
-            assertEquals(KeywordGuard.CONDITION_PROSE, d.detail?.matchedCondition)
-            assertEquals(a.key(), d.detail?.action)
+        // v0.2.0 스마트 가드 L1 — 산문 민감 단어는 차단 사유가 아니라 마스킹·라벨이다(탐색·쓰기 계속).
+        //  v0.1.12 는 읽기 전용(tree·screenshot)만 허용하고 탭·스와이프·입력·키를 4005 로 막았다(과차단).
+        for (a in listOf(GuardedAction.TREE, GuardedAction.SCREENSHOT, GuardedAction.TAP, GuardedAction.LONG_PRESS, GuardedAction.SWIPE, GuardedAction.TYPE_TEXT, GuardedAction.KEY)) {
+            assertEquals("$a → L1 허용", GuardDecision.Allowed, g.decide(ctx(a, keywordNodes = prose)))
         }
         // v0.1.13 — open_app 은 허용 목록 안 일반 앱이면 키워드 일치 화면(prose·actionable 모두)에서도 허용(안전 탈출 화이트리스트).
         //  차단·하드 차단·허용 밖 대상은 종전처럼 거부된다 — KeywordGuardV013Test 에서 회귀 검증.
@@ -219,24 +209,34 @@ class KeywordGuardV012Test {
     }
 
     @Test
-    fun actionableKeywordBlocksEvenReadOnlyQueries() {
+    fun actionableKeywordInV02NeedsConfirmInsteadOfHardBlock() {
         val g = allowlistGuard()
         val actionable = listOf(KeywordNode(1, text = "송금", clickable = true))
-        for (a in listOf(GuardedAction.TREE, GuardedAction.SCREENSHOT, GuardedAction.TAP)) {
-            val d = g.decide(ctx(a, keywordNodes = actionable))
-            assertTrue("$a → $d", d is GuardDecision.Denied)
-            d as GuardDecision.Denied
-            assertEquals(StopReason.KEYWORD_GUARD, d.reason)
-            assertEquals("transfer", d.detail?.keywordCategory)
-            assertEquals("actionable", d.detail?.keywordScope)
-            assertEquals(KeywordGuard.CONDITION_ACTION_LABEL, d.detail?.matchedCondition)
-        }
-        // 편집 필드(OTP 입력칸) 일치 → tree 도 차단
+        // v0.2.0 — 읽기(tree·screenshot)는 L1 로 허용(마스킹·라벨).
+        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.TREE, keywordNodes = actionable)))
+        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.SCREENSHOT, keywordNodes = actionable)))
+        // 짧은 위험 버튼 라벨(「송금」) 탭 → L2 CONFIRM.
+        val tapLabel = g.decide(ctx(GuardedAction.TAP, keywordNodes = actionable).copy(tapTargetText = "송금"))
+        assertTrue("$tapLabel", tapLabel is GuardDecision.NeedsConfirm)
+        assertEquals(GuardRules.L2_ACTION_BUTTON, (tapLabel as GuardDecision.NeedsConfirm).rule)
+        assertEquals("transfer", tapLabel.detail?.keywordCategory)
+        // 탭 대상 신호를 모르는 레거시 호출 + actionable 민감어 → L2 확인(보수적).
+        val unknownTarget = g.decide(ctx(GuardedAction.TAP, keywordNodes = actionable))
+        assertTrue(unknownTarget is GuardDecision.NeedsConfirm)
+        assertEquals(GuardRules.L2_UNVERIFIED_TARGET, (unknownTarget as GuardDecision.NeedsConfirm).rule)
+        // 편집 필드(OTP 입력칸) 민감어 — 읽기는 허용, 입력 대상 필드 신호가 없으면 확인.
         val otp = listOf(KeywordNode(4, text = "인증번호", editable = true, clickable = true))
-        val d = g.decide(ctx(GuardedAction.TREE, keywordNodes = otp))
-        assertTrue(d is GuardDecision.Denied && d.reason == StopReason.KEYWORD_GUARD)
-        assertEquals("auth", (d as GuardDecision.Denied).detail?.keywordCategory)
-        assertEquals(KeywordGuard.CONDITION_EDITABLE_FIELD, d.detail?.matchedCondition)
+        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.TREE, keywordNodes = otp)))
+        val typed = g.decide(ctx(GuardedAction.TYPE_TEXT, keywordNodes = otp))
+        assertTrue(typed is GuardDecision.NeedsConfirm)
+        assertEquals(GuardRules.L2_SENSITIVE_FIELD, (typed as GuardDecision.NeedsConfirm).rule)
+        // 미분류 키워드(분류표에 없는 새 키워드)는 종전처럼 fail-closed(KEYWORD_GUARD).
+        val unclassified = AllowlistGuard(config, setOf(daangn), emptySet(), KeywordGuard(listOf("새키워드")))
+        val d = unclassified.decide(ctx(GuardedAction.TAP, keywordNodes = listOf(KeywordNode(3, text = "새키워드 안내", clickable = true))).copy(tapTargetText = "새키워드 안내"))
+        assertTrue("$d", d is GuardDecision.Denied)
+        assertEquals(StopReason.KEYWORD_GUARD, (d as GuardDecision.Denied).reason)
+        assertEquals("L2", d.detail?.tier)
+        assertEquals("L2.unclassified_keyword", d.detail?.rule)
     }
 
     @Test
@@ -255,10 +255,21 @@ class KeywordGuardV012Test {
     }
 
     @Test
-    fun passwordFieldStillDeniedBeforeKeywordRules() {
+    fun passwordFieldIsFieldLevelInV02() {
         val g = allowlistGuard()
-        val d = g.decide(ctx(GuardedAction.TREE, keywordNodes = listOf(KeywordNode(0, text = "결제 문의")), passwordField = true))
-        assertEquals(GuardDecision.Denied(StopReason.PASSWORD_FIELD), d)
+        // v0.2.0 — 비밀번호 필드는 필드 단위. 화면에 비밀번호 필드가 있어도 읽기(_TREE)는 허용된다.
+        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.TREE, keywordNodes = listOf(KeywordNode(0, text = "결제 문의")), passwordField = true)))
+        // 그 필드를 탭하거나 입력할 때만 PASSWORD_FIELD.
+        val tapPwd = g.decide(
+            ctx(GuardedAction.TAP, passwordField = true).copy(tapTarget = FieldSignal(isPassword = true, isEditable = true))
+        )
+        assertEquals(GuardDecision.Denied(StopReason.PASSWORD_FIELD), tapPwd)
+        val typePwd = g.decide(
+            ctx(GuardedAction.TYPE_TEXT, passwordField = true).copy(focusedField = FieldSignal(isPassword = true, isEditable = true))
+        )
+        assertEquals(GuardDecision.Denied(StopReason.PASSWORD_FIELD), typePwd)
+        // 필드 신호가 없는 레거시 탭 호출은 종전처럼 보수적으로 거부(fallback).
+        assertEquals(GuardDecision.Denied(StopReason.PASSWORD_FIELD), g.decide(ctx(GuardedAction.TAP, passwordField = true)))
     }
 
     @Test
@@ -285,13 +296,17 @@ class KeywordGuardV012Test {
         val json = scan.toGuardJson("tree").toString()
         assertTrue(json.contains("keyword_category"))
         assertTrue(json.contains("card"))
+        assertTrue("v0.2.0 — L1 등급·라벨 메타", json.contains("\"tier\":\"L1\"") && json.contains("\"labels\""))
         assertFalse(json.contains("1234-5678"))
         assertFalse(json.contains("카드번호"))
-        // 차단 상세에도 원문 없음
-        val denied = g.decide(ctx(GuardedAction.TAP, keywordNodes = prose)) as GuardDecision.Denied
+        // 차단 상세(미분류 키워드 → KEYWORD_GUARD)에도 원문 없음
+        val unclassified = AllowlistGuard(config, setOf(daangn), emptySet(), KeywordGuard(listOf("새카드비밀")))
+        val denied = unclassified.decide(
+            ctx(GuardedAction.TAP, keywordNodes = listOf(KeywordNode(1, text = "새카드비밀 넣기"), KeywordNode(4, text = "새카드비밀"))).copy(tapTargetText = "새카드비밀")
+        ) as GuardDecision.Denied
         val detailText = denied.detail.toString()
-        assertFalse(detailText.contains("1234-5678"))
-        assertFalse(detailText.contains("카드번호"))
+        assertFalse(detailText.contains("새카드비밀"))
         assertNotNull(denied.detail?.matchedCondition)
+        assertEquals("L2", denied.detail?.tier)
     }
 }

@@ -48,17 +48,17 @@
 - **파싱 오류 응답(v0.1.4)**: 깨진 JSON/-32700, 형식 틀림/-32600, 모르는 메서드/-32601, params 비객체/-32602 를 `Protocol.parseRequestDetailed` 로 구분해 id 가 있으면 JSON-RPC 오류로 답한다.
 - 브리지는 명령 큐가 없다 — 폰 연결이 없으면 503. 결과 불명 변이는 자동 재전송하지 않는다.
 
-## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 14개)
+## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 17개)
 
 | method | params | 응답 `result` | 비고 |
 |---|---|---|---|
 | `hello` | version, token, device, caps, (code) | accepted | 인증 |
 | `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count, **standby(idle\|active), keep_screen_on, active_window_ms, active_window_remaining_ms**, **session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_started_at_ms, last_command, last_error, last_session_end_reason, last_disconnect_reason, last_disconnect_at_ms, wss_last_disconnect_reason**(v0.1.13) | 상태 · 세션을 시작·연장하지 않음 |
-| `session_start` | label?, idle_timeout_ms? | session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, last_command, last_error, state, link … | **v0.1.13** 작업 세션 시작(라벨·유휴 시간). 이미 활성이면 문구만 바꾸고 유휴 연장 |
+| `session_start` | label?, idle_timeout_ms?, **fast_mode?**(v0.2.0) | session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_fast_mode, fast_mode, last_command, last_error, state, link … | **v0.1.13** 작업 세션 시작(라벨·유휴 시간). 이미 활성이면 문구만 바꾸고 유휴 연장 · **v0.2.0 `fast_mode:true|false` 세션 토글 고속 모드(세션 동안만)** · **B-1 수정: dispatchCommand 분기 추가(정상 응답)** |
 | `session_end` | — | 위와 같은 세션 스냅샷(active=false) | **v0.1.13** 세션 종료 → 아일랜드 즉시 내려감(창 제거) |
 | `session_status` | — | 세션 스냅샷 | **v0.1.13** 상태 조회 · 깨우지 않음 · 세션을 시작·연장하지 않음 |
-| `tree` | — | nodes(요약 JSON 문자열), truncated, **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만) | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 · PROSE 키워드 일치 노드에는 `"redacted":"[redacted]"` 표식 |
-| `screenshot` | — | mime, data(base64 JPEG ≤720px), **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만 · v0.1.13 `masked_regions`·`skipped_invisible`) | 요청 시 1회성 · 즉시 폐기 · 설정 토글. **v0.1.13 — 뷰포트 안에 보이는 일치 노드만 검게 덮고, 0크기·화면 밖 노드는 건너뛴다(그 노드 때문에 캡처를 버리지 않는다). 보이는 노드인데 가리지 못했거나 손상된 경우만 `redaction_unavailable`(fail-closed)** |
+| `tree` | hint? / app_map_hint? | nodes(요약 JSON 문자열), truncated, count, text_nodes, **rev**, **needs_screenshot**, **read_mode**, **app_map**(v0.2.0), **keyword_guard**(L1 · `tier:"L1"` · `labels`), **timings** | **v0.2.0** 초경량 의미 트리 — 노드에 `t`(마스킹 텍스트)·`d`(설명)·`f`(플래그 비트)·`id`·`kw`(L1 카테고리 라벨) 포함 · 래퍼 축소·중복 제거·보이는 노드 우선·캡 200 · 데이터 모양 `[redacted:<kind>]` · 비밀번호 필드 텍스트 제외 · 텍스트를 못 읽는 예외 화면이면 `needs_screenshot:true` |
+| `screenshot` | if_none_match?, max_w?, q?, crop? | mime, data(base64 JPEG), **rev**, **frame_hash**, **unchanged**(해시 스킵 · v0.2.0), **mode:"text"**(못 덮으면 텍스트 모드 강등), keyword_guard(L1 · `masked_regions`·`skipped_invisible`) | 요청 시 1회성 · 즉시 폐기 · 설정 토글. **v0.2.0 — `if_none_match`(rev 또는 frame_hash)와 같으면 이미지 없이 `unchanged:true` · 워커 스레드 인코딩 · 마스킹 불가 시 4005 대신 텍스트 모드(데드엔드 금지)** |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
 | `tap_node` | index (번호 · `tree` 응답의 `i`) 또는 text 또는 x,y | 같음 | **index 우선** → 텍스트(정확→부분 · text/contentDescription) → 좌표(하위 호환). 경계 0 노드·범위 밖 index 는 `node_not_found` (`NodeTarget`) |
 | `long_press` | x, y, duration_ms | 같음 | 엔진(`dispatchCommand`·`AccessibilityBackend.longPress`)에는 있으나 **v1 `Protocol.METHODS`·브리지 `SUPPORTED_METHODS`·실행기에 없음** → 받으면 `-32601 method_not_found`(마스터 플랜 v1 최소 집합 아님 · 예약 — 2026-12-25 문서 정정) |
@@ -67,6 +67,9 @@
 | `key` | key: back/home/recents | 같음 | **v0.1.13 — `back`·`home` 은 안전 탈출 화이트리스트(키워드 일치 화면에서도 허용) · `recents` 는 아님** |
 | `open_app` | package | 같음 · **v0.1.13: 대상이 이미 전경이면 `already_open:true` 즉시 성공**(startActivity 생략) | 대상 패키지로 판정 · **v0.1.13 — 허용 목록 안 일반 앱(비차단·비하드차단)으로의 `open_app` 은 키워드 일치 화면에서도 허용** |
 | `stop` | — | stopped | STOP 하드 킬(작업 세션도 종료) |
+| `stream_start` | types?, min_interval_ms?, quiet_ms?, max_per_sec?, diff?, mask? | active, rev, emitted, pending, event_seq, min_interval_ms, quiet_ms, max_per_sec, types | **v0.2.0** AccessibilityEvent 스트림(변화 diff) 구독 시작 · 구독 없으면 비용 0 · 세션 종료 시 자동 해제 |
+| `stream_stop` | — | stream 스냅샷(active=false) | **v0.2.0** 구독 해제 · 세션을 새로 열지 않는다 |
+| `stream_state` | — | stream 스냅샷 | **v0.2.0** 구독 상태 조회 · 세션을 시작·연장하지 않음 |
 
 - `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 문구·위치·테마를 바꾸는 원격 필드 없음.
 - 모든 액션 응답: `{"ok":bool, "verified":bool, "evidence":str, "error":str}`. `verified:true` 는 후검증 통과 때만.
@@ -195,6 +198,16 @@
 | screenshot 마스킹 | 보이는 일치 노드만 덮는다 · 0크기·화면 밖 노드는 건너뜀(`skipped_invisible`) · 보이는데 가릴 수 없는 경우만 fail-closed | `core/RedactionPolicy.kt(classify/plan)` · `AgentController.redactScreenshot` |
 | open_app 멱등 · 런처 | 이미 전경이면 `already_open:true`(startActivity 생략 · `이미 열림 · 당근`) · 기기 기본 홈(런처)을 `launcherPackages` 로 해석해 open_app 출발점으로만 허용 | `AgentController.executePrepared` · `guard()` · `resolveHomePackages` |
 | 재연결 강건성 · 정직한 진단 | ping 15초 · CONNECTING 3초 초과 재시작 · 콜백 폭주 750ms 디바운스 · 화면 켜짐 시 미인증 재연결 · PAUSED_LOCKED 복구 · 끊김 사유 기록 · `/status` 에 `last_seen_at`·`disconnect_reason` | `net/ReverseWssClient.kt` · `AgentController.onWssState/onScreenOn` · `bridge/phone_agent_bridge.py` |
+
+## 7-3. v0.2.0 변경 요약 (4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · B-1~B-5)
+
+- **메서드 +3 (14→17)**: `stream_start` · `stream_stop` · `stream_state`.
+- **`tree` 응답(v0.2.0)**: 노드에 `t`(텍스트 · 데이터 모양 `[redacted:card|rrn|phone|account|number|email]` · 비밀번호 필드 제외) · `d` · `f`(1 clickable · 2 editable · 4 checked · 8 selected · 16 focused · 32 scrollable · 64 longClickable · 128 password · 256 offscreen) · `id` · `kw`(L1 카테고리 라벨) · 캡 200 · `rev` · `text_nodes` · `needs_screenshot` · `read_mode`(app_map_tree|event_diff|light_tree|screenshot_fallback) · `app_map` · `timings`.
+- **`ui_diff` 알림(폰→브리지)**: `{"jsonrpc":"2.0","method":"ui_diff","params":{"rev","t","pkg","reason","settled","changed_count","total","added":[…],"changed":[…],"removed":[…  ]}}` · id 없음(notification) · 브리지는 응답 대기자에게 보내지 않고 `ui_events` 에 기록한다 · `GET /events?since=<rev>&timeout_ms=`(롱폴, ≤30000) · `GET /ui/state`.
+- **app-map 캐시 힌트**: `POST /app-map`(힌트 스키마 배열 또는 `phone-agent-app-map/v1` 객체) → `state_dir/app_maps/<package>.json` · `GET /app-map?package=` · `tree` 요청에 `app_map_hint` 자동 첨부(이미 `hint` 가 있으면 그대로).
+- **스마트 가드 v2**: `AllowlistGuard.decide` → `Allowed` | `Denied(reason, package, detail{tier, rule})` | **`NeedsConfirm(rule, tier:"L2", detail)`**(컨트롤러가 기존 CONFIRM/operation 흐름으로 보낸다). 차단 `error.data` 에 `guard_tier` · `guard_rule` 추가(`L2.action_button` · `L2.risk_id` · `L2.sensitive_field` · `L2.dialog_confirm` · `L2.unverified_target` · `L2.unclassified_keyword`). `keyword_guard` 메타에는 `tier:"L1"` · `labels:[{node, cat}]`.
+- **고속 모드**: `session_start {fast_mode}` 또는 폰 설정 `AppSettings.fastMode` → `ActionTiming` FAST(리드 80 · 재확인 40 · 후검증 고정 대기 0 · 관측 350/40 · quiet 60 · 스냅샷 재사용 120ms). 응답에 `rev` · `events` · `settled_ms` · `mode`(fast|normal) · `elapsed_ms`(실제 경과) · `gesture_ms`.
+- **B-1~B-5**: `session_start` 분기 · `open_app` 라벨 대상 앱 · 세션 명령 한 줄 유지 · 좌표 없는 동작 유리판 생략 · 350ms 잔상.
 
 ## 8. 시험 기준 대응
 

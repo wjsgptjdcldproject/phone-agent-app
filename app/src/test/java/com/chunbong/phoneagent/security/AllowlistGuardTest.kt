@@ -184,19 +184,20 @@ class AllowlistGuardTest {
     @Test
     fun keywordGuardStopsSensitiveScreensCaseInsensitively() {
         val g = guard()
-        // v0.1.12 — 쓰기(탭)는 산문 일치만 있는 화면에서도 계속 차단(KEYWORD_GUARD) + 진단 메타데이터(error.data).
+        // v0.2.0 — 스마트 가드 L1: 화면 산문의 민감 단어는 차단 사유가 아니다(대소문자 무시 — 마스킹·라벨로만).
+        //  v0.1.13 까지는 산문 일치만으로 쓰기를 4005 KEYWORD_GUARD 로 막았다(과차단 — 앞서 v0.2 테스트 참고).
         for (t in listOf("인증번호 6자리를 입력하세요", "otp code", "카드번호", "CVC")) {
-            val d = g.decide(ctx(text = t))
-            assertTrue("text=$t → $d", d is GuardDecision.Denied)
-            d as GuardDecision.Denied
-            assertEquals(StopReason.KEYWORD_GUARD, d.reason)
-            assertEquals(KeywordScope.PROSE.key, d.detail?.keywordScope)
-            assertEquals(KeywordGuard.CONDITION_PROSE, d.detail?.matchedCondition)
-            assertEquals("tap", d.detail?.action)
+            assertEquals("산문 text=$t → L1 허용", GuardDecision.Allowed, g.decide(ctx(text = t)))
         }
+        // 실제 위험 버튼(짧은 액션 라벨) 탭은 L2 CONFIRM — 화면 산문이 아니라 타깃 기준.
+        val risk = g.decide(ctx(text = "결제").copy(tapTargetText = "결제하기"))
+        assertTrue("짧은 위험 버튼 라벨 → NeedsConfirm: $risk", risk is GuardDecision.NeedsConfirm)
+        (risk as GuardDecision.NeedsConfirm)
+        assertEquals(GuardRules.L2_ACTION_BUTTON, risk.rule)
+        assertEquals("L2", risk.tier)
         // 정상 화면 문구는 통과
         assertEquals(GuardDecision.Allowed, g.decide(ctx(text = "메시지 입력 · 친구 목록")))
-        // 키워드 가드는 키워드가 하나라도 있으면 정지(오탐보다 안전 우선)
+        // 키워드 매치 자체는 그대로(가드 L1 라벨의 근거)
         val kw = KeywordGuard(KeywordGuard.BUILTIN_MINIMUM)
         assertNotNull(kw.match("간편비밀번호 입력"))
         assertTrue(kw.match("평범한 채팅") == null)

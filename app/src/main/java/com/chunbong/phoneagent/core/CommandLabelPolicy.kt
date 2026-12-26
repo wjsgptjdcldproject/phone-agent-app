@@ -41,6 +41,9 @@ object CommandLabelPolicy {
         "long_press" -> "길게 누르기"
         "session_start" -> "작업 시작"
         "session_end" -> "작업 끝"
+        "stream_start" -> "화면 변화 감시 시작"
+        "stream_stop" -> "화면 변화 감시 중지"
+        "stream_state" -> "화면 변화 감시 상태"
         else -> null
     }
 

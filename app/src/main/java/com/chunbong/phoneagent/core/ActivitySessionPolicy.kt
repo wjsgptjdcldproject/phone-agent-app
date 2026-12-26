@@ -45,8 +45,9 @@ object ActivitySessionPolicy {
     const val ERROR_PREFIX = "오류"
     const val DISCONNECT_TEXT = "연결 끊김"
 
-    /** 세션을 시작·연장하지 않는 메서드(하트비트성 조회 · 인증 · STOP · 세션 종료). */
-    val NON_SESSION_METHODS: Set<String> = setOf("hello", "status", "stop", "session_status", "session_end")
+    /** 세션을 시작·연장하지 않는 메서드(하트비트성 조회 · 인증 · STOP · 세션 종료 · 스트림 상태/해제).
+     *  v0.2.0 — `stream_state` · `stream_stop` 추가(구독 시작 `stream_start` 는 작업 명령으로 본다). */
+    val NON_SESSION_METHODS: Set<String> = setOf("hello", "status", "stop", "session_status", "session_end", "stream_state", "stream_stop")
 
     /** 이 메서드가 작업 세션을 시작(또는 연장)하는가. */
     fun isSessionCommand(method: String): Boolean = method !in NON_SESSION_METHODS
@@ -160,13 +161,17 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         private set
     var commandCount: Int = 0
         private set
+    /** v0.2.0 — 세션 토글 고속 모드(`session_start.fast_mode`) — null 이면 설정 값에 맡긴다. 세션 종료 시 사라진다. */
+    var fastMode: Boolean? = null
+        private set
 
     /**
      * 명시적 세션 시작(`session_start`) — 라벨·유휴 시간을 바꾸고 유휴 마감을 지금부터 연다.
      * 이미 진행 중이면 시작 시각·라벨을 유지한 채 유휴 마감만 연장한다(label != null 이면 교체).
+     * @param fastMode v0.2.0 — 세션 고속 모드 토글(null = 변경 없음 · 세션이 새로 시작되면 null 로 시작)
      * @return 이번 호출로 세션이 새로 시작됐는가
      */
-    fun start(now: Long = clock(), label: String? = null, idleTimeoutMs: Long? = null): Boolean {
+    fun start(now: Long = clock(), label: String? = null, idleTimeoutMs: Long? = null, fastMode: Boolean? = null): Boolean {
         val wasActive = active
         if (!wasActive) {
             active = true
@@ -174,9 +179,11 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
             commandCount = 0
             this.label = ""
             this.idleTimeoutMs = ActivitySessionPolicy.SESSION_IDLE_TIMEOUT_MS
+            this.fastMode = null
         }
         if (label != null) this.label = ActivitySessionPolicy.sanitizeLabel(label)
         if (idleTimeoutMs != null) this.idleTimeoutMs = ActivitySessionPolicy.clampIdleTimeout(idleTimeoutMs)
+        if (fastMode != null) this.fastMode = fastMode
         lastActivityAtMs = now
         idleUntilMs = now + this.idleTimeoutMs
         commandCount += 1
@@ -200,6 +207,7 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         val was = active
         active = false
         idleUntilMs = 0L
+        fastMode = null
         return was
     }
 
@@ -223,6 +231,7 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         val idleUntilMs: Long,
         val idleTimeoutMs: Long,
         val commandCount: Int,
+        val fastMode: Boolean? = null,
     )
 
     fun snapshot(): Snapshot = Snapshot(
@@ -233,5 +242,6 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         idleUntilMs = if (active) idleUntilMs else 0L,
         idleTimeoutMs = if (active) idleTimeoutMs else ActivitySessionPolicy.SESSION_IDLE_TIMEOUT_MS,
         commandCount = commandCount,
+        fastMode = if (active) fastMode else null,
     )
 }

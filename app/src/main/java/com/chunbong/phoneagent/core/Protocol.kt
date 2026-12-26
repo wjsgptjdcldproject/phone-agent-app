@@ -51,11 +51,13 @@ object Protocol {
     const val JSONRPC = "2.0"
 
     /** v1 메서드 최소 집합 — `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 필드·원격 UI 조작 필드 없음.
-     *  v0.1.13 — 작업 세션(상시 아일랜드 수명) 3종 추가: `session_start` · `session_end` · `session_status`. */
+     *  v0.1.13 — 작업 세션(상시 아일랜드 수명) 3종 추가: `session_start` · `session_end` · `session_status`.
+     *  v0.2.0 — 화면 이벤트 스트림(변화 diff 구독) 3종 추가: `stream_start` · `stream_stop` · `stream_state`. */
     val METHODS: Set<String> = setOf(
         "hello", "status", "tree", "screenshot",
         "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
         "session_start", "session_end", "session_status",
+        "stream_start", "stream_stop", "stream_state",
     )
 
     object Errors {
@@ -150,18 +152,38 @@ object Protocol {
      * v0.1.12 — 차단 진단 메타데이터를 `error.data` JSON 으로 만든다(원문 텍스트 없음).
      * 예: `{"reason":"keyword_guard","action":"tree","keyword_category":"payment","keyword_scope":"prose","matched_condition":"keyword_in_prose"}`
      */
-    fun errorData(reason: StopReason, category: String? = null, scope: String? = null, condition: String? = null, action: String? = null): JsonObject =
+    fun errorData(
+        reason: StopReason,
+        category: String? = null,
+        scope: String? = null,
+        condition: String? = null,
+        action: String? = null,
+        tier: String? = null,
+        rule: String? = null,
+    ): JsonObject =
         buildJsonObject {
             put("reason", JsonPrimitive(reason.key))
             action?.let { put("action", JsonPrimitive(it)) }
             category?.let { put("keyword_category", JsonPrimitive(it)) }
             scope?.let { put("keyword_scope", JsonPrimitive(it)) }
             condition?.let { put("matched_condition", JsonPrimitive(it)) }
+            // v0.2.0 — 가드 등급·규칙("L2" · "L2.action_button") — 원문 텍스트 없음
+            tier?.let { put("guard_tier", JsonPrimitive(it)) }
+            rule?.let { put("guard_rule", JsonPrimitive(it)) }
         }
 
     /** v0.1.12 — 키워드 가드 차단 응답: `error.message` 는 그대로 `keyword_guard`, `error.data` 에 사유 메타데이터. */
-    fun errorForKeyword(reason: StopReason, id: String, category: String?, scope: String?, condition: String?, action: String?): RpcResponse = when (reason) {
-        StopReason.KEYWORD_GUARD -> error(id, Errors.BLOCKED_SECURITY, reason.key, errorData(reason, category, scope, condition, action))
+    fun errorForKeyword(
+        reason: StopReason,
+        id: String,
+        category: String?,
+        scope: String?,
+        condition: String?,
+        action: String?,
+        tier: String? = null,
+        rule: String? = null,
+    ): RpcResponse = when (reason) {
+        StopReason.KEYWORD_GUARD -> error(id, Errors.BLOCKED_SECURITY, reason.key, errorData(reason, category, scope, condition, action, tier, rule))
         else -> error(id, Errors.BLOCKED_SECURITY, reason.key)
     }
 

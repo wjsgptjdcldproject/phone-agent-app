@@ -22,6 +22,7 @@ data class GuardContext(
     val rateLimited: Boolean = false,
     /** 노드 text·contentDescription·hint 를 합친 검사용 문자열(로그·표시 금지). */
     val nodeTextForKeywordCheck: String? = null,
+    /** 화면 어딘가에 isPassword 필드가 있는가(v0.1.13 까지 화면 단위 거부 — v0.2 부터는 필드 신호가 없을 때의 보수적 fallback). */
     val passwordField: Boolean = false,
     /** 탭·롱프레스 지점의 대상 노드 라벨(텍스트·설명·힌트) — 민감 동작(CONFIRM) 판정 전용(v0.1.9). */
     val tapTargetText: String? = null,
@@ -29,11 +30,16 @@ data class GuardContext(
     val keywordNodes: List<KeywordNode> = emptyList(),
     /** v0.1.13 — `key` 동작이 탈출 화이트리스트(back·home)인가 — 키워드 일치 화면에서도 허용한다([SafeNavigationPolicy]). */
     val escapeKey: Boolean = false,
+    /** v0.2.0 — 탭·롱프레스 지점 노드의 필드 신호(비밀번호·힌트·viewId·inputType …) — L2 필드 판정. */
+    val tapTarget: FieldSignal? = null,
+    /** v0.2.0 — `type_text` 대상(포커스된 편집 노드)의 필드 신호 — L2 필드 판정. */
+    val focusedField: FieldSignal? = null,
 )
 
 /**
  * v0.1.12 — 차단 진단 메타데이터(안전한 값만 · 민감 원문 텍스트 절대 금지).
  * 응답의 JSON-RPC `error.data` (`reason`, `keyword_category`, `keyword_scope`, `matched_condition`, `action`)로 나간다.
+ * v0.2.0 — `guard_tier`("L0|L1|L2") · `guard_rule`("L2.action_button" …) 추가.
  */
 data class GuardDetail(
     /** "payment" | "transfer" | … | "mixed" | null */
@@ -44,14 +50,30 @@ data class GuardDetail(
     val matchedCondition: String? = null,
     /** 요청 메서드 이름("tree"·"screenshot"·"tap" …) */
     val action: String? = null,
+    /** v0.2.0 — 가드 등급("L0"·"L1"·"L2"). */
+    val tier: String? = null,
+    /** v0.2.0 — 판정 규칙 키(`L2.action_button` · `L2.sensitive_field` …). */
+    val rule: String? = null,
 )
 
 sealed interface GuardDecision {
     data object Allowed : GuardDecision
+
     data class Denied(
         val reason: StopReason,
         val packageName: String? = null,
         /** v0.1.12 — 키워드 가드 차단 사유 메타데이터(원문 텍스트 없음). 그 밖에는 null. */
+        val detail: GuardDetail? = null,
+    ) : GuardDecision
+
+    /**
+     * v0.2.0 — L2 강제 확인(CONFIRM) — 폰 생체/기기 인증(ApprovalGate)을 거쳐야 실행된다.
+     * 컨트롤러는 이 결정을 만나면 종전 「민감 동작 CONFIRM」 경로(operation_id · 60초 TTL)로 보낸다.
+     */
+    data class NeedsConfirm(
+        val rule: String,
+        val reason: StopReason = StopReason.CONFIRM_NEEDED,
+        val tier: String = GuardTier.L2.key,
         val detail: GuardDetail? = null,
     ) : GuardDecision
 }
@@ -59,20 +81,17 @@ sealed interface GuardDecision {
 /**
  * 허용 목록 우선(default-deny) 안전 검사 — 순수 Kotlin.
  *
- * 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드
- * → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록** → 민감 키워드(v0.1.12).
- * 허용 목록 밖은 키워드·캡처와 무관하게 거부한다. 차단 목록·하드 차단은 승인·원격 요청으로 해제되지 않는다.
+ * 우선순위(v0.2.0): 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 패키지(창 없음 · 하드 차단 > 차단 목록 > 허용 목록)
+ * → **L0 동작(KEY·SWIPE·TREE·SCREENSHOT · 허용 일반 앱 OPEN_APP)은 여기서 통과** →
+ * TAP/LONG_PRESS·TYPE_TEXT 는 **타깃·필드 기준 L2(CONFIRM) 또는 비밀번호 필드 거부** → 미분류 키워드만 fail-closed(`KEYWORD_GUARD`).
  *
- * v0.1.12 — 민감 키워드 과차단 개선:
- *  · 키워드 검사를 패키지 검사 **뒤로** 옮겼다 → 민감 앱(차단 목록)은 `BLOCKED_APP`/`HARD_BLOCKED` 로 먼저 거부되고
- *    키워드 완화(마스킹) 경로에 절대 도달하지 않는다.
- *  · 일반 앱의 **산문(편집 불가·비액션)** 일치만 [KeywordScope.PROSE] — 읽기 전용 `tree`·`screenshot` 만 허용하고
- *    컨트롤러가 일치 노드를 마스킹한다. 탭·입력·전송·스와이프·키는 계속 `KEYWORD_GUARD` 로 차단한다.
- *  · 편집 필드·힌트·짧은 액션 라벨·미분류 키워드는 [KeywordScope.ACTIONABLE] — 읽기 포함 전부 차단(fail-closed).
- *
- * v0.1.13 — 안전 탈출 내비게이션([SafeNavigationPolicy]): 키워드가 일치한 화면에서도 `key back`·`key home` 과
- *  **허용 목록 안 일반 앱으로의 `open_app`** 은 허용한다(둘 다 위 패키지 검사·비밀번호 필드 검사를 통과한 뒤에만 판정).
- *  차단/하드 차단(금융·결제·인증) 패키지·허용 밖 앱·비밀번호 필드·CONFIRM 대기·잠금·화면 꺼짐은 종전대로 먼저 거부된다.
+ * v0.2.0 변경 요지(「스마트 가드」):
+ *  · 화면 산문의 민감 단어(PROSE)는 차단 사유가 아니다 — L1 마스킹·라벨로 강등(탐색·뒤로가기·앱 열기·캡처 계속).
+ *  · 비밀번호 필드는 **필드 단위** — 화면에 비밀번호 필드가 있어도 `back`/`home`/`open_app`·다른 필드 탭은 허용.
+ *    그 필드를 탭(`tapTarget.isPassword`)하거나 입력(`focusedField.isPassword`)할 때만 `PASSWORD_FIELD`.
+ *  · 실제 위험 동작만 정밀 보호 — 짧은 위험 버튼 라벨([SmartGuardPolicy.isRiskLabel]) · 위험 리소스 id ·
+ *    민감 입력 필드(OTP·카드·계좌…) · 확인 대화상자 버튼 → [GuardDecision.NeedsConfirm](CONFIRM 유지).
+ *  · 차단/하드 차단(금융·결제·인증) 패키지 · 허용 목록 밖 앱 · CONFIRM 대기 · 잠금 · 화면 꺼짐은 종전대로 **먼저** 거부.
  */
 class AllowlistGuard(
     private val config: BlockedConfigFile?,
@@ -89,7 +108,6 @@ class AllowlistGuard(
         if (ctx.isKeyguard) return deny(StopReason.LOCKED)
         if (ctx.confirmActive) return deny(StopReason.CONFIRM_ACTIVE)
         if (ctx.rateLimited) return deny(StopReason.RATE_LIMITED)
-        if (ctx.passwordField) return deny(StopReason.PASSWORD_FIELD)
 
         val fg = ctx.foregroundPackage?.takeIf { it.isNotBlank() } ?: return deny(StopReason.UNKNOWN_PACKAGE)
         if (ctx.appWindowPackages.isEmpty()) return deny(StopReason.EMPTY_WINDOWS)
@@ -112,40 +130,129 @@ class AllowlistGuard(
             if (target in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, target)
             if (target in blocked) return deny(StopReason.BLOCKED_APP, target)
             if (target !in allowlist) return deny(StopReason.TARGET_NOT_ALLOWED, target)
-        } else {
-            // 3) 대상 노드 소속 패키지 검사
-            for (pkg in ctx.targetNodePackages) {
-                if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
-                if (pkg in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, pkg)
-                if (pkg in blocked) return deny(StopReason.BLOCKED_APP, pkg)
-                if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
-            }
-            // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
-            if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
+            // L0 — 비금융·허용 일반 앱 열기. 화면 글자는 보지 않는다.
+            return GuardDecision.Allowed
         }
 
-        // 5) 민감 키워드(v0.1.12 → v0.1.13) — 통과한(일반·허용) 앱 화면에서만 문맥을 본다.
+        // 3) 대상 노드 소속 패키지 검사
+        for (pkg in ctx.targetNodePackages) {
+            if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
+            if (pkg in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, pkg)
+            if (pkg in blocked) return deny(StopReason.BLOCKED_APP, pkg)
+            if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
+        }
+        // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
+        if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
+
+        // 5) L0 — 화면 글자로 막지 않는 동작: key(back/home/recents) · swipe · tree · screenshot
+        when (ctx.action) {
+            GuardedAction.KEY, GuardedAction.SWIPE, GuardedAction.TREE, GuardedAction.SCREENSHOT -> return GuardDecision.Allowed
+            GuardedAction.OPEN_APP -> return GuardDecision.Allowed
+            GuardedAction.TAP, GuardedAction.LONG_PRESS -> return decideTap(ctx)
+            GuardedAction.TYPE_TEXT -> return decideTypeText(ctx)
+        }
+    }
+
+    /** TAP · LONG_PRESS — 「누르려는 그 노드」로만 판정한다(화면 산문은 보지 않는다 · L1 마스킹만). */
+    private fun decideTap(ctx: GuardContext): GuardDecision {
+        val field = ctx.tapTarget
+        // 비밀번호 필드 대상 탭 → 거부(필드 단위).
+        if (field?.isPassword == true) return deny(StopReason.PASSWORD_FIELD)
+        // 필드 신호가 없는 레거시·좌표 경로에서 화면에 비밀번호 필드가 있으면 종전처럼 보수적으로 거부한다.
+        if (field == null && ctx.passwordField) return deny(StopReason.PASSWORD_FIELD)
+
+        val label = ctx.tapTargetText ?: field?.label
+        if (SmartGuardPolicy.isRiskLabel(label)) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_ACTION_BUTTON,
+                detail = detailFor(ctx, rule = GuardRules.L2_ACTION_BUTTON),
+            )
+        }
+        if (field != null && SmartGuardPolicy.isRiskId(field.viewId)) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_RISK_ID,
+                detail = detailFor(ctx, rule = GuardRules.L2_RISK_ID),
+            )
+        }
+        if (SmartGuardPolicy.isSensitiveField(field)) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_SENSITIVE_FIELD,
+                detail = detailFor(ctx, rule = GuardRules.L2_SENSITIVE_FIELD),
+            )
+        }
+        if (SmartGuardPolicy.isDialogConfirmTap(ctx.nodeTextForKeywordCheck, label)) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_DIALOG_CONFIRM,
+                detail = detailFor(ctx, rule = GuardRules.L2_DIALOG_CONFIRM),
+            )
+        }
+
         val scan = keywordScan(ctx)
-        if (scan.matched) {
-            val readOnly = ctx.action == GuardedAction.TREE || ctx.action == GuardedAction.SCREENSHOT
-            val allowsMaskedRead = scan.scope == KeywordScope.PROSE && readOnly
-            // v0.1.13 — 비파괴 탈출 내비게이션 화이트리스트(back·home · 허용된 일반 앱 open_app)는 키워드 일치와 무관하게 허용.
-            //  차단/하드 차단 패키지·허용 목록 밖·비밀번호 필드·CONFIRM 대기·잠금·화면 꺼짐은 위 1~4 단계에서 이미 거부된다.
-            val allowsSafeNavigation = SafeNavigationPolicy.allowsKeywordBypass(ctx.action, ctx.escapeKey)
-            if (!allowsMaskedRead && !allowsSafeNavigation) {
-                return GuardDecision.Denied(
-                    reason = StopReason.KEYWORD_GUARD,
-                    detail = GuardDetail(
-                        keywordCategory = scan.categoryKey,
-                        keywordScope = scan.scope.key,
-                        matchedCondition = scan.primaryCondition,
-                        action = ctx.action.key(),
-                    ),
+        // 미분류 키워드(분류표에 없는 새 키워드)는 종전처럼 fail-closed.
+        if (scan.hits.any { it.category == KeywordCategory.OTHER }) {
+            return keywordDenied(ctx, scan)
+        }
+        // 화면에 짧은 액션 라벨·편집 필드·힌트 민감어가 있는데 탭 대상 신호를 모른다 → 확인(CONFIRM).
+        if (scan.actionable && field == null && label == null) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_UNVERIFIED_TARGET,
+                detail = detailFor(ctx, rule = GuardRules.L2_UNVERIFIED_TARGET, scan = scan),
+            )
+        }
+        // L1 — 산문 민감 단어는 마스킹·라벨일 뿐 탐색을 막지 않는다.
+        return GuardDecision.Allowed
+    }
+
+    /** TYPE_TEXT — 「입력 대상 필드」로만 판정한다. */
+    private fun decideTypeText(ctx: GuardContext): GuardDecision {
+        val field = ctx.focusedField
+        if (field != null) {
+            if (field.isPassword) return deny(StopReason.PASSWORD_FIELD)
+            if (SmartGuardPolicy.isSensitiveField(field)) {
+                return GuardDecision.NeedsConfirm(
+                    rule = GuardRules.L2_SENSITIVE_FIELD,
+                    detail = detailFor(ctx, rule = GuardRules.L2_SENSITIVE_FIELD),
                 )
             }
+            return GuardDecision.Allowed
         }
-
+        // 포커스 필드 신호 없음 — 화면에 비밀번호 필드가 있으면 거부, 민감어(ACTIONABLE)가 있으면 확인.
+        if (ctx.passwordField) return deny(StopReason.PASSWORD_FIELD)
+        val scan = keywordScan(ctx)
+        if (scan.hits.any { it.category == KeywordCategory.OTHER }) {
+            return keywordDenied(ctx, scan)
+        }
+        if (scan.actionable) {
+            return GuardDecision.NeedsConfirm(
+                rule = GuardRules.L2_SENSITIVE_FIELD,
+                detail = detailFor(ctx, rule = GuardRules.L2_SENSITIVE_FIELD, scan = scan),
+            )
+        }
         return GuardDecision.Allowed
+    }
+
+    private fun keywordDenied(ctx: GuardContext, scan: KeywordScan): GuardDecision.Denied = GuardDecision.Denied(
+        reason = StopReason.KEYWORD_GUARD,
+        detail = GuardDetail(
+            keywordCategory = scan.categoryKey,
+            keywordScope = scan.scope.key,
+            matchedCondition = scan.primaryCondition,
+            action = ctx.action.key(),
+            tier = GuardTier.L2.key,
+            rule = "L2.unclassified_keyword",
+        ),
+    )
+
+    private fun detailFor(ctx: GuardContext, rule: String, scan: KeywordScan? = null): GuardDetail? {
+        val s = scan ?: keywordScan(ctx).takeIf { it.matched }
+        return GuardDetail(
+            keywordCategory = s?.categoryKey,
+            keywordScope = s?.scope?.key,
+            matchedCondition = s?.primaryCondition,
+            action = ctx.action.key(),
+            tier = GuardTier.L2.key,
+            rule = rule,
+        )
     }
 
     fun isAllowed(ctx: GuardContext): Boolean = decide(ctx) == GuardDecision.Allowed

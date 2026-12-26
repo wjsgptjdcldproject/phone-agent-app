@@ -254,8 +254,12 @@ class IslandOverlayController(
 
         when (event.phase) {
             ActionPhase.STARTED, ActionPhase.ACTING, ActionPhase.VERIFYING -> {
-                v.director.showActionPhrase(phrase.text, avatar, now)
-                v.scheduleFrame()
+                // v0.2.0 (B-3) — v0.1.13 세션 명령 한 줄(`누르기 · 커뮤니티` · `앱 열기 · 당근` …)이 이미 떠 있으면
+                //  옛 ActionPhrases 진행 문구(`커서 옮기는…` · `당근 누르는 중`)로 덮지 않는다. 결과 표시는 그대로 한다.
+                if (!v.director.isShowingSessionCommand()) {
+                    v.director.showActionPhrase(phrase.text, avatar, now)
+                    v.scheduleFrame()
+                }
             }
 
             ActionPhase.FINISHED_OK -> presentResult(

@@ -90,19 +90,23 @@ class KeywordGuardV013Test {
     @Test
     fun nonEscapeKeyAndWriteActionsStayBlockedUnderKeywordGuard() {
         val g = guard()
-        for (nodes in listOf(prose, actionable)) {
-            // recents(escapeKey=false) · 탭 · 스와이프 · 입력 → 계속 KEYWORD_GUARD
-            for (a in listOf(GuardedAction.KEY, GuardedAction.TAP, GuardedAction.LONG_PRESS, GuardedAction.SWIPE, GuardedAction.TYPE_TEXT)) {
-                val d = g.decide(ctx(a, keywordNodes = nodes, escapeKey = false))
-                assertTrue("$a → $d", d is GuardDecision.Denied)
-                d as GuardDecision.Denied
-                assertEquals("$a", StopReason.KEYWORD_GUARD, d.reason)
-                assertEquals("$a", a.key(), d.detail?.action)
-            }
+        // v0.2.0 — 산문(prose)의 민감 단어는 L1 마스킹·라벨이다 — 탭·스와이프·입력·키 모두 허용(과차단 해소).
+        for (a in listOf(GuardedAction.KEY, GuardedAction.TAP, GuardedAction.LONG_PRESS, GuardedAction.SWIPE, GuardedAction.TYPE_TEXT)) {
+            assertEquals("prose · $a → L1 허용", GuardDecision.Allowed, g.decide(ctx(a, keywordNodes = prose, escapeKey = false)))
         }
-        // escapeKey=true 라도 KEY 가 아닌 동작(탭)은 우회하지 않는다
-        val tap = g.decide(ctx(GuardedAction.TAP, keywordNodes = prose, escapeKey = true))
-        assertTrue(tap is GuardDecision.Denied && tap.reason == StopReason.KEYWORD_GUARD)
+        // recents(escapeKey=false) 도 L0 키 — v0.2.0 부터 항상 허용.
+        assertEquals(GuardDecision.Allowed, g.decide(ctx(GuardedAction.KEY, keywordNodes = prose, escapeKey = false)))
+        // 짧은 위험 버튼 라벨(「송금」)을 향하지 않은 탭(대상 라벨 있음)은 actionable 민감어가 있어도 L1 허용.
+        val tapOther = g.decide(
+            ctx(GuardedAction.TAP, keywordNodes = actionable, escapeKey = true).copy(tapTargetText = "커뮤니티", tapTarget = FieldSignal(isClickable = true, label = "커뮤니티"))
+        )
+        assertEquals("대상이 위험 라벨이 아니면 허용: $tapOther", GuardDecision.Allowed, tapOther)
+        // 실제 위험 라벨(「송금」) 탭은 L2 CONFIRM.
+        val tapRisk = g.decide(
+            ctx(GuardedAction.TAP, keywordNodes = actionable, escapeKey = true).copy(tapTargetText = "송금", tapTarget = FieldSignal(isClickable = true, label = "송금"))
+        )
+        assertTrue(tapRisk is GuardDecision.NeedsConfirm)
+        assertEquals(GuardRules.L2_ACTION_BUTTON, (tapRisk as GuardDecision.NeedsConfirm).rule)
     }
 
     // ------------------------------------------------------------ ② open_app 안전 탈출
@@ -169,10 +173,14 @@ class KeywordGuardV013Test {
     @Test
     fun passwordFieldConfirmLockScreenOffAndNotAllowlistedStillWinOverEscapeWhitelist() {
         val g = guard(allow = setOf(daangn))
-        // 비밀번호 필드 → PASSWORD_FIELD 가 먼저
+        // v0.2.0 — 비밀번호 필드는 필드 단위. back·home·읽기는 허용되고, 비밀번호 필드 탭/입력만 거부한다.
+        assertEquals(
+            GuardDecision.Allowed,
+            g.decide(ctx(GuardedAction.KEY, keywordNodes = prose, escapeKey = true, passwordField = true)),
+        )
         assertEquals(
             GuardDecision.Denied(StopReason.PASSWORD_FIELD),
-            g.decide(ctx(GuardedAction.KEY, keywordNodes = prose, escapeKey = true, passwordField = true)),
+            g.decide(ctx(GuardedAction.TAP, keywordNodes = prose, passwordField = true).copy(tapTarget = FieldSignal(isPassword = true))),
         )
         // CONFIRM 대기 중 → CONFIRM_ACTIVE
         assertEquals(

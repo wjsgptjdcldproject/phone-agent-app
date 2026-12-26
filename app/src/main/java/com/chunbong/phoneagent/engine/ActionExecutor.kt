@@ -4,8 +4,10 @@ import android.os.SystemClock
 import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
+import com.chunbong.phoneagent.core.ActionTiming
 import com.chunbong.phoneagent.core.AuditEntry
 import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.FastModePolicy
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.PreviewLeadPolicy
 import com.chunbong.phoneagent.core.RectX
@@ -68,6 +70,8 @@ class ActionExecutor(
         postVerify: suspend () -> PostVerifyPolicy.PostVerifyOutcome,
         /** 마지막 suspend 뒤 메인 스레드에서 실행하는 최종 관문 — null 이면 허용(v0.1.7 A01). */
         beforeDispatch: () -> StopReason? = { null },
+        /** v0.2.0 — 고속 모드 타임라인(기본 [FastModePolicy.NORMAL]). 고속 모드는 리드 80ms · 고정 650ms 대기 0. */
+        timing: ActionTiming = FastModePolicy.NORMAL,
     ): ActionResult {
         val startedAt = now()
         var phase: ActionPhase = ActionPhase.STARTED
@@ -82,13 +86,13 @@ class ActionExecutor(
         val leadStart = commitAt!!
 
         // 0.05~0.10 — 보안 확인 캡처(신호만, 비트맵 즉시 폐기)는 recheck 안에서 수행
-        // +0.270 (커밋 기준) — STOP·전경 앱·대상 위치·창 목록 재확인
-        delayUntil(leadStart, Guardrails.RECONFIRM_AT_MS)
+        // +0.270 (컴밋 기준) — STOP·전경 앱·대상 위치·창 목록 재확인
+        delayUntil(leadStart, timing.reconfirmAtMs)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
         recheck()?.let { reason -> return finishDenied(action, reason, startedAt, reason.key) }
 
-        // 커밋 뒤 최소 250ms 선행 노출 보장(v0.1.7 A03) — 재확인이 그보다 빨리 끝나도 이 시각 전엔 실행하지 않는다.
-        delayUntil(leadStart, Guardrails.LEAD_TIME_MS)
+        // 커밋 뒤 최소 선행 노출 보장(v0.1.7 A03) — 일반 250ms · 고속 80ms(폰 로컬 토글에서만).
+        delayUntil(leadStart, timing.leadMs)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
         // 최종 관문(v0.1.7 A01) — 마지막 suspend 뒤 메인 스레드에서 세대·상태·서비스·화면·시각화 유지 재확인.
@@ -103,7 +107,8 @@ class ActionExecutor(
         // 0.65 — 후검증
         phase = ActionPhase.VERIFYING
         emit(ActionEvent(ActionPhase.VERIFYING, action.kind, action.appLabel, action.targetPackage, now() - startedAt, null, action.commandId))
-        delayUntil(leadStart, Guardrails.POST_VERIFY_AT_MS)
+        // v0.2.0 — 고속 모드는 고정 650ms 추기를 하지 않고 바로 이벤트 기반 후검증으로 들어간다.
+        if (timing.postVerifyAtMs > 0L) delayUntil(leadStart, timing.postVerifyAtMs)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
         val elapsed = now() - startedAt

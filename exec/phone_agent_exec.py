@@ -37,8 +37,10 @@ FORBIDDEN_ENV_MARKERS = ("AI_CHATROOM_WEBAPP", "CHATROOM_WEBAPP", "CLOUDFLARE_TU
 FORBIDDEN_PARENT_MARKERS = ("webapp/server.py", "webapp\\server.py", "chatroom.py", "cloudflared")
 SUPPORTED_METHODS = (
     "status", "tree", "screenshot", "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
-    # v0.1.13 — 작업 세션(상시 아일랜드 수명): session_start(label=… · idle_timeout_ms=…) · session_end · session_status
+    # v0.1.13 — 작업 세션(상시 아일랜드 수명): session_start(label=… · idle_timeout_ms=… · fast_mode=true|false) · session_end · session_status
     "session_start", "session_end", "session_status",
+    # v0.2.0 — 화면 이벤트 스트림(변화 diff 구독): stream_start(min_interval_ms=… quiet_ms=… max_per_sec=…) · stream_stop · stream_state
+    "stream_start", "stream_stop", "stream_state",
 )
 DEFAULT_TTL_SECONDS = 30.0
 # v0.1.7 A19 — 결과를 받은 뒤 "검증(verified)"까지 확인해야 하는 동작 메서드.

@@ -49,13 +49,22 @@ object ScreenGuard {
     }
 
     /**
-     * v0.1.10 V19-F1 — 탭·롱프레스의 CONFIRM 판정(순수 로직 · 컨트롤러가 그대로 호출).
+     * v0.1.10 V19-F1 → v0.2.0 스마트 가드 L2 — 탭·롱프레스의 CONFIRM 판정(순수 로직 · 컨트롤러가 그대로 호출).
      *
-     * v0.1.9 회귀: `(tapTargetText ?: nodeTextForKeywordCheck)` 로 탭 대상 라벨이 **있으면** 화면 텍스트를
-     * 아예 보지 않았다 → 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예] 를 누르면 CONFIRM 없이 실행됐다
-     * (KeywordGuard 는 결제·송금 등만 보고 삭제·전송·보내기·주문·구독·허용·권한은 없다).
-     * v0.1.10: **탭 대상 라벨과 화면 텍스트 둘 다** 검사한다(OR — 거짓 양성 증가는 안전 쪽으로 감수).
+     * v0.1.13 까지는 「탭 라벨 ∨ 화면 전체 텍스트」 OR 규칙이라, 화면 산문에 민감 단어(예: 당근 검색 결과 「이체」)가
+     * 하나만 있어도 그 화면의 **모든 탭**(리스트 항목·칩)이 CONFIRM 이 됐다(과차단).
+     *
+     * v0.2.0 해석 — **실제 위험 타깃일 때만** 확인을 요구한다:
+     *  ① 탭 대상 라벨이 짧은 위험 버튼 라벨([SmartGuardPolicy.isRiskLabel] — 「송금」「결제하기」「삭제」「보내기」 …)
+     *  ② 확인 대화상자의 확인 버튼([SmartGuardPolicy.isDialogConfirmTap] — 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예])
+     *  ③ 탭 대상 라벨을 모르는 호출(레거시)에서 화면에 확인 대화상자 문구만 있으면 보수적으로 확인.
+     * 긴 산문(채팅 미리보기·상품 설명)은 ①의 길이·단어·정본 일치에서 자동 제외된다.
      */
-    fun requiresConfirmForTap(kind: ActionKind, tapTargetText: String?, screenText: String?): Boolean =
-        requiresConfirm(kind, tapTargetText?.take(200)) || requiresConfirm(kind, screenText?.take(200))
+    fun requiresConfirmForTap(kind: ActionKind, tapTargetText: String?, screenText: String?): Boolean {
+        if (kind == ActionKind.TYPE_TEXT) return false
+        if (SmartGuardPolicy.isRiskLabel(tapTargetText)) return true
+        if (SmartGuardPolicy.isDialogConfirmTap(screenText, tapTargetText)) return true
+        if (tapTargetText.isNullOrBlank() && SmartGuardPolicy.dialogConfirm(screenText)) return true
+        return false
+    }
 }

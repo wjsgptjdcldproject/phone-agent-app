@@ -16,6 +16,12 @@ data class AppSettings(
     val oneShotScreenshotAllowed: Boolean = true,
     /** 감사 로그 기록(명령 ID·결과만). */
     val auditLogEnabled: Boolean = true,
+    /**
+     * v0.2.0 — 「고속 모드」 (폰 로컬 설정 · 기본 꺼짐).
+     *  · 켜면 리드타임 250→80ms · 고정 650ms 후검증 대기 제거(이벤트 기반 settle) · 중복 스냅샷 재사용 → tap_node 180~330ms 목표.
+     *  · 원격 요청으로는 이 값을 바꿀 수 없다(폰 설정 탭 토글에서만) · 세션 동안만 켜는 `session_start.fast_mode` 토글도 있다.
+     */
+    val fastMode: Boolean = false,
     /** 자동 OFF(무동작, 분): 5/15/30/60 · **0 = 자동 OFF 없음(항상 대기)**. v0.1.12: 저전력 상시 대기를 위해 0 추가. */
     val autoOffMinutes: Int = 15,
     /**

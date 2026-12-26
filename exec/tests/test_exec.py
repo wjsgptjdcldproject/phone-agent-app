@@ -544,5 +544,30 @@ class SessionMethodTest(unittest.TestCase):
         self.assertEqual((False, "screen_off"), pexec.evaluate_response(200, err, "sid-1"))
 
 
+class StreamMethodTest(unittest.TestCase):
+    """v0.2.0 — 화면 이벤트 스트림(변화 diff 구독) 메서드 3종 허용 · 셸 금지 유지 · 검증 강제 대상 아님."""
+
+    def test_stream_methods_are_supported_and_build_envelopes(self):
+        for m in ("stream_start", "stream_stop", "stream_state"):
+            self.assertIn(m, pexec.SUPPORTED_METHODS)
+        env = pexec.build_envelope("stream_start", {"min_interval_ms": 120, "quiet_ms": 80, "max_per_sec": 8}, seq=7)
+        self.assertEqual("stream_start", env["method"])
+        self.assertEqual(120, env["params"]["min_interval_ms"])
+        self.assertEqual(8, env["params"]["max_per_sec"])
+        env2 = pexec.build_envelope("stream_stop", {}, seq=8)
+        self.assertEqual("stream_stop", env2["method"])
+        with self.assertRaises(pexec.ExecError):
+            pexec.build_envelope("shell", {}, seq=1)
+        for m in ("stream_start", "stream_stop", "stream_state"):
+            self.assertNotIn(m, pexec.VERIFY_REQUIRED_METHODS)
+
+    def test_stream_and_tree_responses_pass_evaluate_response(self):
+        ok = {"jsonrpc": "2.0", "id": "st-1", "result": {"ok": True, "verified": True, "evidence": "stream_start", "active": True, "rev": 1}}
+        self.assertEqual((True, "ok"), pexec.evaluate_response(200, ok, "st-1", require_verified=False))
+        # tree 응답(텍스트 포함 · rev · needs_screenshot)
+        tree = {"jsonrpc": "2.0", "id": "tr-1", "result": {"ok": True, "verified": True, "evidence": "tree", "rev": 3, "needs_screenshot": False}}
+        self.assertEqual((True, "ok"), pexec.evaluate_response(200, tree, "tr-1", require_verified=False))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
