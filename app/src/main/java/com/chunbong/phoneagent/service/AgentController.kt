@@ -51,7 +51,6 @@ import com.chunbong.phoneagent.core.RpcResponse
 import com.chunbong.phoneagent.core.ScreenOnPolicy
 import com.chunbong.phoneagent.core.SessionEndPolicy
 import com.chunbong.phoneagent.core.SessionStartPolicy
-import com.chunbong.phoneagent.core.StopMovePolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.engine.ActionExecutor
@@ -68,14 +67,11 @@ import com.chunbong.phoneagent.net.ReplayGuard
 import com.chunbong.phoneagent.net.ReverseWssClient
 import com.chunbong.phoneagent.overlay.GlassOverlayController
 import com.chunbong.phoneagent.overlay.ServiceLossGuard
-import com.chunbong.phoneagent.overlay.StopPosition
-import com.chunbong.phoneagent.overlay.StopSnapPlanner
 import com.chunbong.phoneagent.overlay.StopWindowController
 import com.chunbong.phoneagent.overlay.ThemeModel
 import com.chunbong.phoneagent.overlay.ThemeRepository
 import com.chunbong.phoneagent.overlay.islandConfig
 import com.chunbong.phoneagent.overlay.island.IslandOverlayController
-import com.chunbong.phoneagent.overlay.island.SnapDecision
 import com.chunbong.phoneagent.security.AllowlistGuard
 import com.chunbong.phoneagent.security.ApprovalGate
 import com.chunbong.phoneagent.security.GuardContext
@@ -95,8 +91,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -257,7 +251,7 @@ class AgentController(private val context: Context) {
         glass = GlassOverlayController(service)
         stopWindow = StopWindowController(
             service = service,
-            plannerProvider = { service.stopSnapPlanner() },
+            geometryProvider = { service.stopEdgeGeometry() },
             onStop = { stopFromOverlay() },
             colorProvider = { com.chunbong.phoneagent.ui.AuroraLooks.byId(themeRepository.load().lookId).down.toInt() },
         ).also { sw ->
@@ -1434,8 +1428,7 @@ class AgentController(private val context: Context) {
         stateMachine.markActivity()
         notifyState()
         val generation = killSwitch.beginAction() ?: return Protocol.errorFor(StopReason.STOPPED_BY_USER, prepared.commandId)
-        val planner = svc.stopSnapPlanner()
-        val stopWin = stopWindow
+        // v0.1.11 — STOP 은 우측 상단 엣지 핸들(접힘/펼침)로 고정. 동작 대상과 겹칠 때 다른 위치로 스냅 이동하지 않는다.
         // v0.1.8 A05 — 재확인 시점의 동작 전 화면 지문(동작 뒤 변화 관찰의 기준).
         var beforeDigest: PostVerifyPolicy.UiDigest? = null
 
@@ -1443,27 +1436,6 @@ class AgentController(private val context: Context) {
             action = prepared,
             generation = generation,
             preview = {
-                // STOP 스냅(§13-5 규칙 1) — 이동 완료 후 첫 프레임
-                if (planner != null && stopWin != null) {
-                    val density = svc.lastGeometry?.density ?: 1f
-                    val decision = island?.planStopForTarget(
-                        planner = planner,
-                        current = stopWin.position,
-                        targetX = prepared.x.toFloat(),
-                        targetY = prepared.y.toFloat(),
-                        touchRadiusPx = Guardrails.STOP_TOUCH_RADIUS_DP * density,
-                        rippleRadiusPx = Guardrails.STOP_RIPPLE_RADIUS_DP * density,
-                        bufferPx = Guardrails.STOP_BUFFER_DP * density,
-                    )
-                    when (decision) {
-                        is SnapDecision.CancelAction -> return@run null
-                        is SnapDecision.MoveTo -> {
-                            // v0.1.7 A07 — 복귀 예약 취소·대기 교체·미도착/타임아웃이면 동작을 거절한다(탭 0).
-                            if (!suspendUntilMoved(stopWin, decision.position, decision.animateMs)) return@run null
-                        }
-                        else -> Unit
-                    }
-                }
                 val theme = themeRepository.load()
                 // v0.1.6 PA-4 — "시각화 못 하면 탭 안 함" 불변식: glass 가 없거나 addWindow 가 실패하면 false 를
                 //  그대로 돌려줘 ActionExecutor 가 preview_failed 로 중단하게 한다(v0.1.5 는 무조건 true).
@@ -1602,18 +1574,6 @@ class AgentController(private val context: Context) {
         svc.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
     }.getOrNull()
 
-    /** v0.1.7 A07 — STOP 스냅 이동 완료를 기다린다. 도착·제한 시간 초과·대기 취소(미도착)면 false. */
-    private suspend fun suspendUntilMoved(stopWin: StopWindowController, pos: StopPosition, animateMs: Int): Boolean {
-        val arrived = withTimeoutOrNull(StopMovePolicy.waitTimeoutMs(animateMs)) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                stopWin.moveTo(pos, animateMs) { ok ->
-                    if (cont.isActive) cont.resume(ok)
-                }
-            }
-        } ?: false
-        return StopMovePolicy.mayDispatchAfterMove(arrived)
-    }
-
     private fun onActionEvent(event: ActionEvent) {
         // 상태기계 동기화
         when (event.phase) {
@@ -1629,27 +1589,8 @@ class AgentController(private val context: Context) {
             ActionPhase.STOPPED -> Unit
             else -> Unit
         }
-        // §13-5 규칙 2 — 카드 자동 펼침 직전: 우상단 STOP 이 카드와 겹칠 예정이면 먼저 옮긴다(둘 다 막히면 카드만 접지 않음)
-        // v0.1.4: 강제 펌침(차단·CONFIRM·실패)뿐 아니라 **경과 초과로 펼쳐지는 정상 완료 카드도** 같은 사전 판정을 거친다.
-        var allowCard = true
-        val planner = service?.stopSnapPlanner()
-        val sw = stopWindow
-        val isl = island
-        val willExpand = isl != null && isl.willAutoExpand(event)
-        if (willExpand && planner != null && sw != null && sw.isShowing) {
-            val density = service?.lastGeometry?.density ?: 1f
-            when (val d = isl.planStopForCardExpansion(planner, sw.position, CARD_PREDICTED_ROWS, Guardrails.STOP_BUFFER_DP * density)) {
-                is SnapDecision.MoveTo -> sw.moveTo(d.position, d.animateMs)
-                is SnapDecision.PillOnly -> allowCard = false
-                else -> Unit
-            }
-        }
-        // 아일랜드 표시(표시 전용)
-        island?.onActionEvent(event, allowCard)
-        // 결과가 끝나면 STOP 창 복귀 예약
-        if (event.phase == ActionPhase.FINISHED_OK || event.phase == ActionPhase.FINISHED_UNVERIFIED || event.phase == ActionPhase.BLOCKED_SECURITY || event.phase == ActionPhase.NOT_ALLOWED) {
-            stopWindow?.scheduleReturnToDefault()
-        }
+        // v0.1.11 — STOP 은 우측 상단 엣지 핸들로 고정(아일랜드 카드 펼침 전 스냅 이동 없음 · 아일랜드는 FLAG_NOT_TOUCHABLE 표시 전용)
+        island?.onActionEvent(event, allowCard = true)
         notifyState()
     }
 
@@ -1763,8 +1704,6 @@ class AgentController(private val context: Context) {
         /** v0.1.7 A14 — 서버 hello 인증 성공 여부. */
         private const val KEY_PAIR_VERIFIED = "pair_verified_v1"
         private const val ALIAS_TOKEN = "phone_agent_pair_token_key"
-        /** 카드 펼침 예상 높이 계산용 최대 행 수(§13-3 최근 액션 3줄). */
-        private const val CARD_PREDICTED_ROWS = 3
         /** v0.1.6 PA-2 — 승인 지문 불일치 시 ApprovalGate 에 넘기는 절대 일치할 수 없는 값. */
         private const val APPROVAL_FINGERPRINT_MISMATCH = "\u0000confirm-fingerprint-mismatch"
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L

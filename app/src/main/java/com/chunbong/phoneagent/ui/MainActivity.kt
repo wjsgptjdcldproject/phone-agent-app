@@ -225,8 +225,8 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
                 // 하단 플로팅 탭 바 — 높이 60.dp · glassStrong · 1.dp rim · 터치 48.dp↑ (온보딩 중에는 숨김)
                 if (!showOnboarding) {
                 val tabs = listOf("홈", "제어/보안", "아일랜드/커서", "테마/설정")
-                // v0.1.10 V19-F2 — ON 세션의 우하단 STOP(56dp + 여백 16dp)이 「테마/설정」 탭을 덮던 문제(diag_03: 62.7% 가림)
-                //  → STOP 이 떠 있는 상태에서는 탭바 아래 여유를 72dp 더 두어 탭바 전체를 STOP 위로 올린다(탭 폭 유지 · 글자 잘림 없음).
+                // v0.1.11 — STOP 은 우측 상단 엣지 숨김형 핸들로 이동(StopRevealPolicy) → 하단 탭바와 겹치지 않는다.
+                //  v0.1.10 의 STOP 하단 예약 72dp(총 84dp)는 되돌려, 모든 상태에서 기본 아래 여백 12dp 만 둔다(탭바 복원).
                 val tabBarBottomPadding = StopOverlapPolicy.tabBarBottomPaddingDp(state).dp
                 Row(
                     // 내비게이션 바(제스처·3버튼)만큼 위로 올려 탭이 가려지지 않게 한다

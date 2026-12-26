@@ -15,8 +15,8 @@ import com.chunbong.phoneagent.engine.AccessibilityBackend
 import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.NodeTreeReader
 import com.chunbong.phoneagent.engine.PostVerifyPolicy
+import com.chunbong.phoneagent.core.StopEdgeGeometry
 import com.chunbong.phoneagent.engine.Screenshotter
-import com.chunbong.phoneagent.overlay.StopSnapPlanner
 import com.chunbong.phoneagent.overlay.island.IslandGeometry
 
 data class ScreenGeometry(
@@ -222,18 +222,14 @@ class AgentAccessibilityService : AccessibilityService() {
         PhoneAgentApp.from(this).controller.onGeometryChanged(geometry)
     }
 
-    /** STOP 창 배치 계산기(고정 3위치). */
-    fun stopSnapPlanner(): StopSnapPlanner? {
+    /** v0.1.11 — STOP 엣지 배치용 화면 기하(우측 상단 엣지 핸들 · 아일랜드 아래 · 상태바 인셋). */
+    fun stopEdgeGeometry(): StopEdgeGeometry? {
         val g = lastGeometry ?: refreshGeometry().let { lastGeometry } ?: return null
-        val stopSize = g.density * STOP_SIZE_DP
-        val margin = g.density * STOP_MARGIN_DP
-        return StopSnapPlanner(
+        return StopEdgeGeometry(
             screenW = g.screenW.toFloat(),
             screenH = g.screenH.toFloat(),
-            navInsetBottom = g.navInsetBottom,
             statusBarInset = g.statusBarInset,
-            stopSize = stopSize,
-            margin = margin,
+            density = g.density,
         )
     }
 
@@ -243,9 +239,6 @@ class AgentAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: AgentAccessibilityService? = null
             private set
-
-        const val STOP_SIZE_DP = 56f
-        const val STOP_MARGIN_DP = 16f
 
         fun isConnected(): Boolean = instance != null
     }

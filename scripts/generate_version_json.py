@@ -27,11 +27,11 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.10 — 보안 핫픽스(CONFIRM): 민감 동작 판정을 「탭 대상 라벨 또는 화면 텍스트」 둘 다 검사(OR) — 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예] 탭이 CONFIRM 없이 실행되던 v0.1.9 회귀 수정(ScreenGuard.requiresConfirmForTap)",
-    "UI 핫픽스: ON 세션의 우하단 STOP 버튼이 하단 「테마/설정」 탭을 가리던 겹침 수정 — STOP 이 떠 있으면 탭바 아래 여유 72dp 추가로 탭바 전체를 STOP 위로 올림(탭 폭·글자 유지 · StopOverlapPolicy)",
-    "상태 표시 핫픽스(A24): OFF 상태에서 접근성 서비스를 해제하면 홈이 「접근성 켜짐 · 다시 연결됐어요」로 거짓 표시되던 문제 수정 — instance 해제를 통지보다 먼저, 해제 끝 스냅샷 발행",
-    "회귀 테스트 +11 — ConfirmDecisionRegressionTest(3) · StopOverlapPolicyTest(5) · UnbindDisconnectRegressionTest(3) → 앱 325 + 브리지 53 + 실행기 28",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 11 / 0.1.10",
+    "v0.1.11 — STOP 버튼을 우측 상단 엣지 숨김형 핸들로 변경: 평소엔 화면 오른쪽 엣지(상태바·상단 아일랜드 아래)에 얇은 빨간 핸들(18dp×56dp)만 붙어 있고, 1회 탭 또는 왼쪽 스와이프로 빨간 STOP 원(56dp)이 슬라이드되어 나옴 — STOP 탭 즉시 중단 · 접기 띠/바깥 터치/4초 무조작 시 자동 접힘(StopRevealPolicy · StopRevealStateMachine)",
+    "하단 탭바 복원: STOP 이 우측 상단으로 이동해 하단과 겹치지 않으므로 v0.1.10 의 STOP 아래 여유 72dp(총 84dp)를 0dp 로 되돌려 모든 상태에서 탭바 아래 여백 12dp(StopOverlapPolicy) — 탭 폭·글자 그대로",
+    "STOP 이 아일랜드(TOP_RIGHT) 결과 버블·최대 알약(115%) 아래 12dp 에 오도록 y 오프셋 계산(S24U 상태바 120px → 핸들 y 355..565px, 아일랜드 최대 아래 끝 310px 대비 45px 여유) · FLAG_NOT_FOCUSABLE 유지 · 부착 실패 시 ON 롤백(A02) 유지",
+    "테스트 +17 — StopRevealPolicyTest(16) 신규 · StopOverlapPolicyTest(6) 새 기하로 갱신 → 앱 342 + 브리지 53 + 실행기 28",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 12 / 0.1.11",
 ]
 
 

@@ -8,6 +8,10 @@ import com.chunbong.phoneagent.core.RectX
  * 다음 동작의 대상 좌표(+터치 반경 + 리플 반경 + 8dp 버퍼)가 STOP 사각형과 겹치면
  * 고정 순서의 **다음 위치**로 스냅(≤120ms)한다. 셋 다 겹치면 동작을 취소한다(fail-closed).
  * 동작 종료 후 1.5초 무동작이면 기본 위치(우하단)로 복귀한다.
+ *
+ * v0.1.11 — STOP 이 **우측 상단 엣지 숨김형 핸들**(`StopRevealPolicy` · 접힘 ↔ 펼침)로 바뀌어
+ *  런타임 스냅 이동은 더 이상 쓰지 않는다. 이 파일의 3위치 순수 로직과 회귀 테스트(StopSnapIslandTest ·
+ *  ThemeModelTest)는 v0.1.10 이전 동작 기록·수치 검증용으로 보존한다.
  */
 enum class StopPosition {
     BOTTOM_RIGHT,
