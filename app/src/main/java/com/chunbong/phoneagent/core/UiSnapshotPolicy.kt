@@ -22,6 +22,11 @@ data class UiSnapshot(
     val lastDisconnect: String? = null,
     /** v0.1.12 — 저전력 대기(ARMED 이면서 active window 밖 · FLAG_KEEP_SCREEN_ON 해제)인가. */
     val standby: Boolean = false,
+    /** v0.1.13 — 작업 세션(상시 아일랜드) 진행 중인가 · 정제된 세션 라벨. */
+    val sessionActive: Boolean = false,
+    val sessionLabel: String = "",
+    /** v0.1.13 — 마지막 WSS 끊김 사유(정직한 구분: pong_timeout · replaced · timeout · network_error …). */
+    val lastDisconnectReason: String? = null,
 )
 
 object UiSnapshotPolicy {
@@ -39,6 +44,17 @@ object UiSnapshotPolicy {
     }
 
     fun a11yLabel(connected: Boolean): String = if (connected) "켜짐" else "꺼짐 — 권한 탭에서 켜세요"
+
+    /** v0.1.13 — 작업 세션 한 줄(홈 화면 표시용): 라벨이 있으면 `작업 중 · 당근 UI 탐색`, 없으면 `작업 중`. */
+    fun sessionLabelText(ui: UiSnapshot): String = when {
+        !ui.sessionActive -> "없음"
+        ui.sessionLabel.isNotBlank() -> "작업 중 · ${ui.sessionLabel}"
+        else -> "작업 중"
+    }
+
+    /** v0.1.13 — 마지막 WSS 끊김 사유 한 줄(정직한 구분). 없으면 null. */
+    fun disconnectReasonLabel(ui: UiSnapshot): String? =
+        ui.lastDisconnectReason?.let { "연결 끊김 · ${ActivitySessionPolicy.disconnectReasonText(it)}" }
 
     /**
      * 서비스가 시스템에 의해 해제(unbind)된 뒤 다시 붙었거나 꺼져 있을 때 보여 줄 안내.

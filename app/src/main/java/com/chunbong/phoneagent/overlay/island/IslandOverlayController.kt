@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionPhase
+import com.chunbong.phoneagent.core.ActivitySessionPolicy
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.overlay.ServiceLossGuard
 import com.chunbong.phoneagent.overlay.StopPosition
@@ -168,6 +169,70 @@ class IslandOverlayController(
         lp.x = 0
         lp.y = 0
         return lp
+    }
+
+    // ------------------------------------------------------------ v0.1.13 세션 상시 아일랜드
+    /**
+     * 세션 시작 — 아일랜드가 지금부터 계속 떠 있게 한다(지속 표시 · 결과 후에도 대기 문구로 복귀).
+     * 표시 전용 — 프로토콜·감사 로그·STOP 위치를 바꾸지 않는다.
+     */
+    fun showSessionWaiting(text: String) {
+        if (landscape) return
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
+        val v = ensureView()
+        v.director.configure(configProvider())
+        v.director.showPersistent(text, AgentMember.DEFAULT, SystemClock.uptimeMillis())
+        v.scheduleFrame()
+    }
+
+    /** 대기 문구 갱신(경과 초) — 대기 중일 때만 조용히 바꾼다. */
+    fun refreshSessionWaiting(text: String) {
+        if (landscape) return
+        val v = view ?: return
+        if (!v.director.isPersistent) return
+        v.director.refreshWaiting(text, AgentMember.DEFAULT, SystemClock.uptimeMillis())
+        v.scheduleFrame()
+    }
+
+    /** 명령 한 줄 표시(세션 자동 시작 포함) — `앱 열기 · 당근` · `화면 구조 읽는 중` … */
+    fun showSessionCommand(text: String) {
+        if (landscape) return
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
+        val v = ensureView()
+        v.director.configure(configProvider())
+        v.director.showSessionCommand(text, AgentMember.DEFAULT, SystemClock.uptimeMillis())
+        v.scheduleFrame()
+    }
+
+    /** 오류 한 줄(3초) 표시 후 세션 대기로 복귀. */
+    fun showSessionError(text: String) {
+        if (landscape) return
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
+        val v = ensureView()
+        v.director.configure(configProvider())
+        v.director.showSessionError(text, AgentMember.DEFAULT, SystemClock.uptimeMillis(), ActivitySessionPolicy.ERROR_HOLD_MS)
+        v.scheduleFrame()
+    }
+
+    /** 연결 끊김 등 세션 종료 — 사유 한 줄(3초)을 보여 주고 스스로 내려간다. */
+    fun showSessionEnded(text: String) {
+        val v = view ?: return
+        if (!ServiceLossGuard.mayAddOverlay(serviceUsable(), windowAddAllowed)) return
+        v.director.configure(configProvider())
+        v.director.showSessionEnded(text, AgentMember.DEFAULT, SystemClock.uptimeMillis(), ActivitySessionPolicy.DISCONNECT_HOLD_MS)
+        v.scheduleFrame()
+    }
+
+    /** 세션 종료 — 대기 알약을 접고 창을 내린다. */
+    fun endSession() {
+        val v = view ?: return
+        v.director.hideSession(SystemClock.uptimeMillis())
+        v.scheduleFrame()
+    }
+
+    /** STOP 표시처럼 결과 하나만 보여 주고 내려가게 — 세션 유지 플래그만 해제한다. */
+    fun clearPersistentSession() {
+        view?.director?.clearPersistentFlag()
     }
 
     // ------------------------------------------------------------ 액션 이벤트 → 문구

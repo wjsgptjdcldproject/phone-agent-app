@@ -7,6 +7,8 @@
     AI 단톡방 웹 서버(`webapp/server.py`·`chatroom.py`)·그 자식 CLI 프로세스·Cloudflare 터널 경유 호출은 거부한다.
   · 터널 헤더(CF-Connecting-IP·CF-Ray)를 절대 붙이지 않고, 환경 프록시도 쓰지 않는다(ProxyHandler({})).
   · 명령 봉투: commandId(uuid) · seq · expiresAtMs · method · params. `shell` 없음.
+  · v0.1.13 — 작업 세션: `phone_agent_exec.py session_start label="당근 UI 탐색"` / `session_end` / `session_status`.
+    (명시 세션 없이 보통 명령만 보내도 폰이 첫 명령에서 자동으로 세션을 열고 유지(60초)한다.)
   · 결과 불명 변이(타임아웃·네트워크 오류)는 자동 재전송하지 않는다 — 한 번만 보내고 결과를 그대로 보고한다.
 """
 from __future__ import annotations
@@ -35,6 +37,8 @@ FORBIDDEN_ENV_MARKERS = ("AI_CHATROOM_WEBAPP", "CHATROOM_WEBAPP", "CLOUDFLARE_TU
 FORBIDDEN_PARENT_MARKERS = ("webapp/server.py", "webapp\\server.py", "chatroom.py", "cloudflared")
 SUPPORTED_METHODS = (
     "status", "tree", "screenshot", "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
+    # v0.1.13 — 작업 세션(상시 아일랜드 수명): session_start(label=… · idle_timeout_ms=…) · session_end · session_status
+    "session_start", "session_end", "session_status",
 )
 DEFAULT_TTL_SECONDS = 30.0
 # v0.1.7 A19 — 결과를 받은 뒤 "검증(verified)"까지 확인해야 하는 동작 메서드.

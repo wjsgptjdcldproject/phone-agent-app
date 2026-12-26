@@ -7,7 +7,7 @@
 | 안전선 | 구현 | 테스트 |
 |---|---|---|
 | `SYSTEM_ALERT_WINDOW` 0 | 매니페스트에 권한 없음 · 모든 오버레이는 접근성 서비스의 `TYPE_ACCESSIBILITY_OVERLAY`(`IslandOverlayController`, `GlassOverlayController`, `StopWindowController`) | APK `aapt2 dump permissions` 출력(권한 목록에 없음) |
-| v0.1.12 권한 추가 0(부트만) | `RECEIVE_BOOT_COMPLETED` 하나 추가 — `BootReceiver` 는 `BOOT_COMPLETED` 만 받고 발신자에 같은 권한을 요구. 결제·위치·연락처 권한 없음 | `aapt2 dump permissions` · `AndroidManifest.xml` · `BootRestorePolicyTest` |
+| v0.1.12 권한 추가 0(부트만) | `RECEIVE_BOOT_COMPLETED` 하나 추가 — `BootReceiver` 는 `BOOT_COMPLETED` 만 받고 발신자에 같은 권한을 요구. 결제·위치·연락처 권한 없음 · v0.1.13 권한 추가 0 | `aapt2 dump permissions` · `AndroidManifest.xml` · `BootRestorePolicyTest` |
 | 루트·`su`·셸 0 | `ActionBackend` 구현체는 `AccessibilityBackend` 단독. `Runtime.exec`/`ProcessBuilder` 호출 없음. `shell` 메서드 없음 | `ProtocolTest.parseValidRequest...` · 소스 grep |
 | `0.0.0.0` 바인딩 0 | 브리지 `is_allowed_bind_address` 는 Tailnet 100.64/10 만 허용 | `BridgePureFunctionsTest.test_bind_address_must_be_tailnet_only` |
 | 명령 경로 격리 | 로컬 API 는 127.0.0.1 + 256bit 로컬 토큰(0600). `CF-Connecting-IP`/`CF-Ray` 헤더·비루프백 거부. 전용 실행기만 토큰 보유, 호출 주체 표식(`PHONE_AGENT_EXEC_CALLER=chunbong-session`) 없으면 거부, 단톡방 웹 서버·터널 부모 프로세스 거부 | `test_bridge.py`, `test_exec.py` |
@@ -26,6 +26,9 @@
   - **PROSE** — 허용된 일반 앱의 **편집 불가·비액션 산문**(채팅 목록 미리보기 같은 문장) 안에서만 일치 → **읽기 전용 `tree`·`screenshot` 만** 허용하고 일치 노드를 마스킹한다(`tree` `"redacted":"[redacted]"` — 텍스트 자체는 여전히 싣지 않음 · `screenshot` 일치 노드 영역을 비트맵에서 검게 덮음 · 덮지 못하면 캡처 내보내기 0). `tap`·`long_press`·`swipe`·`type_text`·`key`·`open_app` 은 계속 `4005 keyword_guard`.
   - 민감 앱 패키지(차단·하드 차단)는 패키지 단계에서 먼저 거부되어 키워드 완화 경로에 도달하지 않는다. 허용 목록 밖 앱도 동일. `isPassword` 필드는 `PASSWORD_FIELD` 로 먼저 거부.
   - 차단 진단은 `error.data` 에 **원문 없이** — `reason`·`action`·`keyword_category`·`keyword_scope`·`matched_condition` 만 싣는다(`Protocol.errorForKeyword`).
+- **v0.1.13 — 안전 탈출 내비게이션 화이트리스트(`SafeNavigationPolicy`)**: 키워드가 걸린 화면(prose·actionable 모두)에서도 **입력·전송·결제·확인이 불가능한 이동**만 허용한다 — `key back` · `key home` · **허용 목록 안 일반 앱(비차단·비하드차단)으로의 `open_app`**. 보안선 유지: 차단/하드 차단 패키지(금융·결제·인증) 화면에서의 back·home·open_app → `BLOCKED_APP`/`HARD_BLOCKED` · `PASSWORD_FIELD` · `CONFIRM_ACTIVE` · `LOCKED` · `SCREEN_OFF` · `NOT_ALLOWLISTED` 가 모두 키워드보다 먼저 거부. `recents`·탭·스와이프·입력은 화이트리스트 밖(계속 `4005 keyword_guard`). 근거: 실전 P0(당근 검색 결과 산문 1건에 `key back` 까지 막혀 데드엔드 · Pickle 채팅의 “보안·금융” 문구에 일반 앱 `open_app` 까지 막힘).
+- **v0.1.13 — screenshot 마스킹 정직화(`RedactionPolicy.classify/plan`)**: 뷰포트 안에 **보이는** flagged 노드만 검게 덮고, 0크기·화면 밖 노드(교차 면적 0)는 보이지 않으므로 건너뛴다(`skipped_invisible`). 보이는 노드인데 가리지 못하거나 손상(음수 크기·NaN·기하 없음)된 경우만 `redaction_unavailable` 로 캡처를 내보내지 않는다(fail-closed). 노드 텍스트는 응답에 싣지 않는다.
+- **v0.1.13 — `open_app` 멱등성**: 대상 패키지가 이미 전경이면 `startActivity` 를 다시 부르지 않고 `already_open:true` 로 답한다(검사·패키지 판정은 그대로 통과한 뒤에만). 기기 기본 홈(런처 · `CATEGORY_HOME`)은 허용 목록에 없어도 **`open_app` 출발점으로만** 허용한다(런처에서 탭 등 다른 동작은 `HARD_BLOCKED` 유지).
 - 보안 확인 캡처: 매 동작마다 리드타임 안 `takeScreenshot()` 1회 — 성공/실패 신호만, 비트맵 즉시 `recycle()`, 실패면 즉시 정지(`Screenshotter.probeSecureSignal` → `StopReason.CAPTURE_SECURE`). API 30~33 보안 창 오류 코드 동작은 `[미확인]`.
 - `isPassword` 필드 검출 시 정지.
 - **CONFIRM 은 폰에서만**: `ApprovalGate` — 일회성·60초 만료·화면 지문 일치·`deviceAuthPassed`(BiometricPrompt)만 승인. 원격 `confirm:true` 같은 플래그는 프로토콜에 없다. CONFIRM 대기 중에는 `AllowlistGuard` 가 모든 원격 동작을 거부한다.
@@ -43,6 +46,7 @@
 - 상태: OFF · ARMED · PREVIEW · ACTING · VERIFYING · CONFIRM · ARMED_SCREEN_OFF · PAUSED_LOCKED · STOPPED.
 - OFF/무동작: FGS·소켓·알림·유리판·STOP·아일랜드 창 **0**. (접근성 서비스 바인딩은 시스템이 유지할 수 있음 — 잔류 RAM `[미확인]`. `disableSelf()` 미사용.)
 - 아일랜드 창은 동작(PREVIEW~VERIFYING)·CONFIRM·STOP 표시 순간에만 add. `hideImmediately()` 는 창을 즉시 제거하고 프레임을 멈춘다.
+- **v0.1.13 — 작업 세션 상시 아일랜드**: `session_start` 또는 세션 밖 첫 실제 명령 → 세션 시작(기본 유휴 60초 · `session_end`·`STOP`·WSS 단절·화면 꺼짐·잠금·OFF → 종료). 세션 중 아일랜드는 **표시 전용** (`FLAG_NOT_TOUCHABLE` 유지 · 원격으로 아일랜드 문구·위치·테마를 바꾸는 필드 없음). 문구는 고정 템플릿 + 정제된 세션 라벨(24자) + 경과 초뿐이고, 대상 라벨(`tap_node`)은 16자 절단·민감 키워드/개인정보 패턴이면 `[가림]` · `type_text` 입력 내용은 절대 표시하지 않는다(`CommandLabelPolicy`). 대기 상태에서는 프레임 루프 0fps · 1초 틱 코루틴만.
 - STOP 창은 ON 세션 동안 유지되며 아일랜드·유리판보다 나중에 add(위 z). `FLAG_NOT_TOUCHABLE` 아일랜드는 STOP 터치를 물리적으로 가로챌 수 없다.
 - 화면 꺼짐 → `ARMED_SCREEN_OFF`(명령 거부 · 재연결 대기), 잠금 → `PAUSED_LOCKED`. 잠금 해제 시 **직전이 ARMED 계열일 때만** ARMED 복귀. v0.1.6(PA-3): 화면 켜짐(SCREEN_ON) 직후에는 잠금 여부를 `state == ARMED` 보다 먼저 봐(`ScreenOnPolicy`) 잠금화면에서는 PAUSED_LOCKED 로 간다(FLAG_KEEP_SCREEN_ON 미유지).
 - **v0.1.12 — 저전력 상시 대기**: `FLAG_KEEP_SCREEN_ON` 은 실행 중(PREVIEW~CONFIRM) 과 ARMED 의 active window(명령 직후 20초 · `StandbyPolicy`) 에서만. ARMED 대기는 화면 유지 0 · 폴링 0 · WSS heartbeat 만. ARMED 대기 중 화면이 꺼지면 세션(STOP 핸들 창·FGS·WSS)을 유지하지만 명령은 `4006 screen_off` 로 거부되고, 화면이 켜질 때 잠금화면이면 `PAUSED_LOCKED` 로 세션을 정리한다(잠금 상태 동작 0 · 잠금·생체인증 우회 0). 동작·승인 중 화면 꺼짐은 기존대로 즉시 중단(`ARMED_SCREEN_OFF` · 연결 종료).

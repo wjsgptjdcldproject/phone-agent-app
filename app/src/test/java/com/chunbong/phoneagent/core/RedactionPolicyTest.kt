@@ -1,6 +1,7 @@
 package com.chunbong.phoneagent.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -69,5 +70,77 @@ class RedactionPolicyTest {
         assertEquals(193, boxes[1].top)
         assertEquals(307, boxes[1].right)
         assertEquals(257, boxes[1].bottom)
+    }
+
+    // ------------------------------------------------------------ v0.1.13 화면 밖/0크기 노드 마스킹
+
+    @Test
+    fun zeroSizeOrOffscreenFlaggedNodesAreInvisibleNotFailClosed() {
+        // 0크기(가로 0 · 세로 0) → INVISIBLE
+        assertEquals(RedactionPolicy.Outcome.INVISIBLE to null, RedactionPolicy.classify(RectX(0f, 0f, 0f, 0f), screenW, screenH, bmpW, bmpH, density))
+        assertEquals(RedactionPolicy.Outcome.INVISIBLE to null, RedactionPolicy.classify(RectX(10f, 10f, 10f, 500f), screenW, screenH, bmpW, bmpH, density))
+        assertEquals(RedactionPolicy.Outcome.INVISIBLE to null, RedactionPolicy.classify(RectX(10f, 10f, 300f, 10f), screenW, screenH, bmpW, bmpH, density))
+        // 화면 완전히 밖(아래 · 왼쪽) → INVISIBLE
+        assertEquals(RedactionPolicy.Outcome.INVISIBLE to null, RedactionPolicy.classify(RectX(0f, 4000f, 100f, 4200f), screenW, screenH, bmpW, bmpH, density))
+        assertEquals(RedactionPolicy.Outcome.INVISIBLE to null, RedactionPolicy.classify(RectX(-300f, 0f, -1f, 100f), screenW, screenH, bmpW, bmpH, density))
+        // 보이는 노드 → MASKED
+        val (outcome, box) = RedactionPolicy.classify(RectX(100f, 1000f, 500f, 1100f), screenW, screenH, bmpW, bmpH, density)
+        assertEquals(RedactionPolicy.Outcome.MASKED, outcome)
+        assertNotNull(box)
+    }
+
+    @Test
+    fun planMasksVisibleNodesAndSkipsInvisibleWithoutFailingTheCapture() {
+        // 실전 재현(2026-12-26 17:00 KST 당근 검색 결과): 일치 노드 1건이 0크기 → 이제 실패시키지 않고 캡처를 내보낸다.
+        val onlyZero = RedactionPolicy.plan(listOf(RectX(0f, 0f, 0f, 0f)), screenW, screenH, bmpW, bmpH, density)
+        assertTrue(onlyZero.safe)
+        assertEquals(0, onlyZero.maskedRegions)
+        assertEquals(1, onlyZero.invisible)
+        assertEquals(0, onlyZero.uncovered)
+
+        val onlyOffscreen = RedactionPolicy.plan(listOf(RectX(0f, 5000f, 100f, 5200f)), screenW, screenH, bmpW, bmpH, density)
+        assertTrue(onlyOffscreen.safe)
+        assertEquals(0, onlyOffscreen.maskedRegions)
+        assertEquals(1, onlyOffscreen.invisible)
+
+        // 보이는 노드 1건 + 안 보이는 노드 2건 → 보이는 것만 검게 덮는다.
+        val mixed = RedactionPolicy.plan(
+            listOf(
+                RectX(100f, 1000f, 500f, 1100f),
+                RectX(0f, 5000f, 50f, 5100f),
+                RectX(12f, 12f, 12f, 40f),
+            ),
+            screenW, screenH, bmpW, bmpH, density,
+        )
+        assertTrue(mixed.safe)
+        assertEquals(1, mixed.maskedRegions)
+        assertEquals(2, mixed.invisible)
+        assertEquals(0, mixed.uncovered)
+        assertEquals(43, mixed.boxes[0].left)
+        assertEquals(493, mixed.boxes[0].top)
+
+        // 부분적으로 보이는 노드(화면 경계를 걸침)는 보이는 부분을 덮는다.
+        val partial = RedactionPolicy.plan(listOf(RectX(-500f, 3000f, 2000f, 4000f)), screenW, screenH, bmpW, bmpH, density)
+        assertTrue(partial.safe)
+        assertEquals(1, partial.maskedRegions)
+    }
+
+    @Test
+    fun damagedOrUncoverableVisibleNodeStaysFailClosed() {
+        // 뒤집힌(음수 크기) 손상 사각형 → UNCOVERED
+        assertEquals(RedactionPolicy.Outcome.UNCOVERED, RedactionPolicy.classify(RectX(300f, 300f, 100f, 100f), screenW, screenH, bmpW, bmpH, density).first)
+        // NaN 좌표 → UNCOVERED
+        assertEquals(RedactionPolicy.Outcome.UNCOVERED, RedactionPolicy.classify(RectX(Float.NaN, 10f, 100f, 100f), screenW, screenH, bmpW, bmpH, density).first)
+        // 기하 없음 · 비트맵 없음 → UNCOVERED
+        assertEquals(RedactionPolicy.Outcome.UNCOVERED, RedactionPolicy.classify(RectX(10f, 10f, 100f, 100f), 0, screenH, bmpW, bmpH, density).first)
+        assertEquals(RedactionPolicy.Outcome.UNCOVERED, RedactionPolicy.classify(RectX(10f, 10f, 100f, 100f), screenW, screenH, 0, bmpH, density).first)
+        // 보이는 노드 + 손상 노드가 섞이면 fail-closed
+        val plan = RedactionPolicy.plan(
+            listOf(RectX(100f, 1000f, 500f, 1100f), RectX(300f, 300f, 100f, 100f)),
+            screenW, screenH, bmpW, bmpH, density,
+        )
+        assertFalse(plan.safe)
+        assertEquals(1, plan.uncovered)
+        assertEquals(1, plan.maskedRegions)
     }
 }

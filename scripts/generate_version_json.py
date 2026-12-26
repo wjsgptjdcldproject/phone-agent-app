@@ -27,14 +27,15 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.12 — 저전력 상시 대기 모드(Idle Standby ↔ Active Execution): 평소 명령이 없는 대기(ARMED idle)에는 FLAG_KEEP_SCREEN_ON 해제 · 지속 폴링 0 · WSS 연결/하트비트만 저전력으로 유지하고, 실제 명령(open_app·tap_node·tree·screenshot 등)이 들어온 순간부터 20초(StandbyPolicy.ACTIVE_WINDOW_MS)만 Active(화면 유지·오버레이 활성)로 전환한 뒤 무조작이면 다시 저전력 대기로 복귀. status·hello·stop 은 깨우지 않음 · 화면이 꺼진 ARMED 대기는 세션(STOP 핸들·FGS·WSS) 유지(명령은 4006 screen_off 거부)",
-    "네트워크 변경 콜백(onAvailable) 시 직전 망 키와 무관하게 즉시 WSS 재연결 · 지수 백오프 초기화(ReconnectTriggerPolicy v0.1.12 · ReverseWssClient.doReconnectNow attempt=0)",
-    "재부팅 자동 복귀(BOOT_COMPLETED · BootReceiver): 사용자가 에이전트를 ON 으로 켜 둔 상태였다면(resumeAfterBoot) 재부팅 뒤 저전력 대기로 자동 복귀 — OFF·STOP·자동 OFF 로 끈 경우 절대 복귀 안 함 · 잠금화면이면 PAUSED_LOCKED 로 두고 잠금 해제 전까지 세션을 열지 않음(잠금·생체인증 우회 0) · 접근성 서비스가 늦게 붙으면 연결 시점에 복귀",
-    "keyword_guard 과차단 개선(보안선 유지): 일반 앱(허용 목록 안)의 채팅 목록 미리보기 같은 산문 안에서만 민감 키워드가 일치하면 tree·screenshot 읽기 전용 조회를 허용하되 일치 노드를 마스킹(tree: redacted=[redacted] 표식 · screenshot: 일치 노드 영역을 비트맵에서 검게 덮음) — 탭·롱프레스·스와이프·입력·키·open_app 은 계속 4005 keyword_guard 차단",
-    "편집 필드·힌트·짧은 액션 라벨(송금·결제하기 등 버튼)·미분류 키워드는 ACTIONABLE 로 읽기 포함 전부 차단(fail-closed) · 민감 앱 패키지(은행·카드·인증·결제)는 패키지 단계에서 먼저 차단(BLOCKED_APP/HARD_BLOCKED) · 비밀번호 필드는 PASSWORD_FIELD 유지 · 차단 시 원문 없이 진단 메타데이터(error.data: reason·keyword_category·keyword_scope·matched_condition·action) 포함",
-    "자동 OFF 설정에 「항상」(0 = 자동 OFF 없음 · 저전력 상시 대기) 추가 · 홈에 대기 모드(저전력 대기/활성) 표시 · status 응답에 standby·keep_screen_on·active_window_ms·active_window_remaining_ms 추가 · STOP 핸들(우측 상단 엣지 접힘/펼침) 구조 유지",
-    "테스트 +35 — StandbyPolicyTest · BootRestorePolicyTest · RedactionPolicyTest · KeywordGuardV012Test · TreeSummaryRedactionTest · ProtocolKeywordDataTest 신규 → 앱 377 + 브리지 53 + 실행기 28",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 13 / 0.1.12",
+    "v0.1.13 — 작업 세션 기반 상시 아일랜드: session_start(라벨 예: 당근 UI 탐색) 또는 세션 밖 첫 실제 명령이 오면 아일랜드가 바로 올라와 계속 떠 있고(대기 중에도 ‘춘봉 작업 중 · 12초’), 유휴 60초(session_idle_timeout_ms 로 10~300초 조정)·session_end·STOP·WSS 연결 단절·화면 꺼짐·잠금·OFF 에서 아일랜드가 깔끔하게 내려갑니다(좀비 아일랜드 0). FLAG_KEEP_SCREEN_ON 은 활성 세션 중에만 켜고 세션 종료·단절 시 즉시 해제 — 아일랜드가 내려가 있으면 ‘지금 작업 안 함’을 바로 알 수 있습니다",
+    "하나하나 실시간 동작 한 줄 표시 — open_app ‘앱 열기 · 당근’(앱 이름 우선 · 없으면 패키지 축약) · tree ‘화면 구조 읽는 중’ · screenshot ‘화면 캡처 중’ · tap_node ‘누르기 · {대상}’(16자 절단 · 민감 키워드·개인정보 패턴은 [가림]) · tap ‘화면 터치 중’ · swipe ‘스크롤 중’ · key back/home ‘뒤로 가기 / 홈으로 가기’ · type_text ‘검색창에 입력 중’ · 오류는 3초 ‘오류 · 사유’ 뒤 대기 복귀",
+    "브리지·실행기 로컬 API 에 /session/start · /session/end · /session/status 추가 · RPC session_start · session_end · session_status(기존 /command 명령만 보내도 첫 명령에서 자동 세션 시작 · 60초 유휴로 자동 종료 — 하위 호환 유지) · status 응답에 session_active · session_label · session_idle_remaining_ms · last_command · last_error · last_disconnect_reason 추가",
+    "실전 P0 수정 1 — keyword_guard 안전 탈출 내비게이션: 키워드가 걸린 화면(prose·actionable 모두)에서도 key back·key home 과 허용 목록 안 일반 앱(비차단·비하드차단)으로의 open_app 은 허용합니다(Pickle 채팅에서 ‘보안·금융’ 얘기 중에도 다른 앱 열기 가능). 차단/하드 차단 금융·결제·인증 앱 · 허용 목록 밖 · 비밀번호 필드 · CONFIRM 대기 · 잠금 · 화면 꺼짐은 종전처럼 먼저 거부 · 화이트리스트 밖(탭·스와이프·입력·최근 앱)은 계속 4005 keyword_guard",
+    "실전 P0 수정 2 — screenshot 마스킹이 0크기·화면 밖 일치 노드 때문에 캡처 전체를 버리지 않습니다: 지금 뷰포트 안에 보이는 flagged 노드만 검게 덮고, 보이지 않는 노드(0크기·교차 면적 0)는 건너뜁니다(skipped_invisible). 보이는 노드인데 가리지 못하거나 손상된 경우만 redaction_unavailable 로 fail-closed 유지",
+    "실전 P0 수정 3 — open_app 멱등성: 대상 패키지가 이미 전경에 있으면 startActivity 를 다시 부르지 않고 즉시 ok:true · already_open:true · 아일랜드 ‘이미 열림 · 당근’ · 기기 기본 홈(런처) 패키지(CATEGORY_HOME)를 허용 목록에 없어도 open_app 출발점으로만 허용",
+    "연결 강건성 · 정직한 진단: OkHttp pingInterval 30초→15초(half-open TCP 빨리 감지) · CONNECTING 이 3초 넘게 끌면 half-open 으로 보고 새 소켓으로 교체(콜백 폭주 중복은 750ms 디바운스) · 화면 켜짐 시 미인증이면 즉시 재연결 · PAUSED_LOCKED 인데 실제 잠금 아님(USER_PRESENT 놓침) 복구 · 끊김 사유를 정직하게 기록(pong_timeout·replaced·timeout·socketexception·client_closed·send_failed·server_stop → 아일랜드 ‘연결 끊김 · 응답 시간 초과’ 등) · 브리지 /status 에 last_seen_at · disconnect_reason · last_disconnect_at 추가",
+    "테스트 +31 — ActivitySessionPolicyTest · CommandLabelPolicyTest · KeywordGuardV013Test · IslandSessionTest 신규 + RedactionPolicyTest · KeepScreenOnPolicyTest · UiSnapshotPolicyTest · ProtocolTest · KeywordGuardV012Test 갱신 → 앱 408 + 브리지 61 + 실행기 30",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 14 / 0.1.13",
 ]
 
 

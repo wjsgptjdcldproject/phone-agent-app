@@ -134,4 +134,35 @@ class KeepScreenOnPolicyTest {
         // 이미 꺼진 값에 다시 끄기 — 멱등
         assertEquals(off, KeepScreenOnPolicy.withFlag(off, hold = false))
     }
+
+    @Test
+    fun activeSessionHoldsScreenOnAndSessionEndReleasesImmediately() {
+        // v0.1.13 — active window = 활성 작업 세션의 유휴 마감(기본 60초) · 세션 종료·단절 시 즉시 해제
+        var now = 1_000_000L
+        val session = ActivitySession()
+        fun hold(): Boolean = KeepScreenOnPolicy.shouldHold(
+            AgentState.ARMED, serviceUsable = true, activeWindow = StandbyPolicy.isActiveWindow(now, if (session.active) session.idleUntilMs else 0L),
+        )
+        // 세션 없음(저전력 대기) → 해제
+        assertFalse(hold())
+        // 첫 명령 → 세션 자동 시작 → 화면 유지
+        session.touch(now)
+        assertTrue(hold())
+        // 유휴 60초 안 — 계속 유지(명령 사이가 벌어져도 아일랜드·화면 유지)
+        now += 59_999L
+        assertTrue(hold())
+        // 60초 유휴 만료 → 세션 종료 → 즉시 해제
+        now += 1L
+        assertTrue(session.isExpired(now))
+        session.end()
+        assertFalse(hold())
+        // 다시 명령 → 다시 켜짐 · session_end 즉시 해제
+        session.touch(now)
+        assertTrue(hold())
+        session.end()
+        assertFalse(hold())
+        // 실행 중(PREVIEW~CONFIRM)은 세션과 무관하게 유지
+        assertTrue(KeepScreenOnPolicy.shouldHold(AgentState.ACTING, serviceUsable = true, activeWindow = false))
+        assertTrue(KeepScreenOnPolicy.shouldHold(AgentState.CONFIRM, serviceUsable = true, activeWindow = false))
+    }
 }

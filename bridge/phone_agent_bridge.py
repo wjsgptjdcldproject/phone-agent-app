@@ -69,7 +69,16 @@ TUNNEL_HEADERS = ("cf-connecting-ip", "cf-ray")
 SUPPORTED_METHODS = {
     "hello", "status", "tree", "screenshot",
     "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
+    # v0.1.13 — 작업 세션(상시 아일랜드 수명): session_start · session_end · session_status
+    "session_start", "session_end", "session_status",
 }
+# v0.1.13 — 작업 세션(브리지 측 사본 추적) · 폰 ActivitySessionPolicy 와 같은 기본값
+SESSION_IDLE_TIMEOUT_MS = 60000
+SESSION_MIN_IDLE_TIMEOUT_MS = 10000
+SESSION_MAX_IDLE_TIMEOUT_MS = 300000
+SESSION_LABEL_MAX = 24
+# 세션을 시작·연장하지 않는 메서드(조회·인증·STOP·세션 상태/종료)
+NON_ACTIVITY_METHODS = {"hello", "status", "stop", "session_status", "session_end"}
 TAILNET_CGNAT = ("100.64.0.0", "100.127.255.255")  # 100.64.0.0/10
 
 
@@ -94,6 +103,32 @@ def is_valid_phone_token(token: str) -> bool:
 
 def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def clamp_session_idle_timeout_ms(value: Any) -> int:
+    """v0.1.13 — 세션 유휴 시간 정제: 숫자 아님·0 이하 = 기본 60초, 범위 밖은 10~300초로 자른다."""
+    if not is_number(value):
+        return SESSION_IDLE_TIMEOUT_MS
+    v = int(value)
+    if v <= 0:
+        return SESSION_IDLE_TIMEOUT_MS
+    return max(SESSION_MIN_IDLE_TIMEOUT_MS, min(SESSION_MAX_IDLE_TIMEOUT_MS, v))
+
+
+def sanitize_session_label(raw: Any) -> str:
+    """v0.1.13 — 세션 라벨 정제: 제어문자·중괄호 제거 · 공백 접기 · 24자 절단(폰의 sanitizeLabel 과 같은 규칙)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    out: List[str] = []
+    for ch in raw:
+        if ch in "{}":
+            continue
+        if ord(ch) < 32 or ord(ch) == 127:
+            out.append(" ")
+        else:
+            out.append(ch)
+    collapsed = " ".join("".join(out).split())
+    return collapsed[:SESSION_LABEL_MAX].strip()
 
 
 def is_valid_rpc_id(value: Any) -> bool:
@@ -243,6 +278,15 @@ class BridgeCore:
         self.operations: Dict[str, Dict[str, Any]] = {}
         self.forwarded_commands = 0  # 테스트용 카운터
         self.rejected_requests = 0
+        # v0.1.13 — 정직한 연결 상태(마지막 수신 시각 · 끊김 사유) · 브리지 측 작업 세션 사본
+        self.connected_at: Optional[float] = None
+        self.last_seen_at: Optional[float] = None
+        self.last_disconnect_at: Optional[float] = None
+        self.disconnect_reason: Optional[str] = None
+        self.activity_session: Dict[str, Any] = {
+            "active": False, "label": "", "started_at": None, "last_command_at": None,
+            "last_method": None, "command_count": 0, "idle_timeout_ms": SESSION_IDLE_TIMEOUT_MS,
+        }
         self._load_core_state()
 
     # ---- 파일
@@ -361,8 +405,11 @@ class BridgeCore:
                 self.record_non_auth_rejection()
                 return False, "old_session_alive"
             cur.alive = False  # 생존 확인 실패(≤2초 무응답) → 교체
+            self.note_disconnect("replaced")
         session = ActiveSession(uuid.uuid4().hex, token_hash, device_id, sender, self.clock(), True)
         self.session = session
+        self.connected_at = self.clock()
+        self.last_seen_at = self.clock()
         self._failure_times.clear()
         self._save_core_state()
         return True, "connected"
@@ -382,10 +429,99 @@ class BridgeCore:
         self._save_pairing()
         return True, "paired"
 
-    def unregister_session(self, session_id: str) -> None:
+    def unregister_session(self, session_id: str, reason: Optional[str] = None) -> None:
         if self.session and self.session.session_id == session_id:
             self.session.alive = False
             self.session = None
+            if reason:
+                self.note_disconnect(reason)
+
+    # ---- v0.1.13 연결 진단(정직한 끊김 사유) · 작업 세션 사본
+    def note_phone_seen(self, now: Optional[float] = None) -> None:
+        """폰에서 무언가(응답·pong)를 받은 마지막 시각 — `connected:false` 가 왜 그런지 토시하지 않게 구분한다."""
+        self.last_seen_at = self.clock() if now is None else now
+
+    def note_disconnect(self, reason: str, now: Optional[float] = None) -> None:
+        """연결이 끊긴 사유(`pong_timeout` · `client_closed` · `replaced` · `send_failed` · `server_stop`).
+
+        폰은 WSS 연결이 끊기면 그 작업 세션(아일랜드)을 끝낸다 — 브리지 사본도 같이 내린다.
+        """
+        self.last_disconnect_at = self.clock() if now is None else now
+        self.disconnect_reason = (str(reason or "client_closed"))[:48]
+        self.activity_session["active"] = False
+
+    def _note_activity(self, method: str, params: Dict[str, Any], now: Optional[float] = None) -> None:
+        """명령이 폰으로 나간 직후 — 브리지 측 세션 사본을 갱신한다(폰의 자동 시작/종료와 같은 규칙).
+          · session_start → 라벨·유휴 시간을 설정하고 세션 시작(이미 활성이면 유휴 연장)
+          · session_end   → 세션 끝
+          · 실제 명령(open_app·tree·screenshot·tap·tap_node·swipe·key·type_text …) → 없으면 자동 시작 · 유휴 마감 연장
+        """
+        t = self.clock() if now is None else now
+        s = self.activity_session
+        if method == "session_end":
+            s["active"] = False
+            s["last_command_at"] = t
+            s["last_method"] = method
+            return
+        if method in NON_ACTIVITY_METHODS:
+            return
+        if method == "session_start":
+            s["idle_timeout_ms"] = clamp_session_idle_timeout_ms(params.get("idle_timeout_ms"))
+            if not s["active"]:
+                s["active"] = True
+                s["started_at"] = t
+                s["command_count"] = 0
+                s["label"] = ""
+            if "label" in params:
+                s["label"] = sanitize_session_label(params.get("label"))
+            s["last_command_at"] = t
+            s["last_method"] = method
+            s["command_count"] += 1
+            return
+        if not s["active"]:
+            s["active"] = True
+            s["started_at"] = t
+            s["label"] = ""
+            s["command_count"] = 0
+            s["idle_timeout_ms"] = SESSION_IDLE_TIMEOUT_MS
+        s["last_command_at"] = t
+        s["last_method"] = method
+        s["command_count"] += 1
+
+    def session_snapshot(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """브리지 측 작업 세션 스냅샷 — 마지막 명령 뒤 유휴(기본 60초)가 지나면 active=False(폰의 자동 종료와 같은 기본값)."""
+        t = self.clock() if now is None else now
+        s = self.activity_session
+        active = bool(s["active"])
+        idle_ms = int(s["idle_timeout_ms"])
+        remaining_ms = 0
+        if active and s["last_command_at"] is not None:
+            remain = int(idle_ms - (t - float(s["last_command_at"])) * 1000)
+            if remain <= 0:
+                s["active"] = False
+                active = False
+            else:
+                remaining_ms = remain
+        return {
+            "active": active,
+            "label": s["label"] if active else "",
+            "started_at": s["started_at"] if active else None,
+            "last_command_at": s["last_command_at"],
+            "last_method": s["last_method"],
+            "command_count": int(s["command_count"]),
+            "idle_timeout_ms": idle_ms,
+            "idle_remaining_ms": remaining_ms,
+        }
+
+    def connection_snapshot(self) -> Dict[str, Any]:
+        """연결 상태 + 정직한 진단(마지막 수신 시각 · 마지막 끊김 시각·사유)."""
+        return {
+            "connected": bool(self.session and self.session.alive),
+            "connected_at": self.connected_at,
+            "last_seen_at": self.last_seen_at,
+            "last_disconnect_at": self.last_disconnect_at,
+            "disconnect_reason": self.disconnect_reason,
+        }
 
     # ---- 로컬 제어 API 인증
     def local_api_allowed(self, remote_host: Optional[str], header_names: Iterable[str], presented_token: Optional[str]) -> bool:
@@ -448,6 +584,7 @@ class BridgeCore:
         except Exception as exc:  # 소켓 오류 → 결과 불명, 자동 재전송 안 함
             sess.alive = False
             self._audit(command_id, method, "send_failed", str(exc)[:80])
+            self.note_disconnect("send_failed")
             return 502, rpc_error(command_id, RPC_ERR_SEND_FAILED, "send_failed")
         # v0.1.6 PA-b1 — fire-and-forget 금지: sender 가 비동기 전송 태스크를 돌려주면
         #  예외를 여기서 수집한다(예외가 "Task exception was never retrieved" 로 사라지지 않게).
@@ -457,6 +594,8 @@ class BridgeCore:
                 lambda fut, sid=sess.session_id, cid=command_id, m=method: self._on_async_send_done(fut, sid, cid, m)
             )
         self._audit(command_id, method, "forwarded", "")
+        # v0.1.13 — 폰으로 나간 명령의 세션 사본 갱신(자동 시작 · 유휴 연장 · 세션 종료)
+        self._note_activity(method, params or {})
         return 202, {"jsonrpc": "2.0", "id": command_id, "result": {"accepted": True, "seq": seq, "command_id": command_id}}
 
     def _on_async_send_done(self, fut: "asyncio.Future", session_id: str, command_id: str, method: str) -> None:
@@ -469,6 +608,7 @@ class BridgeCore:
         sess = self.session
         if sess is not None and sess.session_id == session_id:
             sess.alive = False
+            self.note_disconnect("send_failed")
         self._audit(command_id, method, "send_failed", str(exc)[:80])
         # 이 명령을 기다리는 로컬 호출자가 있으면 타임아웃(504 result_unknown)까지 기다리지 않고 send_failed 로 깨운다.
         self.fail_wait(command_id, RPC_ERR_SEND_FAILED, "send_failed")
@@ -485,6 +625,7 @@ class BridgeCore:
         now = self.clock()
         session.last_seen = now
         session.last_pong_at = now
+        self.note_phone_seen(now)
         token = payload.decode("utf-8", errors="replace") if isinstance(payload, (bytes, bytearray)) else str(payload)
         session.last_pong_token = token
         try:
@@ -901,7 +1042,7 @@ class BridgeServer:
             if srv:
                 srv.close()
         if self.core.session:
-            self.core.unregister_session(self.core.session.session_id)
+            self.core.unregister_session(self.core.session.session_id, "server_stop")
 
     async def _heartbeat_loop(self) -> None:
         """v0.1.7 A18 — heartbeat: ping 을 보내고 **pong 을 받았을 때만** 살아 있다고 본다.
@@ -923,7 +1064,7 @@ class BridgeServer:
             try:
                 await ws.ping(token.encode("utf-8"))
             except Exception:
-                self.core.unregister_session(sess.session_id)
+                self.core.unregister_session(sess.session_id, "send_failed")
                 continue
             asyncio.create_task(self._verify_pong(sess, token))
 
@@ -935,7 +1076,7 @@ class BridgeServer:
             return  # 이번 ping 에 대한 실제 pong 을 받았다(record_pong 이 토큰을 지웠다)
         # pong 없음 → 끊긴(응답 멈춘) 연결로 본다. 폰이 다시 연결하면 새 세션으로 교체된다.
         sess.pending_pings.discard(token)
-        self.core.unregister_session(sess.session_id)
+        self.core.unregister_session(sess.session_id, "pong_timeout")
         if sess.ws is not None:
             try:
                 await sess.ws.close(4001, "pong_timeout")
@@ -967,6 +1108,8 @@ class BridgeServer:
         old.alive = False
         old_ws = old.ws
         old.ws = None
+        # v0.1.13 — 끊김 사유 기록: 같은 기기의 새 연결이 살아 있는 옛 세션을 대체했다.
+        self.core.note_disconnect("replaced")
         self.core.fail_pending_for_session(old.session_id, RPC_ERR_RESULT_UNKNOWN, "session_replaced")
         if old_ws is not None:
             try:
@@ -1067,6 +1210,7 @@ class BridgeServer:
                 if self.core.session is not session:
                     break
                 session.last_seen = self.core.clock()
+                self.core.note_phone_seen(session.last_seen)
                 try:
                     reply = json.loads(text)
                 except Exception:
@@ -1080,8 +1224,10 @@ class BridgeServer:
             pass
         finally:
             # 예외로 끝났을 때도 세션을 확실히 놓는다(v0.1.4) — 남으면 재연결이 "old_session_alive" 로 거부된다
+            # v0.1.13 — 지금 살아 있는 세션이면 폰/네트워크가 끊은 것(client_closed)으로 사유를 남긴다.
             if session is not None:
-                self.core.unregister_session(session.session_id)
+                still_current = self.core.session is session and session.alive
+                self.core.unregister_session(session.session_id, "client_closed" if still_current else None)
             try:
                 writer.close()
             except Exception:
@@ -1141,11 +1287,62 @@ class BridgeServer:
                     })
                 return
             if method == "GET" and path_only == "/status":
+                conn = self.core.connection_snapshot()
+                sess_snap = self.core.session_snapshot()
                 await self._respond(writer, 200, {
                     "ok": True,
-                    "connected": bool(self.core.session and self.core.session.alive),
+                    "connected": conn["connected"],
                     "paired": bool(self.core.pairing.token_hash),
                     "host": BRIDGE_HOST,
+                    # v0.1.13 — 정직한 연결 진단(마지막 수신 시각 · 끊김 사유) · 작업 세션
+                    "connected_at": conn["connected_at"],
+                    "last_seen_at": conn["last_seen_at"],
+                    "last_disconnect_at": conn["last_disconnect_at"],
+                    "disconnect_reason": conn["disconnect_reason"],
+                    "session_active": sess_snap["active"],
+                    "session_label": sess_snap["label"],
+                })
+                return
+            if method == "GET" and path_only == "/session/status":
+                # v0.1.13 — 작업 세션 상태(브리지 사본) + 정직한 연결 진단. 폰으로 명령을 보내지 않는다.
+                await self._respond(writer, 200, {
+                    "ok": True,
+                    "paired": bool(self.core.pairing.token_hash),
+                    "host": BRIDGE_HOST,
+                    **self.core.connection_snapshot(),
+                    "session": self.core.session_snapshot(),
+                })
+                return
+            if method == "POST" and path_only in ("/session/start", "/session/end"):
+                # v0.1.13 — 명시적 작업 세션 시작/종료 → 폰 RPC `session_start`/`session_end` 로 전달한다.
+                #  body(선택): {"label": "당근 UI 탐색", "idle_timeout_ms": 60000} — /session/start 만
+                try:
+                    payload = json.loads(body.decode("utf-8") or "{}") if body else {}
+                except Exception:
+                    await self._respond(writer, 400, rpc_error("", -32700, "parse_error")); return
+                if not isinstance(payload, dict):
+                    await self._respond(writer, 400, rpc_error("", -32600, "invalid_request")); return
+                name = "session_start" if path_only == "/session/start" else "session_end"
+                params: Dict[str, Any] = {}
+                if name == "session_start":
+                    if "label" in payload:
+                        params["label"] = payload.get("label")
+                    if "idle_timeout_ms" in payload:
+                        if not is_number(payload.get("idle_timeout_ms")):
+                            await self._respond(writer, 400, rpc_error("", -32602, "invalid_idle_timeout")); return
+                        params["idle_timeout_ms"] = payload.get("idle_timeout_ms")
+                command_id = uuid.uuid4().hex
+                status, res = self.core.submit_command(name, params, req_id=command_id)
+                if status != 202:
+                    await self._respond(writer, status, res); return
+                await self._respond(writer, 202, {
+                    "ok": True,
+                    "accepted": True,
+                    "id": command_id,
+                    "method": name,
+                    "session": self.core.session_snapshot(),
+                    "connection": self.core.connection_snapshot(),
+                    "response": res,
                 })
                 return
             if method == "POST" and path_only == "/pairing/new":

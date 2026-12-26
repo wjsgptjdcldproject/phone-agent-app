@@ -517,5 +517,32 @@ class ConfirmOperationExecTest(unittest.TestCase):
         self.assertEqual("unknown_operation", out["detail"])
 
 
+class SessionMethodTest(unittest.TestCase):
+    """v0.1.13 — 작업 세션 메서드 3종 허용(기존 메서드·셸 금지 유지)."""
+
+    def test_session_methods_are_supported_and_shell_still_rejected(self):
+        for m in ("session_start", "session_end", "session_status"):
+            self.assertIn(m, pexec.SUPPORTED_METHODS)
+            params = {"label": "당근 UI 탐색"} if m == "session_start" else {}
+            env = pexec.build_envelope(m, params, seq=1)
+            self.assertEqual(m, env["method"])
+            if m == "session_start":
+                self.assertEqual("당근 UI 탐색", env["params"]["label"])
+        with self.assertRaises(pexec.ExecError):
+            pexec.build_envelope("shell", {}, seq=1)
+        # 세션 시작·종료는 동작 검증(verified) 강제 대상이 아니다
+        self.assertNotIn("session_start", pexec.VERIFY_REQUIRED_METHODS)
+        self.assertNotIn("session_end", pexec.VERIFY_REQUIRED_METHODS)
+        self.assertNotIn("session_status", pexec.VERIFY_REQUIRED_METHODS)
+
+    def test_session_responses_pass_evaluate_response(self):
+        ok = {"jsonrpc": "2.0", "id": "sid-1", "result": {"ok": True, "verified": True, "evidence": "session", "session_active": True}}
+        self.assertEqual((True, "ok"), pexec.evaluate_response(200, ok, "sid-1", require_verified=False))
+        acc = {"jsonrpc": "2.0", "id": "sid-1", "result": {"accepted": True}}
+        self.assertEqual((True, "accepted"), pexec.evaluate_response(202, acc, "sid-1"))
+        err = {"jsonrpc": "2.0", "id": "sid-1", "error": {"code": 4006, "message": "screen_off"}}
+        self.assertEqual((False, "screen_off"), pexec.evaluate_response(200, err, "sid-1"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

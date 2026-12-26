@@ -17,7 +17,7 @@ curl -s -X POST -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http:/
 curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" http://127.0.0.1:18765/status
 
 # 4) 테스트
-python3 -m unittest discover -s bridge/tests -v   # 53 tests OK
+python3 -m unittest discover -s bridge/tests -v   # 61 tests OK
 ```
 
 # 5) (v0.1.8 A12) 승인 작업 최종 결과 조회 — 폰에서 지문 확인 뒤의 결과
@@ -28,6 +28,15 @@ curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" \
 ```
 
 `--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
+
+## v0.1.13 (2026-12-26) — 작업 세션 엔드포인트 · 정직한 연결 진단
+- **콘솔 편의 엔드포인트(로컬 토큰·루프백·터널 헤더 거부 동일)**:
+  - `POST /session/start` body `{"label":"당근 UI 탐색", "idle_timeout_ms":60000}`(둘 다 선택) → 폰 RPC `session_start` 전달 → 202 `{ok, accepted, id, method, session:{active,label,…}, connection:{connected,last_seen_at,disconnect_reason,…}, response}` · 폰 미연결 503
+  - `POST /session/end` → `session_end` 전달 → 202
+  - `GET /session/status` → `{ok, paired, host, connected, connected_at, last_seen_at, last_disconnect_at, disconnect_reason, session:{…}}` (폰으로 명령을 안 보낸다)
+- **`SUPPORTED_METHODS` + `session_start` · `session_end` · `session_status`** — 기존 `/command` 명령만 보내도 첫 명령에서 세션이 자동 시작되고 유휴 60초(`SESSION_IDLE_TIMEOUT_MS` · 10~300초 클램프) 뒤 자동 종료되는 사본을 `BridgeCore.activity_session` 에 추적(`_note_activity` · `session_snapshot`).
+- **정직한 연결 진단** — `note_phone_seen`(응답·pong 수신 시각) · `note_disconnect`(`client_closed`·`pong_timeout`·`replaced`·`send_failed`·`server_stop`) · `connection_snapshot`. `GET /status` 에 `connected_at`·`last_seen_at`·`last_disconnect_at`·`disconnect_reason`·`session_active`·`session_label` 추가.
+- 테스트 53 → **61**: `BridgeV013SessionAndDiagnosisTest` 5 · `BridgeV013HttpSessionTest` 3.
 
 ## v0.1.8 (2026-12-26 · A12)
 - **승인(CONFIRM) 작업 분리**: 폰은 민감 동작(민감 탭 등)에 대해 원래 요청 `id` 로 `result.pending=true` + `operation_id`(`op-…`) 를 **한 번만** 돌려준다(성공 아님 — 실행기는 `confirm_needed` 로 종료 1). 최종 결과는 `operation_id` 를 `id` 로 쓰는 별도 응답(`state=executed|rejected|cancelled|expired|stopped|failed`)으로 온다.

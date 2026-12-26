@@ -27,6 +27,8 @@ data class GuardContext(
     val tapTargetText: String? = null,
     /** v0.1.12 — 노드별 키워드 스캔 입력(문맥 판정용). 비어 있으면 [nodeTextForKeywordCheck] 를 산문 1노드로 본다. */
     val keywordNodes: List<KeywordNode> = emptyList(),
+    /** v0.1.13 — `key` 동작이 탈출 화이트리스트(back·home)인가 — 키워드 일치 화면에서도 허용한다([SafeNavigationPolicy]). */
+    val escapeKey: Boolean = false,
 )
 
 /**
@@ -67,6 +69,10 @@ sealed interface GuardDecision {
  *  · 일반 앱의 **산문(편집 불가·비액션)** 일치만 [KeywordScope.PROSE] — 읽기 전용 `tree`·`screenshot` 만 허용하고
  *    컨트롤러가 일치 노드를 마스킹한다. 탭·입력·전송·스와이프·키는 계속 `KEYWORD_GUARD` 로 차단한다.
  *  · 편집 필드·힌트·짧은 액션 라벨·미분류 키워드는 [KeywordScope.ACTIONABLE] — 읽기 포함 전부 차단(fail-closed).
+ *
+ * v0.1.13 — 안전 탈출 내비게이션([SafeNavigationPolicy]): 키워드가 일치한 화면에서도 `key back`·`key home` 과
+ *  **허용 목록 안 일반 앱으로의 `open_app`** 은 허용한다(둘 다 위 패키지 검사·비밀번호 필드 검사를 통과한 뒤에만 판정).
+ *  차단/하드 차단(금융·결제·인증) 패키지·허용 밖 앱·비밀번호 필드·CONFIRM 대기·잠금·화면 꺼짐은 종전대로 먼저 거부된다.
  */
 class AllowlistGuard(
     private val config: BlockedConfigFile?,
@@ -118,12 +124,15 @@ class AllowlistGuard(
             if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
         }
 
-        // 5) 민감 키워드(v0.1.12) — 통과한(일반·허용) 앱 화면에서만 문맥을 본다.
+        // 5) 민감 키워드(v0.1.12 → v0.1.13) — 통과한(일반·허용) 앱 화면에서만 문맥을 본다.
         val scan = keywordScan(ctx)
         if (scan.matched) {
             val readOnly = ctx.action == GuardedAction.TREE || ctx.action == GuardedAction.SCREENSHOT
             val allowsMaskedRead = scan.scope == KeywordScope.PROSE && readOnly
-            if (!allowsMaskedRead) {
+            // v0.1.13 — 비파괴 탈출 내비게이션 화이트리스트(back·home · 허용된 일반 앱 open_app)는 키워드 일치와 무관하게 허용.
+            //  차단/하드 차단 패키지·허용 목록 밖·비밀번호 필드·CONFIRM 대기·잠금·화면 꺼짐은 위 1~4 단계에서 이미 거부된다.
+            val allowsSafeNavigation = SafeNavigationPolicy.allowsKeywordBypass(ctx.action, ctx.escapeKey)
+            if (!allowsMaskedRead && !allowsSafeNavigation) {
                 return GuardDecision.Denied(
                     reason = StopReason.KEYWORD_GUARD,
                     detail = GuardDetail(

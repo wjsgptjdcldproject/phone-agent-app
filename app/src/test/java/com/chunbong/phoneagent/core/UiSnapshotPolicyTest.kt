@@ -48,6 +48,19 @@ class UiSnapshotPolicyTest {
         val rebound = UiSnapshotPolicy.disconnectNotice(UiSnapshot(a11yConnected = true, lastDisconnect = "onUnbind"))
         assertTrue(rebound!!.contains("에이전트 켜기"))
     }
+
+    @Test
+    fun sessionAndDisconnectReasonLabelsAreHonest() {
+        // v0.1.13 — 작업 세션 한 줄
+        assertEquals("없음", UiSnapshotPolicy.sessionLabelText(UiSnapshot()))
+        assertEquals("작업 중", UiSnapshotPolicy.sessionLabelText(UiSnapshot(sessionActive = true)))
+        assertEquals("작업 중 · 당근 UI 탐색", UiSnapshotPolicy.sessionLabelText(UiSnapshot(sessionActive = true, sessionLabel = "당근 UI 탐색")))
+        // v0.1.13 — 마지막 WSS 끊김 사유(뭉뚱그리지 않는다)
+        assertNull(UiSnapshotPolicy.disconnectReasonLabel(UiSnapshot()))
+        assertEquals("연결 끊김 · 응답 시간 초과", UiSnapshotPolicy.disconnectReasonLabel(UiSnapshot(lastDisconnectReason = "pong_timeout")))
+        assertEquals("연결 끊김 · 네트워크 없음", UiSnapshotPolicy.disconnectReasonLabel(UiSnapshot(lastDisconnectReason = "socketexception")))
+        assertEquals("연결 끊김 · 다른 연결로 교체", UiSnapshotPolicy.disconnectReasonLabel(UiSnapshot(lastDisconnectReason = "replaced")))
+    }
 }
 
 /** v0.1.9 ⑥ — 프로세스 재생성 직후 저장 agentOn 정리. */

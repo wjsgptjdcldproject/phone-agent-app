@@ -1317,5 +1317,232 @@ class BridgeA12ConfirmOperationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(404, status)
 
 
+class BridgeV013SessionAndDiagnosisTest(unittest.TestCase):
+    """v0.1.13 — 작업 세션 메서드 · 브리지 세션 사본 · 정직한 끊김 사유/마지막 수신 시각 · 라벨 정제."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _connect(self, sent=None):
+        sent = [] if sent is None else sent
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", sent.append)
+        self.assertTrue(ok, reason)
+        return sent
+
+    def test_session_methods_are_supported_and_validation_keeps_shell_blocked(self):
+        for m in ("session_start", "session_end", "session_status"):
+            self.assertIn(m, bridge.SUPPORTED_METHODS)
+        status, _ = self.core.submit_command("shell", {"cmd": "ls"})
+        self.assertEqual(400, status)
+        # 폰 미연결 → 큐 없음 503
+        status, body = self.core.submit_command("session_start", {"label": "당근 UI 탐색"})
+        self.assertEqual(503, status)
+        self.assertEqual("phone_not_connected", body["error"]["message"])
+
+    def test_first_command_auto_starts_session_and_idle_expires_after_sixty_seconds(self):
+        self._connect()
+        # 세션 밖 첫 명령 → 자동 세션 시작
+        status, _ = self.core.submit_command("tree", {})
+        self.assertEqual(202, status)
+        snap = self.core.session_snapshot()
+        self.assertTrue(snap["active"])
+        self.assertEqual("", snap["label"])
+        self.assertEqual("tree", snap["last_method"])
+        self.assertEqual(1, snap["command_count"])
+        self.assertEqual(bridge.SESSION_IDLE_TIMEOUT_MS, snap["idle_timeout_ms"])
+        self.assertEqual(bridge.SESSION_IDLE_TIMEOUT_MS, snap["idle_remaining_ms"])
+        # status·session_status 는 세션을 시작·연장하지 않는다
+        self.core.submit_command("status", {})
+        self.core.submit_command("session_status", {})
+        snap = self.core.session_snapshot()
+        self.assertEqual(1, snap["command_count"])
+        self.assertEqual(bridge.SESSION_IDLE_TIMEOUT_MS, snap["idle_remaining_ms"])
+        # 59초까지는 유지
+        self.clock.advance(59)
+        self.assertTrue(self.core.session_snapshot()["active"])
+        self.assertEqual(1000, self.core.session_snapshot()["idle_remaining_ms"])
+        # 60초 → 유휴 만료
+        self.clock.advance(1)
+        snap = self.core.session_snapshot()
+        self.assertFalse(snap["active"])
+        self.assertEqual(0, snap["idle_remaining_ms"])
+
+    def test_session_start_sets_label_and_commands_extend_and_session_end_clears(self):
+        self._connect()
+        status, _ = self.core.submit_command("session_start", {"label": "  당근 UI 탐색\n", "idle_timeout_ms": 90000})
+        self.assertEqual(202, status)
+        snap = self.core.session_snapshot()
+        self.assertTrue(snap["active"])
+        self.assertEqual("당근 UI 탐색", snap["label"])
+        self.assertEqual(90000, snap["idle_timeout_ms"])
+        self.clock.advance(30)
+        self.assertEqual(60000, self.core.session_snapshot()["idle_remaining_ms"])
+        # 다음 실제 명령이 유휴를 연장한다
+        self.core.submit_command("tap_node", {"index": 3})
+        self.assertEqual(90000, self.core.session_snapshot()["idle_remaining_ms"])
+        self.assertEqual(2, self.core.session_snapshot()["command_count"])
+        self.assertEqual("tap_node", self.core.session_snapshot()["last_method"])
+        # session_end → 종료
+        status, _ = self.core.submit_command("session_end", {})
+        self.assertEqual(202, status)
+        self.assertFalse(self.core.session_snapshot()["active"])
+        self.assertEqual("", self.core.session_snapshot()["label"])
+
+    def test_label_sanitize_and_idle_timeout_clamp(self):
+        self.assertEqual("당근 UI 탐색", bridge.sanitize_session_label("  당근 \n UI\t탐색 "))
+        self.assertEqual("", bridge.sanitize_session_label("   "))
+        self.assertEqual("", bridge.sanitize_session_label(None))
+        self.assertEqual(24, len(bridge.sanitize_session_label("가" * 40)))
+        self.assertNotIn("{", bridge.sanitize_session_label("a{b}c"))
+        self.assertEqual(60000, bridge.SESSION_IDLE_TIMEOUT_MS)
+        self.assertEqual(60000, bridge.clamp_session_idle_timeout_ms(None))
+        self.assertEqual(60000, bridge.clamp_session_idle_timeout_ms(0))
+        self.assertEqual(60000, bridge.clamp_session_idle_timeout_ms(-1))
+        self.assertEqual(10000, bridge.clamp_session_idle_timeout_ms(500))
+        self.assertEqual(90000, bridge.clamp_session_idle_timeout_ms(90000))
+        self.assertEqual(300000, bridge.clamp_session_idle_timeout_ms(10 ** 9))
+
+    def test_honest_disconnect_reason_and_last_seen_are_recorded(self):
+        self._connect()
+        self.assertIsNotNone(self.core.last_seen_at)
+        self.assertEqual(self.core.connected_at, self.clock())
+        self.clock.advance(5)
+        self.core.note_phone_seen()
+        self.assertEqual(self.clock(), self.core.connection_snapshot()["last_seen_at"])
+        self.core.submit_command("open_app", {"package": "com.towneers.www"})
+        self.assertTrue(self.core.session_snapshot()["active"])
+        # 끊김 사유별로 구분되고 세션 사본도 내려간다
+        for reason in ("pong_timeout", "replaced", "client_closed", "send_failed", "server_stop"):
+            self.core.note_disconnect(reason)
+            conn = self.core.connection_snapshot()
+            self.assertEqual(reason, conn["disconnect_reason"])
+            self.assertEqual(self.clock(), conn["last_disconnect_at"])
+            self.assertFalse(self.core.session_snapshot()["active"])
+        # 세션 정리 시에도 사유가 기록된다
+        self._connect()
+        self.core.unregister_session(self.core.session.session_id, "pong_timeout")
+        self.assertFalse(self.core.connection_snapshot()["connected"])
+        self.assertEqual("pong_timeout", self.core.connection_snapshot()["disconnect_reason"])
+
+
+class BridgeV013HttpSessionTest(unittest.IsolatedAsyncioTestCase):
+    """v0.1.13 — 로컬 API `/session/start` · `/session/end` · `/session/status` + `/status` 진단 필드."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _http(self, method, path, token=None, body=b""):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+        writer.write(head.encode("ascii") + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _connect(self):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def test_session_endpoints_require_local_token_and_forward_to_phone(self):
+        # 토큰 없음 → 403
+        status, _ = await self._http("GET", "/session/status")
+        self.assertEqual(403, status)
+        status, _ = await self._http("POST", "/session/start", body=b"{}")
+        self.assertEqual(403, status)
+        # 폰 미연결 → 503 (큐 없음)
+        status, body = await self._http("POST", "/session/start", token=self.token, body=json.dumps({"label": "당근 UI 탐색"}).encode())
+        self.assertEqual(503, status)
+        self.assertEqual("phone_not_connected", body["error"]["message"])
+        self.assertEqual(0, self.core.forwarded_commands)
+
+        self._connect()
+        status, body = await self._http("POST", "/session/start", token=self.token, body=json.dumps({"label": "당근 UI 탐색"}).encode())
+        self.assertEqual(202, status)
+        self.assertTrue(body["ok"] and body["accepted"])
+        self.assertEqual("session_start", body["method"])
+        self.assertTrue(body["session"]["active"])
+        self.assertEqual("당근 UI 탐색", body["session"]["label"])
+        self.assertTrue(body["connection"]["connected"])
+        # 폰으로 나간 봉투는 session_start RPC + label + 리플레이 필드
+        env = json.loads(self.sent[-1])
+        self.assertEqual("session_start", env["method"])
+        self.assertEqual("당근 UI 탐색", env["params"]["label"])
+        for k in ("_seq", "_command_id", "_expires_at_ms"):
+            self.assertIn(k, env["params"])
+
+        status, snap = await self._http("GET", "/session/status", token=self.token)
+        self.assertEqual(200, status)
+        self.assertTrue(snap["connected"])
+        self.assertTrue(snap["session"]["active"])
+        self.assertEqual("당근 UI 탐색", snap["session"]["label"])
+        self.assertIn("last_seen_at", snap)
+        self.assertIn("disconnect_reason", snap)
+
+        status, body = await self._http("POST", "/session/end", token=self.token, body=b"{}")
+        self.assertEqual(202, status)
+        self.assertEqual("session_end", body["method"])
+        self.assertFalse(body["session"]["active"])
+        self.assertEqual("session_end", json.loads(self.sent[-1])["method"])
+        status, snap = await self._http("GET", "/session/status", token=self.token)
+        self.assertFalse(snap["session"]["active"])
+
+    async def test_session_endpoints_validate_body(self):
+        self._connect()
+        status, body = await self._http("POST", "/session/start", token=self.token, body=b"not json")
+        self.assertEqual((400, -32700), (status, body["error"]["code"]))
+        status, body = await self._http("POST", "/session/start", token=self.token, body=b"[1]")
+        self.assertEqual((400, -32600), (status, body["error"]["code"]))
+        status, body = await self._http("POST", "/session/start", token=self.token, body=json.dumps({"idle_timeout_ms": "soon"}).encode())
+        self.assertEqual((400, -32602), (status, body["error"]["code"]))
+        self.assertEqual(0, self.core.forwarded_commands)
+
+    async def test_status_reports_last_seen_session_and_disconnect_reason(self):
+        self._connect()
+        status, body = await self._http("GET", "/status", token=self.token)
+        self.assertEqual(200, status)
+        self.assertTrue(body["connected"])
+        self.assertEqual(self.clock(), body["last_seen_at"])
+        self.assertIsNone(body["disconnect_reason"])
+        self.assertFalse(body["session_active"])
+        # 일반 명령 → 세션 자동 시작 · /status 에도 보인다
+        self.core.submit_command("tree", {})
+        status, body = await self._http("GET", "/status", token=self.token)
+        self.assertTrue(body["session_active"])
+        self.assertEqual("", body["session_label"])
+        # 끊김 → 정직한 사유
+        self.core.note_disconnect("pong_timeout")
+        status, body = await self._http("GET", "/status", token=self.token)
+        self.assertEqual("pong_timeout", body["disconnect_reason"])
+        self.assertEqual(self.clock(), body["last_disconnect_at"])
+        self.assertFalse(body["session_active"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

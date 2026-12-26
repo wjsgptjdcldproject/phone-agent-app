@@ -17,6 +17,8 @@
 - 재연결: 폰 주도. 백오프 1→2→4→8→16→30초 상한 (`Guardrails.BACKOFF_SECONDS`)
 - **v0.1.12 — `onAvailable` 즉시 재연결**: `ConnectivityManager.NetworkCallback.onAvailable` 이 오면 직전 망 키와 무관하게(망 소실 `LOST` 뒤 included) `reconnectNow()` — 시도 횟수 `attempt=0` 으로 지수 백오프를 초기화하고 새 소켓을 연다(`ReconnectTriggerPolicy` · `ReverseWssClient.doReconnectNow`).
 - **v0.1.12 — 저전력 상시 대기**: ON 세션은 ① 실행 중(PREVIEW~CONFIRM) ② 명령 직후 active window(20초 · `StandbyPolicy.ACTIVE_WINDOW_MS`)일 때만 Active(화면 유지 `FLAG_KEEP_SCREEN_ON` · 오버레이 활성). 그 밖의 ARMED 대기는 저전력 대기 — 화면 유지 0 · 폴링 0 · WSS 연결/30초 heartbeat 만 유지한다. `status`·`hello`·`stop` 은 깨우지 않는다.
+- **v0.1.13 — 작업 세션(Activity Session) = 상시 아일랜드 수명**: `session_start`(라벨 예: `당근 UI 탐색` · 선택 `idle_timeout_ms`) **또는** 세션 밖 첫 실제 명령(open_app · tree · screenshot · tap · tap_node · swipe · key · type_text · long_press)이 들어오면 세션이 시작된다 — 아일랜드가 바로 올라와 **계속 떠 있고**, 마지막 명령 뒤 **60초(`ActivitySessionPolicy.SESSION_IDLE_TIMEOUT_MS`, 10~300초 범위)** 동안 대기 문구(`춘봉 작업 중 · 12초`)를 보여 준다. `session_end` · 유휴 만료 · `STOP` · **WSS 연결 단절** · 화면 꺼짐 · 잠금 · OFF 에서 아일랜드가 내려간다. `FLAG_KEEP_SCREEN_ON` 은 활성 세션 중에만 켜고 세션 종료·단절 시 즉시 해제. `status`·`hello`·`stop`·`session_status` 는 세션을 시작·연장하지 않는다.
+- **v0.1.13 — 재연결 강건성**: OkHttp `pingInterval` 30초→**15초**(half-open TCP 빠른 감지) · `doReconnectNow` 는 콜백 폭주를 750ms 디바운스하되 `CONNECTING` 이 3초 넘게 끌면 half-open 시도를 버리고 새 소켓으로 교체 · 화면 켜짐 시 미인증이면 즉시 `reconnectNow` · `PAUSED_LOCKED` 이지만 실제 잠금이 풀렸으면(USER_PRESENT 놓침) `SCREEN_ON` 에서 복구 · 끊김 사유를 `ReverseWssClient.lastDisconnectReason` 에 기록(close reason 우선: `pong_timeout`·`replaced`·`auth_failed` … · 없으면 예외 종류: `timeout`·`socketexception`·`unknownhostexception` …).
 - **v0.1.12 — 화면 꺼짐 대기(ARMED)**: 대기 중 화면이 저절로 꺼지면 세션(STOP 핸들 창·FGS·WSS)을 유지한다(이전: 즉시 연결 종료). 이때 명령은 `4006 screen_off` 로 거부되고, 화면이 다시 켜질 때 잠금화면이면 `PAUSED_LOCKED` 로 세션을 정리한다(잠금·생체인증 우회 0). 동작·승인 중 화면이 꺼지면 기존대로 중단(`ARMED_SCREEN_OFF` · 연결 종료).
 - **v0.1.12 — 재부팅 자동 복귀**: `BOOT_COMPLETED`(`BootReceiver`) → 사용자가 ON 으로 켜 둔 의도(`resumeAfterBoot`)가 있고 페어링 자격이 있으며 상태 OFF 일 때만 폰 ON 스위치와 같은 `PHONE_TURN_ON` 경로로 저전력 대기 복귀(`BootRestorePolicy`). OFF·STOP·자동 OFF 로 끈 경우 복귀 0 · 잠금화면이면 `PAUSED_LOCKED` 로 두고 잠금 해제 전에는 세션을 열지 않는다 · 접근성 서비스가 아직 없으면 연결 시점에 복귀.
 - 프레임 상한 4MiB (`Guardrails.MAX_FRAME_BYTES`) — 초과 시 close 1009
@@ -46,22 +48,25 @@
 - **파싱 오류 응답(v0.1.4)**: 깨진 JSON/-32700, 형식 틀림/-32600, 모르는 메서드/-32601, params 비객체/-32602 를 `Protocol.parseRequestDetailed` 로 구분해 id 가 있으면 JSON-RPC 오류로 답한다.
 - 브리지는 명령 큐가 없다 — 폰 연결이 없으면 503. 결과 불명 변이는 자동 재전송하지 않는다.
 
-## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 11개)
+## 4. 메서드 (v1 최소 집합 — `Protocol.METHODS`, 14개)
 
 | method | params | 응답 `result` | 비고 |
 |---|---|---|---|
 | `hello` | version, token, device, caps, (code) | accepted | 인증 |
-| `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count, **standby(idle\|active), keep_screen_on, active_window_ms, active_window_remaining_ms** (v0.1.12) | 상태 · 깨우지 않음 |
+| `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count, **standby(idle\|active), keep_screen_on, active_window_ms, active_window_remaining_ms**, **session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_started_at_ms, last_command, last_error, last_session_end_reason, last_disconnect_reason, last_disconnect_at_ms, wss_last_disconnect_reason**(v0.1.13) | 상태 · 세션을 시작·연장하지 않음 |
+| `session_start` | label?, idle_timeout_ms? | session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, last_command, last_error, state, link … | **v0.1.13** 작업 세션 시작(라벨·유휴 시간). 이미 활성이면 문구만 바꾸고 유휴 연장 |
+| `session_end` | — | 위와 같은 세션 스냅샷(active=false) | **v0.1.13** 세션 종료 → 아일랜드 즉시 내려감(창 제거) |
+| `session_status` | — | 세션 스냅샷 | **v0.1.13** 상태 조회 · 깨우지 않음 · 세션을 시작·연장하지 않음 |
 | `tree` | — | nodes(요약 JSON 문자열), truncated, **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만) | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 · PROSE 키워드 일치 노드에는 `"redacted":"[redacted]"` 표식 |
-| `screenshot` | — | mime, data(base64 JPEG ≤720px), **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 · PROSE 키워드 일치 노드 영역은 비트맵에서 검게 덮는다(덮지 못하면 내보내지 않음) |
+| `screenshot` | — | mime, data(base64 JPEG ≤720px), **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만 · v0.1.13 `masked_regions`·`skipped_invisible`) | 요청 시 1회성 · 즉시 폐기 · 설정 토글. **v0.1.13 — 뷰포트 안에 보이는 일치 노드만 검게 덮고, 0크기·화면 밖 노드는 건너뛴다(그 노드 때문에 캡처를 버리지 않는다). 보이는 노드인데 가리지 못했거나 손상된 경우만 `redaction_unavailable`(fail-closed)** |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
 | `tap_node` | index (번호 · `tree` 응답의 `i`) 또는 text 또는 x,y | 같음 | **index 우선** → 텍스트(정확→부분 · text/contentDescription) → 좌표(하위 호환). 경계 0 노드·범위 밖 index 는 `node_not_found` (`NodeTarget`) |
 | `long_press` | x, y, duration_ms | 같음 | 엔진(`dispatchCommand`·`AccessibilityBackend.longPress`)에는 있으나 **v1 `Protocol.METHODS`·브리지 `SUPPORTED_METHODS`·실행기에 없음** → 받으면 `-32601 method_not_found`(마스터 플랜 v1 최소 집합 아님 · 예약 — 2026-12-25 문서 정정) |
 | `swipe` | x, y, x2, y2, duration_ms | 같음 | |
 | `type_text` | text | 같음 | 아일랜드 문구는 항상 `검색창에 입력 중…`(내용 미표시) |
-| `key` | key: back/home/recents | 같음 | |
-| `open_app` | package | 같음 | 대상 패키지로 판정 |
-| `stop` | — | stopped | STOP 하드 킬 |
+| `key` | key: back/home/recents | 같음 | **v0.1.13 — `back`·`home` 은 안전 탈출 화이트리스트(키워드 일치 화면에서도 허용) · `recents` 는 아님** |
+| `open_app` | package | 같음 · **v0.1.13: 대상이 이미 전경이면 `already_open:true` 즉시 성공**(startActivity 생략) | 대상 패키지로 판정 · **v0.1.13 — 허용 목록 안 일반 앱(비차단·비하드차단)으로의 `open_app` 은 키워드 일치 화면에서도 허용** |
+| `stop` | — | stopped | STOP 하드 킬(작업 세션도 종료) |
 
 - `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 문구·위치·테마를 바꾸는 원격 필드 없음.
 - 모든 액션 응답: `{"ok":bool, "verified":bool, "evidence":str, "error":str}`. `verified:true` 는 후검증 통과 때만.
@@ -108,13 +113,44 @@
 | `tap` · `long_press` · `swipe` · `type_text` · `key` · `open_app` | `4005 keyword_guard` (계속 차단) | `4005 keyword_guard` |
 
 - 민감 앱 패키지(차단 42 · 하드 차단 8)는 패키지 단계에서 먼저 거부(`BLOCKED_APP`/`HARD_BLOCKED`) — 키워드 완화 경로 0 · 허용 목록 밖 앱은 `NOT_ALLOWLISTED` · `isPassword` 필드는 `PASSWORD_FIELD`.
-- 허용된 `tree`/`screenshot` 결과의 `keyword_guard`: `{applied, action, keyword_scope, keyword_category, matched_condition, masked_nodes[], masked_regions?(screenshot), redaction:"[redacted]"}`.
+- 허용된 `tree`/`screenshot` 결과의 `keyword_guard`: `{applied, action, keyword_scope, keyword_category, matched_condition, masked_nodes[], masked_regions?(screenshot), skipped_invisible?(screenshot · v0.1.13), redaction:"[redacted]"}`.
+
+### v0.1.13 — `keyword_guard` 안전 탈출 내비게이션 화이트리스트 (`SafeNavigationPolicy`)
+
+키워드가 걸린 화면(prose·actionable **둘 다**)에서도 **입력·전송·결제·확인이 불가능한 안전한 이동**만 허용한다:
+
+| 동작 | v0.1.12 | v0.1.13 |
+|---|---|---|
+| `key back` · `key home` | `4005 keyword_guard` | **허용** (탈출 2종 화이트리스트) |
+| `key recents` | `4005 keyword_guard` | `4005 keyword_guard` (화이트리스트 아님) |
+| `open_app` → 허용 목록 안 일반 앱(비차단·비하드차단) | `4005 keyword_guard` | **허용** (Pickle 채팅에서 “보안·금융” 얘기 중에도 일반 앱 열기 가능) |
+| `open_app` → 차단·하드 차단·허용 밖 대상 | `BLOCKED_APP` / `HARD_BLOCKED` / `TARGET_NOT_ALLOWED` | 같음(패키지 검사가 먼저) |
+| `tap` · `long_press` · `swipe` · `type_text` | `4005 keyword_guard` | 같음 |
+
+보안선은 그대로다: 차단/하드 차단 패키지(금융·결제·인증) 화면에서의 back·home·open_app → `BLOCKED_APP`/`HARD_BLOCKED` · 비밀번호 필드 `PASSWORD_FIELD` · CONFIRM 대기 `CONFIRM_ACTIVE` · 잠금 `LOCKED` · 화면 꺼짐 `SCREEN_OFF` · 허용 목록 밖 앱 `NOT_ALLOWLISTED` 가 모두 키워드 규칙보다 먼저 거부된다.
+
+### v0.1.13 — `screenshot` 마스킹: 보이는 노드만 덮고 안 보이는 노드는 건너뛴다 (`RedactionPolicy.classify/plan`)
+
+| flagged 노드 | v0.1.12 | v0.1.13 |
+|---|---|---|
+| 뷰포트 안에 보임 | 검게 덮음 | 검게 덮음(`masked_regions`) |
+| 0크기 · 화면 완전히 밖(교차 면적 0) | 덮을 사각형 0 → 캡처 전체 폐기(`redaction_unavailable`) | **건너뜀**(`skipped_invisible` · 캡처 정상 반환) |
+| 보이는데 손상(뒤집힌 음수 크기 · NaN) · 기하/비트맵 없음 | 폐기 | **폐기**(`redaction_unavailable` · fail-closed 유지) |
+
+`masked_regions=0, skipped_invisible≥1` 이면 "일치 노드가 있으나 지금 화면에는 보이지 않는다"는 뜻이다(원문 텍스트는 여전히 응답에 싣지 않는다).
 
 ## 6. 로컬 제어 API (메인 PC, `127.0.0.1:18765`)
 
 - 인증: 256bit 로컬 토큰 헤더 `X-Phone-Agent-Token` (파일 `state/local_token`, 0600 — **전용 실행기만 보유**)
 - 거부: 비루프백 · `CF-Connecting-IP`/`CF-Ray` 헤더가 하나라도 있음 · 토큰 불일치 → 403
 - `GET /status` · `POST /command` (`{method, params, id, expiresAtMs?, wait_seconds?}`)
+- **v0.1.13 — 작업 세션 엔드포인트** (같은 로컬 토큰·루프백·터널 헤더 거부 규칙):
+  - `POST /session/start` body `{"label":"당근 UI 탐색", "idle_timeout_ms":60000}`(둘 다 선택) → 폰 RPC `session_start` 로 전달 → `202 {ok, accepted, id, method:"session_start", session:{active,label,idle_timeout_ms,idle_remaining_ms,command_count,last_method…}, connection:{connected,last_seen_at,disconnect_reason…}, response}` · 폰 미연결 503(큐 없음) · `idle_timeout_ms` 비숫자 400 `invalid_idle_timeout`
+  - `POST /session/end` → `session_end` 전달 → 202(세션 `active:false`)
+  - `GET /session/status` → `{ok, paired, host, connected, connected_at, last_seen_at, last_disconnect_at, disconnect_reason, session:{…}}` (폰으로 명령을 보내지 않는다)
+  - `GET /status` 에 `connected_at` · `last_seen_at` · `last_disconnect_at` · `disconnect_reason` · `session_active` · `session_label` 추가
+  - **하위 호환**: `/command` 로 평범한 명령만 보내도 첫 명령에서 세션이 자동 시작되고 유휴 60초 뒤 자동 종료된다 — 브리지 세션 사본도 같은 규칙이다.
+  - 브리지가 기록하는 끊김 사유: `client_closed`(폰·네트워크가 끊음) · `pong_timeout`(heartbeat 응답 없음) · `replaced`(같은 기기의 새 연결이 대체) · `send_failed`(전송 실패) · `server_stop`(브리지 종료).
 - 브리지 → 폰 봉투: `params` 에 `_seq`, `_expires_at_ms`, `_command_id` 를 붙여 보낸다 (`BridgeCore.submit_command`).
 - **만료(v0.1.4)**: 실행기가 보낸 `expiresAtMs` 가 이미 지났으면 400 `command_expired`(-32002), 아니면 브리지 TTL(최대 30초)과 실행기 마감 중 이른 쪽을 `_expires_at_ms` 로 쓴다.
 - **승인 작업 조회(v0.1.8 A12)**: `GET /operation?id=<operation_id>`(루프백 + 로컬 토큰) → `{"ok":true,"operation":{"operation_id","command_id","method","state","result"}}` · 모르는 id → 404 `unknown_operation`. `state` 가 `pending_confirm` 이면 아직 폰에서 확인 중, 90초 TTL 이 지나면 `expired`. 폰이 보낸 `pending_confirm` 결과는 원래 요청 id 의 대기자에게 그대로 전달되고(HTTP 200), `operation_id` 를 id 로 온 최종 응답은 대기자 없이도 작업 기록에 반영된다.
@@ -148,6 +184,17 @@
 | 재부팅 자동 복귀 | `BOOT_COMPLETED` → `resumeAfterBoot` 인 경우만 `PHONE_TURN_ON` 저전력 대기 · 잠금 우회 0 · OFF/STOP/자동 OFF 는 복귀 0 | `core/BootRestorePolicy.kt` · `service/BootReceiver.kt` · `AgentController.onBootCompleted` · `AppSettings.resumeAfterBoot` |
 | 자동 OFF 「항상」 | `autoOffMinutes = 0` 이면 자동 OFF 없음(저전력 상시 대기) | `AppSettings.AUTO_OFF_CHOICES` · `AgentStateMachine.isIdleTimeoutDue(idleMs<=0)` |
 | keyword_guard | 문맥(편집 필드·힌트·짧은 액션 라벨·미분류=ACTIONABLE, 산문만=PROSE) · PROSE 읽기 전용 마스킹 · error.data 진단 · 쓰기 계속 차단 | `security/KeywordGuard.kt` · `security/AllowlistGuard.kt` · `core/RedactionPolicy.kt` · `engine/NodeTreeReader.kt` · `core/Protocol.kt` |
+
+## 7-2. v0.1.13 변경 요약 (작업 세션 상시 아일랜드 · 실시간 동작 한 줄 · P0 3건)
+
+| 항목 | 내용 | 구현 |
+|---|---|---|
+| 작업 세션 상시 아일랜드 | `session_start` 또는 첫 실제 명령 → 아일랜드 등장·지속(대기 문구 `춘봉 작업 중 · 12초` · 1초 틱) · 유휴 60초 · `session_end` · `STOP` · WSS 단절 · 화면 꺼짐 · 잠금 · OFF → 내려감 · `FLAG_KEEP_SCREEN_ON` 은 세션 중에만 | `core/ActivitySessionPolicy.kt` · `IslandDirector`(persistent) · `IslandOverlayController` · `AgentController.begin/complete/endSession` |
+| 동작 한 줄 라벨 | open_app `앱 열기 · 당근` · tree `화면 구조 읽는 중` · screenshot `화면 캡처 중` · tap_node `누르기 · {대상}`(16자 · 민감 시 `[가림]`) · tap `화면 터치 중` · swipe `스크롤 중` · key back/home `뒤로 가기`/`홈으로 가기` · type_text `검색창에 입력 중` · 오류 `오류 · 사유`(3초) | `core/CommandLabelPolicy.kt` · `IslandDirector.showSessionCommand/Error` |
+| keyword_guard 안전 탈출 | back · home · 허용 목록 안 일반 앱 `open_app` 은 키워드 일치 화면에서도 허용 (금융·결제·인증·허용 밖·비밀번호 필드·CONFIRM·잠금은 종전대로 먼저 거부) | `security/SafeNavigationPolicy.kt` · `AllowlistGuard` |
+| screenshot 마스킹 | 보이는 일치 노드만 덮는다 · 0크기·화면 밖 노드는 건너뜀(`skipped_invisible`) · 보이는데 가릴 수 없는 경우만 fail-closed | `core/RedactionPolicy.kt(classify/plan)` · `AgentController.redactScreenshot` |
+| open_app 멱등 · 런처 | 이미 전경이면 `already_open:true`(startActivity 생략 · `이미 열림 · 당근`) · 기기 기본 홈(런처)을 `launcherPackages` 로 해석해 open_app 출발점으로만 허용 | `AgentController.executePrepared` · `guard()` · `resolveHomePackages` |
+| 재연결 강건성 · 정직한 진단 | ping 15초 · CONNECTING 3초 초과 재시작 · 콜백 폭주 750ms 디바운스 · 화면 켜짐 시 미인증 재연결 · PAUSED_LOCKED 복구 · 끊김 사유 기록 · `/status` 에 `last_seen_at`·`disconnect_reason` | `net/ReverseWssClient.kt` · `AgentController.onWssState/onScreenOn` · `bridge/phone_agent_bridge.py` |
 
 ## 8. 시험 기준 대응
 

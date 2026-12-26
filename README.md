@@ -1,9 +1,22 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.12 (저전력 상시 대기 + keyword_guard 과차단 개선)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.13 (작업 세션 상시 아일랜드 · 실시간 동작 압줄)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.13 (2026-12-26) — 작업 세션 상시 아일랜드 + 매 동작 한 줄 표시 + 실전 P0 3건 (versionCode 14)
+
+혜성 님 지시(`"접속한 그 순간부터 아일랜드가 계속 떠 있게 · 하나하나 다 아일랜드에 뜨게 · 아일랜드가 내려가면 작업 안 하는구나를 알 수 있게"`)와 실전 P0 제보(`16:56~17:08 KST` — 끊김로 `connected:false` · `keyword_guard` 데드엔드·open_app 차단 · screenshot 0크기 노드 폐기 · `open_app` 무한 재실행·홈에서 허용 안 됨)을 반영했다. 상세: `docs/TESTING.md` v0.1.13 절 · `docs/PROTOCOL.md` §7-2 · 보고서: `work/phone-agent-v0113-release-2026-12-26/REPORT.md`.
+
+- **작업 세션 상시 아일랜드(`core/ActivitySessionPolicy.kt` · `ActivitySession`)** — `session_start`(라벨 예: `당근 UI 탐색`) 또는 세션 밖 첫 실제 명령이 오면 아일랜드가 바로 올라와 **계속 떠 있다**(대기 중에도 `춘봉 작업 중 · 12초` · 1초 경과 초). 유휴 **60초**(`SESSION_IDLE_TIMEOUT_MS` · `idle_timeout_ms` 로 10~300초) · `session_end` · `STOP` · **WSS 단절** · 화면 꺼짐 · 잠금 · OFF 에서 내려간다(좀비 아일랜드 0). `FLAG_KEEP_SCREEN_ON` 은 **활성 세션 중에만** 켜고 세션 종료·단절 시 즉시 해제 · 대기 중 프레임 0fps.
+- **하나하나 실시간 동작 한 줄(`core/CommandLabelPolicy.kt`)** — `open_app`→`앱 열기 · 당근` · `tree`→`화면 구조 읽는 중` · `screenshot`→`화면 캡처 중` · `tap_node`→`누르기 · {대상}`(16자 · 민감 키워드/개인정보는 `[가림]`) · `tap`→`화면 터치 중` · `swipe`→`스크롤 중` · `key back/home`→`뒤로 가기`/`홈으로 가기` · `type_text`→`검색창에 입력 중` · 오류→3초 `오류 · 사유` 뒤 대기 복귀 · `open_app` 이미 열림→`이미 열림 · 당근`.
+- **P0-1 keyword_guard 안전 탈출(`security/SafeNavigationPolicy.kt`)** — 키워드가 걸린 화면(prose·actionable 모두)에서도 `key back`·`key home` · 허용 목록 안 일반 앱(비차단·비하드차단)으로의 `open_app` 은 허용. 금융·결제·인증·허용 밖·비밀번호 필드·CONFIRM·잠금·화면 꺼짐은 종전처럼 먼저 거부 · `recents`·탭·스와이프·입력은 계속 `4005 keyword_guard`.
+- **P0-2 screenshot 마스킹(`core/RedactionPolicy.kt` `classify`/`plan`)** — 뷰포트 안에 보이는 flagged 노드만 검게 덮고 0크기·화면 밖 노드는 건너뜀(`skipped_invisible`). 보이는데 가릴 수 없거나 손상된 경우만 `redaction_unavailable`(fail-closed).
+- **P0-3 open_app 멱등 · 런처** — 대상이 이미 전경이면 `startActivity` 없이 `already_open:true` · 기기 기본 홈(런처 · `CATEGORY_HOME`)을 `launcherPackages` 로 해석해 `open_app` 출발점으로만 허용.
+- **재연결 강건성 · 정직한 진단** — OkHttp pingInterval 30→15초 · CONNECTING 3초 초과 시 half-open 교체(콜백 폭주 750ms 디바운스) · 화면 켜짐 시 미인증 즉시 재연결 · PAUSED_LOCKED 복구 · 끊김 사유 기록(`pong_timeout`·`replaced`·`timeout`·`socketexception`·`client_closed`·`send_failed`·`server_stop` → `연결 끊김 · 응답 시간 초과` 등) · 브리지 `/status` 에 `last_seen_at`·`disconnect_reason`·`last_disconnect_at` 추가 · `POST /session/start`·`/session/end`·`GET /session/status` + RPC `session_start`·`session_end`·`session_status`.
+- 검증: **408 Kotlin + 61 브리지 + 30 실행기** 테스트 PASS(신규 +31/+8/+2) · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: (릴리스 후 기입)
 
 ## v0.1.12 (2026-12-26) — 저전력 상시 대기(Idle Standby ↔ Active) + keyword_guard 과차단 개선 (versionCode 13)
 

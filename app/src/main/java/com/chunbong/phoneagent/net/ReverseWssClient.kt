@@ -1,6 +1,7 @@
 package com.chunbong.phoneagent.net
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.LinkEpochTracker
@@ -58,6 +59,21 @@ class ReverseWssClient(
     var state: LinkState = LinkState.IDLE
         private set
 
+    /** v0.1.13 — 마지막 끊김 사유(정직한 구분: `pong_timeout`·`replaced`·`timeout`·`socketexception` …) — 브리지가 보낸 close reason 또는 실패 예외 종류. */
+    @Volatile
+    var lastDisconnectReason: String? = null
+        private set
+
+    /** v0.1.13 — 마지막 끊김 시각(epoch ms · 진단용). */
+    @Volatile
+    var lastDisconnectAtMs: Long = 0L
+        private set
+
+    /** v0.1.13 — 마지막 인증 성공 시각(epoch ms · 진단용, 비밀값 0). */
+    @Volatile
+    var lastConnectedAtMs: Long = 0L
+        private set
+
     private val epochs = LinkEpochTracker()
 
     /** 지금 현재 연결 세대(마지막으로 소켓을 연 세대). */
@@ -70,6 +86,9 @@ class ReverseWssClient(
     private var retryTask: ScheduledFuture<*>? = null
     private var authTimeoutTask: ScheduledFuture<*>? = null
     private var awaitingHello: Boolean = false
+    /** v0.1.13 — 이번 연결 시도를 시작한 단조 시각(elapsedRealtime) · 마지막 reconnectNow 요청 시각. */
+    private var connectStartedAtMs: Long = 0L
+    private var lastReconnectRequestAtMs: Long = 0L
 
     /** send() 용 스냅샷 — (인증된 세대, 그 세대의 소켓) 불변 쌍. actor 가 갱신한다. */
     @Volatile
@@ -78,7 +97,8 @@ class ReverseWssClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .sslSocketFactory(pinnedSslSocketFactory(host, pinnedSha256), pinnedTrustManager(host, pinnedSha256))
         .hostnameVerifier { hostname, _ -> hostname.equals(host, ignoreCase = true) }
-        .pingInterval(Guardrails.HEARTBEAT_SECONDS, TimeUnit.SECONDS)
+        // v0.1.13 — half-open TCP(NAT·Tailscale 끊김)를 빨리 감지하도록 OkHttp pingInterval 을 30초→15초로 줄였다.
+        .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
@@ -141,6 +161,7 @@ class ReverseWssClient(
         }
         stopped = false
         attempt = 0
+        lastReconnectRequestAtMs = 0L
         cancelRetry()
         cancelAuthTimeout()
         awaitingHello = false
@@ -152,21 +173,33 @@ class ReverseWssClient(
         openSocket()
     }
 
+    /**
+     * 즉시 재연결(네트워크 복귀·화면 켜짐·잠금 해제) — 백오프 대기를 건너뛰고 새 소켓을 연다.
+     * v0.1.13: 연속 콜백(available→caps→link) 동안 두 번 새 소켓을 열지 않지만,
+     *  CONNECTING 이 [CONNECT_STALE_MS] 넘게 끝나지 않으면(옛 망에 반쯤 열린 소켓) 그 시도를 버리고 새로 연다.
+     */
     private fun doReconnectNow() {
         if (stopped) return
-        // v0.1.9 ④ — 이미 새 소켓을 여는 중이면 연속 네트워크 콜백(available→caps→link)의 중복 재연결 요청을 무시한다.
-        if (ws != null && state == LinkState.CONNECTING) {
+        val now = SystemClock.elapsedRealtime()
+        // 콜백 폭주 — 방금 새 소켓을 열었으면 건너뛴다.
+        if (lastReconnectRequestAtMs != 0L && now - lastReconnectRequestAtMs in 0 until RECONNECT_REQUEST_DEDUPE_MS) return
+        if (ws != null && state == LinkState.CONNECTING && now - connectStartedAtMs < CONNECT_STALE_MS) {
+            // 이미 새 소켓을 여는 중(짧음) — 중복 재연결 요청으로 취급.
             cancelRetry()
+            lastReconnectRequestAtMs = now
             return
         }
+        lastReconnectRequestAtMs = now
         cancelRetry()
         cancelAuthTimeout()
         awaitingHello = false
         attempt = 0
         val previous = ws
+        val prevState = state
         ws = null
         authedSocket = null
         runCatching { previous?.cancel() }
+        Log.i(TAG, "reconnectNow — 새 소켓(직전 상태=$prevState · 시도 경과 ${if (connectStartedAtMs == 0L) -1 else now - connectStartedAtMs}ms)")
         openSocket()
     }
 
@@ -180,6 +213,10 @@ class ReverseWssClient(
         ws = null
         runCatching { previous?.close(NORMAL_CLOSE, "off") }
         epochs.markClosed(epochs.current)
+        if (state != LinkState.STOPPED) {
+            lastDisconnectReason = REASON_LOCAL_DISCONNECT
+            lastDisconnectAtMs = System.currentTimeMillis()
+        }
         setState(LinkState.STOPPED)
     }
 
@@ -188,6 +225,7 @@ class ReverseWssClient(
         // 새 연결 세대 — 이전 세대의 인증·응답 전송 권한은 즉시 무효가 된다(A09).
         val epoch = epochs.openNew()
         authedSocket = null
+        connectStartedAtMs = SystemClock.elapsedRealtime()
         setState(LinkState.CONNECTING, epoch)
         val request = Request.Builder().url(PcBridgeSpec.wsUrl(port)).build()
         ws = client.newWebSocket(request, SocketListener(epoch))
@@ -234,6 +272,7 @@ class ReverseWssClient(
                     attempt = 0
                     if (epochs.markAuthed(epoch)) {
                         authedSocket = epoch to webSocket
+                        lastConnectedAtMs = System.currentTimeMillis()
                         setState(LinkState.AUTHENTICATED, epoch)
                     }
                 }
@@ -252,14 +291,40 @@ class ReverseWssClient(
         onFrame(epoch, text)
     }
 
-    private fun handleSocketEnd(webSocket: WebSocket, epoch: Long) {
+    /**
+     * 소켓 종료 — v0.1.13: 끊김 사유를 [lastDisconnectReason] 에 남긴다(close reason 우선 · 없으면 실패 예외 종류).
+     *  사유는 비밀값 없는 짧은 키만 쓴다(`pong_timeout`·`replaced`·`timeout`·`socketexception` …).
+     */
+    private fun handleSocketEnd(
+        webSocket: WebSocket,
+        epoch: Long,
+        cause: Throwable? = null,
+        closeCode: Int? = null,
+        closeReason: String? = null,
+    ) {
         if (ws !== webSocket || epochs.current != epoch) return
         ws = null
         awaitingHello = false
         cancelAuthTimeout()
         epochs.markClosed(epoch)
         authedSocket = null
+        lastDisconnectReason = reasonOf(cause, closeCode, closeReason)
+        lastDisconnectAtMs = System.currentTimeMillis()
+        Log.i(TAG, "socket ended epoch=$epoch reason=${lastDisconnectReason} code=$closeCode cause=${cause?.javaClass?.simpleName ?: "-"} attempt=$attempt")
         scheduleReconnect(epoch)
+    }
+
+    private fun reasonOf(cause: Throwable?, closeCode: Int?, closeReason: String?): String = when {
+        !closeReason.isNullOrBlank() -> closeReason.trim().lowercase().take(32)
+        closeCode == NORMAL_CLOSE -> REASON_CLIENT_CLOSED
+        cause != null -> when (cause) {
+            is java.net.SocketTimeoutException -> "timeout"
+            is java.net.UnknownHostException -> "unknownhostexception"
+            is java.net.ConnectException -> "connectexception"
+            is java.io.EOFException -> "eofexception"
+            else -> cause.javaClass.simpleName.lowercase().ifEmpty { "connection_lost" }
+        }
+        else -> "connection_lost"
     }
 
     private inner class SocketListener(private val epoch: Long) : WebSocketListener() {
@@ -305,11 +370,11 @@ class ReverseWssClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = actor {
-            handleSocketEnd(webSocket, epoch)
+            handleSocketEnd(webSocket, epoch, closeCode = code, closeReason = reason)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = actor {
-            handleSocketEnd(webSocket, epoch)
+            handleSocketEnd(webSocket, epoch, cause = t)
         }
     }
 
@@ -317,12 +382,14 @@ class ReverseWssClient(
         if (stopped) return
         val waitSeconds = Guardrails.nextBackoffSeconds(attempt)
         attempt++
+        Log.i(TAG, "reconnect scheduled in ${waitSeconds}s (attempt=$attempt · reason=$lastDisconnectReason)")
         setState(LinkState.RECONNECT_WAIT, epoch)
         retryTask = scheduler.schedule({ actor { openSocket() } }, waitSeconds.toLong(), TimeUnit.SECONDS)
     }
 
     private fun setState(newState: LinkState, epoch: Long = epochs.current) {
         state = newState
+        Log.i(TAG, "link state → ${newState.name} (epoch=$epoch)")
         onState(newState, epoch)
     }
 
@@ -332,6 +399,14 @@ class ReverseWssClient(
         const val NORMAL_CLOSE = 1000
         /** hello 응답 대기 상한(초) — 넘으면 소켓을 끊고 백오프 재연결. */
         const val AUTH_TIMEOUT_SECONDS = 10L
+        /** v0.1.13 — OkHttp pingInterval(초). half-open 소켓을 30초→15초 간격으로 빨리 감지한다. */
+        const val PING_INTERVAL_SECONDS = 15L
+        /** v0.1.13 — 연속 네트워크 콜백 폭주 동안 새 소켓을 두 번 열지 않는 간격(ms). */
+        const val RECONNECT_REQUEST_DEDUPE_MS = 750L
+        /** v0.1.13 — CONNECTING 시도가 이보다 오래 끌면 half-open 으로 보고 새 소켓으로 교체(ms). */
+        const val CONNECT_STALE_MS = 3_000L
+        const val REASON_LOCAL_DISCONNECT = "local_disconnect"
+        const val REASON_CLIENT_CLOSED = "client_closed"
 
         fun pinnedTrustManager(host: String, pinnedSha256: String): X509TrustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {

@@ -12,12 +12,23 @@ python3 exec/phone_agent_exec.py open_app package=com.kakao.talk
 python3 exec/phone_agent_exec.py stop
 python3 exec/phone_agent_exec.py tap x=540 y=1200 --wait 8   # 폰 응답을 최대 8초 기다림(브리지 200/504)
 
+# v0.1.13 — 작업 세션(상시 아일랜드 수명): 명시 세션 시작·종료·조회
+#   (일반 명령만 보내도 폰이 첫 명령에서 자동으로 세션을 열고 60초 유휴 뒤 닫는다)
+python3 exec/phone_agent_exec.py session_start label="당근 UI 탐색"
+python3 exec/phone_agent_exec.py session_status
+python3 exec/phone_agent_exec.py session_end
+
 # v0.1.8 A12 — 승인(CONFIRM) 필요한 동작: 결과의 operation_id 로 최종 상태를 조회한다
 #   (종료 코드 0 성공 · 3 아직 폰에서 확인 중 · 1 거부·취소·만료·STOP·실패)
 python3 exec/phone_agent_exec.py --operation op-<operation_id>
 
-python3 -m unittest discover -s exec/tests -v   # 28 tests OK
+python3 -m unittest discover -s exec/tests -v   # 30 tests OK
 ```
+
+## v0.1.13 (2026-12-26) — 작업 세션 메서드 3종
+- `SUPPORTED_METHODS` + `session_start` · `session_end` · `session_status` (셸·미지원 메서드 금지 유지 · `VERIFY_REQUIRED_METHODS` 불변).
+- 테스트 28 → **30**: `SessionMethodTest` 2.
+
 
 ## v0.1.8 (2026-12-26 · A12) — 승인 대기 응답과 최종 결과 조회
 - 승인 필요한 동작의 응답(HTTP 200 · `result.pending=true`)은 **성공이 아니다** → `evaluate_response` 가 `confirm_needed` 로 끝내 **종료 1**, 출력 JSON 에 `operation_id` 를 싣는다.

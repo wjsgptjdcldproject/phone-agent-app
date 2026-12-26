@@ -50,10 +50,12 @@ object Protocol {
     const val VERSION = 1
     const val JSONRPC = "2.0"
 
-    /** v1 메서드 최소 집합 — `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 필드·원격 UI 조작 필드 없음. */
+    /** v1 메서드 최소 집합 — `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 필드·원격 UI 조작 필드 없음.
+     *  v0.1.13 — 작업 세션(상시 아일랜드 수명) 3종 추가: `session_start` · `session_end` · `session_status`. */
     val METHODS: Set<String> = setOf(
         "hello", "status", "tree", "screenshot",
         "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
+        "session_start", "session_end", "session_status",
     )
 
     object Errors {

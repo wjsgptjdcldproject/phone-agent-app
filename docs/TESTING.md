@@ -1,5 +1,45 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.13 — 작업 세션 상시 아일랜드 · 실시간 동작 압줄 · 실전 P0 3건 (2026-12-26 · 서명 배포)
+
+혜성 님 지시(아일랜드 상시 표시 · 하나하나 동작 표시 · `16:56~17:08 KST` 실전 P0 제보 3건)를 반영했다. 보고서: `work/phone-agent-v0113-release-2026-12-26/REPORT.md`.
+
+### 바뀐 동작 — 작업 세션 상시 아일랜드
+- **`core/ActivitySessionPolicy.kt`(신규)** — `SESSION_IDLE_TIMEOUT_MS = 60_000`(10~300초 범위 · `clampIdleTimeout`) · `isSessionCommand(method)`(hello·status·stop·session_status·session_end 제외) · `sanitizeLabel`(24자) · `waitingText(label, sec)`(`춘봉 작업 중 · 12초` / `당근 UI 탐색 · 12초`) · `startText` · `errorText` · `disconnectReasonText`/`disconnectedText`(`연결 끊김 · 응답 시간 초과`). `ActivitySession` 상태 홀더(active·label·startedAt·lastActivityAt·idleUntil·commandCount·snapshot).
+- **`AgentController`** — 게이트 통과한 실제 명령에서 `beginCommandSession`(자동 시작 + 한 줄 라벨), 응답 뒤 `completeCommandSession`(유휴 연장 + 대기/오류), `onSessionIdleExpired`(60초 → `endSession(IDLE_TIMEOUT)`), `session_start`/`session_end`/`session_status` 처리, `endSession`(아일랜드 하강 · keep-screen-on 해제). `activeUntilMs = activitySession.idleUntilMs` — `FLAG_KEEP_SCREEN_ON` 은 활성 세션 중에만(`applyKeepScreenOn` 그대로). 1초 `sessionTickJob` 이 대기 문구 경과 초 갱신(아일랜드 프레임 루프 정지 0fps 유지).
+- **아일랜드 지속 표시(`IslandDirector` · `IslandOverlayController`)** — `showPersistent` · `showSessionCommand` · `refreshWaiting`(슬라이드 없는 교체) · `showSessionError`(3초) · `showSessionEnded`(끊김 한 줄 3초 뒤 스스로 하강) · `hideSession` · `clearPersistentFlag`(STOP 표시 뒤 하강) · 결과 유지 종료 시 `returnToPersistent`(카드 접힘 포함).
+- **종료 조건** — `session_end` · 유휴 60초 · `STOP` · **WSS 연결 단절**(인증된 연결 → 비인증 전이 `onConnectionLost`) · 화면 꺼짐 · 잠금 · OFF · 내부 오류. `FLAG_KEEP_SCREEN_ON` 도 같이 해제.
+
+### 바뀐 동작 — 하나하나 실시간 한 줄(`core/CommandLabelPolicy.kt` 신규)
+- `open_app` → `앱 열기 · 당근`(앱 이름 우선 · 없으면 패키지 축약 `towneers`) · `tree` → `화면 구조 읽는 중` · `screenshot` → `화면 캡처 중` · `tap` → `화면 터치 중` · `swipe` → `스크롤 중` · `key back/home/recents` → `뒤로 가기`/`홈으로 가기`/`최근 앱 보기` · `type_text` → `검색창에 입력 중` · `tap_node`/`long_press` → `누르기 · {대상}`(16자 절단 · 민감 키워드/6자리 이상 숫자·하이픈 숫자·이메일·URL → `[가림]`) · 오류 → `오류 · 민감 화면` 등(영문 키 → 한국어 사유) · `open_app` 이미 열림 → `이미 열림 · 당근`.
+
+### 바뀐 동작 — 실전 P0 3건
+- **P0-1 keyword_guard 안전 탈출(`security/SafeNavigationPolicy.kt` 신규)** — `key back`·`key home`·**허용 목록 안 일반 앱(비차단·비하드차단) `open_app`** 은 키워드 일치(prose·actionable 모두)에서도 허용. 차단/하드 차단 금융·결제·인증 패키지·허용 밖·비밀번호 필드·CONFIRM·잠금·화면 꺼짐은 종전처럼 먼저 거부. `recents`·탭·스와이프·입력은 화이트리스트 밖.
+- **P0-2 screenshot 마스킹 정직화(`core/RedactionPolicy.kt` `classify`/`plan`)** — 보이는 flagged 노드만 검게 덮는다 · 0크기·화면 밖(교차 면적 0)은 건너뜀(`skipped_invisible`) · 보이는데 가릴 수 없거나 손상(음수 크기·NaN·기하 없음)만 fail-closed. `toGuardJson(..., skippedInvisible)`.
+- **P0-3 open_app 멱등 + 런처 출발점** — 이미 전경이면 `already_open:true` 즉시 성공(`startActivity` 생략 · 아일랜드 `이미 열림 · 당근`) · 기기 기본 홈(런처) 패키지를 `CATEGORY_HOME` 으로 해석해 `launcherPackages` 에 합침(`guard()`), 런처에서는 `open_app` 만 허용.
+- **재연결 강건성 · 정직한 진단** — `ReverseWssClient` pingInterval 15초(상수 `PING_INTERVAL_SECONDS`) · `doReconnectNow` 750ms 디바운스 + CONNECTING 3초 초과 시 half-open 교체 · `lastDisconnectReason`/`lastDisconnectAtMs`/`lastConnectedAtMs` · 상태 전이 로깅. `AgentController.onScreenOn` 미인증 재연결 · PAUSED_LOCKED 잠금 아닌 경우 복구 · `onWssState` 단절 전이 → `onConnectionLost`. `status` 에 `session_*` · `last_command` · `last_error` · `last_disconnect_reason` · `wss_last_disconnect_reason` 추가. `UiSnapshot` 에 `sessionActive`·`sessionLabel`·`lastDisconnectReason` · 홈 「작업 세션」·「마지막 연결 끊김」 행.
+- **브리지 · 실행기** — `SUPPORTED_METHODS` + `session_start`·`session_end`·`session_status` · `BridgeCore.activity_session` 사본(`_note_activity`·`session_snapshot`) · `note_phone_seen`·`note_disconnect`(client_closed·pong_timeout·replaced·send_failed·server_stop)·`connection_snapshot` · HTTP `POST /session/start`·`POST /session/end`·`GET /session/status` · `GET /status` 에 `connected_at`·`last_seen_at`·`last_disconnect_at`·`disconnect_reason`·`session_active`·`session_label` · 실행기 메서드 목록 +3(셸 금지 유지).
+
+### 테스트 (신규 +31 → 408 · 브리지 +8 → 61 · 실행기 +2 → 30)
+- **`ActivitySessionPolicyTest` 7** — 기본 60초·클램프 · 세션 명령 매트릭스 · 라벨 정제·대기/시작/오류 문구 · 끊김 사유 구분 · 첫 명령 자동 시작·연장·만료·종료 · 명시 `session_start` 라벨·유휴 변경 · 스냅샷.
+- **`CommandLabelPolicyTest` 5** — 고정·키 라벨 · open_app/이미 열림 라벨 · 16자 절단 · 민감 키워드/개인정보 `[가림]` · 오류 매핑.
+- **`KeywordGuardV013Test` 7** — prose·actionable 에서 back/home 허용 · 화이트리스트 밖은 차단 · Pickle 채팅 중 일반 앱 open_app 허용 · 차단·허용 밖 대상 거부 · 금융·하드차단 화면 거부 · 비밀번호 필드·CONFIRM·잠금·화면 꺼짐·허용 밖 우선 · 런처 출발점.
+- **`IslandSessionTest` 7** — 세션 지속·결과 후 대기 복귀(0fps) · 오류 3초 후 대기 · `hideSession` 하강 · 자동 카드 접힘 후 대기 · STOP 플래그 해제 뒤 하강 · 끊김 한 줄 자체 하강 · 새 동작이 결과 예약을 취소.
+- **`RedactionPolicyTest` +3** — 0크기·화면 밖 INVISIBLE · visible 만 마스킹·건너뜀 · 손상/기하 없음 fail-closed.
+- **`KeepScreenOnPolicyTest` +1** — 세션 활성 중 유지·종료/만료 즉시 해제.
+- **`UiSnapshotPolicyTest` +1** — 세션 한 줄·끊김 사유 한 줄.
+- **건신 2파일** — `ProtocolTest`(메서드 14 · 세션 3종) · `KeywordGuardV012Test`(open_app 허용으로 변경 — V013Test 에서 회귀 검증).
+- **Python** — `BridgeV013SessionAndDiagnosisTest` 5 · `BridgeV013HttpSessionTest` 3 · `SessionMethodTest` 2.
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **408 tests, 0 failed, 0 errors, 0 skipped** (62 XML · v0.1.12 377 + 31) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **61 tests OK** (v0.1.12 53 + 8) |
+| `python3 -m unittest discover -s exec/tests` | **30 tests OK** (v0.1.12 28 + 2) |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+
 ## v0.1.12 — 저전력 상시 대기 + keyword_guard 과차단 개선 (2026-12-26 · 서명 배포)
 
 혜성 님 지시("내가 명령하면 네가 언제든 접속을 했으면 좋겠어, 내 폰에.")와 당근 채팅 목록 실측(`4005 keyword_guard` 과차단)을 반영했다. 보고서: `work/phone-agent-v0112-release-2026-12-26/REPORT.md`.

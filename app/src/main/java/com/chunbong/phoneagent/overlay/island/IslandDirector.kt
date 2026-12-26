@@ -41,6 +41,15 @@ class IslandDirector(
     private var hideStartedAt: Long = 0L
     private var collapsePending: Boolean = false
 
+    // ---------------------------------------------------------------- v0.1.13 세션 상시 표시
+    /** 세션 유지 중인가 — 결과 유지시간이 끝나도 숨지 않고 대기 문구로 돌아간다. */
+    var isPersistent: Boolean = false
+        private set
+
+    /** 지금 대기 문구를 표시 중인가(false = 동작·결과 표시 중). */
+    private var waitingMode: Boolean = false
+    private var persistentText: String = ""
+
     fun configure(config: IslandConfig) {
         this.config = config.clamped()
         IslandColors.applyLook(
@@ -120,6 +129,15 @@ class IslandDirector(
 
     /** 진행 중 동작의 실시간 문구 갱신(ACTING·VERIFYING). */
     fun showActionPhrase(text: String, avatar: AgentMember, now: Long) {
+        if (isPersistent) {
+            // v0.1.13 — 세션 중 새 동작: 이전 결과 유지 예약을 취소하고 펼쳐진 카드는 접는다.
+            waitingMode = false
+            collapseAt = 0L
+            cardExpandAt = 0L
+            pendingCardData = null
+            val oldCard = scene.cards.firstOrNull()
+            if (oldCard != null && !oldCard.leaving) collapseCard(now)
+        }
         if (stage == Stage.HIDDEN || stage == Stage.HIDING) {
             appear(text, avatar, now)
             return
@@ -129,6 +147,157 @@ class IslandDirector(
             return
         }
         replaceText(text, avatar, now)
+    }
+
+    // ---------------------------------------------------------------- v0.1.13 세션 상시 표시
+    /**
+     * 세션 시작 — 아일랜드를 지속 표시로 올린다(없으면 등장, 있으면 문구 교체).
+     * 결과 유지시간이 끝나도 숨지 않고 [persistentText] 대기 문구로 돌아간다.
+     */
+    fun showPersistent(text: String, avatar: AgentMember, now: Long) {
+        isPersistent = true
+        waitingMode = true
+        persistentText = text
+        if (stage == Stage.HIDDEN || stage == Stage.HIDING) {
+            appear(text, avatar, now)
+        } else if (text != scene.content.text) {
+            replaceText(text, avatar, now)
+        } else {
+            scene.content = IslandContent(text, avatar)
+        }
+        collapseAt = 0L
+        cardExpandAt = 0L
+        pendingCardData = null
+        scene.needsWindowHeightUpdate = true
+    }
+
+    /**
+     * 세션 명령 한 줄 표시(세션 자동 시작 포함) — persistent=true · 대기 아님.
+     * 이전 결과의 유지 예약은 취소하고 펼쳐진 카드는 접는다.
+     */
+    fun showSessionCommand(text: String, avatar: AgentMember, now: Long) {
+        isPersistent = true
+        waitingMode = false
+        collapseAt = 0L
+        cardExpandAt = 0L
+        pendingCardData = null
+        if (stage == Stage.HIDDEN || stage == Stage.HIDING) {
+            appear(text, avatar, now)
+        } else {
+            if (text != scene.content.text) replaceText(text, avatar, now) else scene.content = IslandContent(text, avatar)
+            val card = scene.cards.firstOrNull()
+            if (card != null && !card.leaving) collapseCard(now)
+        }
+        scene.needsWindowHeightUpdate = true
+    }
+
+    /**
+     * 대기 문구 갱신(경과 초) — 대기 중일 때만 조용히 바꾼다.
+     * 동작·결과 표시 중이면 [persistentText] 만 갱신해 두고, 결과가 끝나면 그 문구로 돌아간다.
+     */
+    fun refreshWaiting(text: String, avatar: AgentMember, now: Long) {
+        if (!isPersistent) return
+        persistentText = text
+        if (!waitingMode) return
+        if (stage == Stage.HIDDEN) {
+            appear(text, avatar, now)
+            return
+        }
+        if (stage == Stage.HIDING) return
+        if (text == scene.content.text) return
+        // 슬라이드 없이 폭만 부드럽게 — 1초마다 바뀌는 경과 초에 슬라이드 애니메이션을 붙이지 않는다.
+        scene.mainOut = null
+        scene.mainIn = IslandLayer(text, now, Spring.paced(IN_DELAY_MS), outgoing = false).slide(0)
+        scene.content = IslandContent(text, avatar)
+        scene.springs.width.animateTo(pillWidthFor(text), Motion.PILL_RESIZE)
+        scene.springs.height.animateTo(metrics.pillH, Motion.PILL_RESIZE)
+        scene.needsWindowHeightUpdate = true
+    }
+
+    /** 오류 한 줄(holdMs) 표시 후 세션 대기로 복귀한다. */
+    fun showSessionError(text: String, avatar: AgentMember, now: Long, holdMs: Long) {
+        isPersistent = true
+        waitingMode = false
+        showResult(
+            text = text, avatar = avatar, glyph = ResultGlyph.FAILED, ringColor = IslandColors.DESTRUCTIVE_RED,
+            now = now, autoExpandCard = false, cardData = null, resultHoldMs = holdMs, stopHoldMs = null,
+        )
+    }
+
+    /** 연결 끊김 등으로 세션 종료 — 한 줄을 holdMs 동안 보여 주고 스스로 내려간다(persistent=false). */
+    fun showSessionEnded(text: String, avatar: AgentMember, now: Long, holdMs: Long) {
+        isPersistent = false
+        waitingMode = false
+        persistentText = ""
+        showResult(
+            text = text, avatar = avatar, glyph = ResultGlyph.FAILED, ringColor = IslandColors.DESTRUCTIVE_RED,
+            now = now, autoExpandCard = false, cardData = null, resultHoldMs = holdMs, stopHoldMs = null,
+        )
+    }
+
+    /** 세션 종료 — 대기 알약을 접고 창을 내린다(애니메이션 뒤 제거 · 정지 시 0프레임). */
+    fun hideSession(now: Long) {
+        isPersistent = false
+        waitingMode = false
+        persistentText = ""
+        collapseAt = 0L
+        cardExpandAt = 0L
+        pendingCardData = null
+        collapsePending = false
+        cardRemoveAt = 0L
+        scene.cards.clear()
+        if (stage == Stage.HIDDEN || stage == Stage.HIDING) return
+        beginHide(now)
+    }
+
+    /** STOP 표시처럼 결과 하나만 보여 주고 내려가게 — 세션 유지 플래그만 해제한다. */
+    fun clearPersistentFlag() {
+        isPersistent = false
+        waitingMode = false
+        persistentText = ""
+    }
+
+    private fun returnToPersistent(now: Long) {
+        if (!isPersistent) {
+            beginHide(now)
+            return
+        }
+        waitingMode = true
+        collapsePending = false
+        scene.cards.clear()
+        scene.bubbleGlyph = null
+        scene.bubbleOut = scene.bubbleIn?.toOutgoing(now, 0)
+        scene.bubbleIn = null
+        scene.springs.split.animateTo(0f, Motion.BUBBLE_MERGE)
+        scene.springs.pillBlob.animateTo(1f, 0.2f, 1.0f)
+        scene.springs.outlineFade.animateTo(1f, 0.3f, 1.0f)
+        scene.springs.height.animateTo(metrics.pillH, Motion.PILL_REGROW)
+        val text = persistentText.ifEmpty { scene.content.text }
+        if (text != scene.content.text) {
+            scene.mainOut = null
+            scene.mainIn = IslandLayer(text, now, Spring.paced(IN_DELAY_MS), outgoing = false).slide(0)
+            scene.content = IslandContent(text, AgentMember.DEFAULT)
+        } else {
+            scene.content = IslandContent(scene.content.text, AgentMember.DEFAULT)
+        }
+        scene.springs.width.animateTo(pillWidthFor(text), Motion.PILL_RESIZE)
+        stage = Stage.SHOWING
+        scene.needsWindowHeightUpdate = true
+    }
+
+    /** 카드 접힘이 끝났을 때 — 세션이면 대기 문구로 복귀(동작 중이면 그 문구 유지), 아니면 숨김. */
+    private fun finishCardCollapse(now: Long) {
+        scene.cards.clear()
+        collapsePending = false
+        cardRemoveAt = 0L
+        when {
+            !isPersistent -> beginHide(now)
+            waitingMode -> returnToPersistent(now)
+            else -> {
+                stage = Stage.SHOWING
+                scene.needsWindowHeightUpdate = true
+            }
+        }
     }
 
     /**
@@ -147,6 +316,7 @@ class IslandDirector(
         resultHoldMs: Long = config.resultHoldMs.toLong(),
         stopHoldMs: Long? = null,
     ) {
+        waitingMode = false
         if (stage == Stage.HIDDEN || stage == Stage.HIDING) {
             appear(text, avatar, now)
         } else if (text != scene.content.text) {
@@ -285,6 +455,9 @@ class IslandDirector(
         cardRemoveAt = 0L
         collapsePending = false
         hideStartedAt = 0L
+        isPersistent = false
+        waitingMode = false
+        persistentText = ""
         onNeedsWindowRemove?.invoke()
     }
 
@@ -305,6 +478,9 @@ class IslandDirector(
         scene.mode = IslandMode.HIDDEN
         scene.springs.visibility.snapTo(0f)
         scene.springs.split.snapTo(0f)
+        isPersistent = false
+        waitingMode = false
+        persistentText = ""
         onNeedsWindowRemove?.invoke()
     }
 
@@ -343,15 +519,17 @@ class IslandDirector(
         }
         if (cardRemoveAt > 0L && now >= cardRemoveAt) {
             cardRemoveAt = 0L
-            if (collapsePending) finishCollapseAndHide(now)
+            if (collapsePending) finishCardCollapse(now)
         }
         if (collapseAt > 0L && now >= collapseAt && stage != Stage.HIDING) {
             collapseAt = 0L
             val card = scene.cards.firstOrNull()
             if (card != null && !card.leaving) {
+                // 결과 유지가 끝나 카드를 접는다 — 다 접히면 대기 문구로 돌아간다(도중 새 동작이 오면 waitingMode=false 로 덮인다).
+                if (isPersistent) waitingMode = true
                 collapseCard(now)
             } else if (card == null) {
-                beginHide(now)
+                if (isPersistent) returnToPersistent(now) else beginHide(now)
             }
         }
 

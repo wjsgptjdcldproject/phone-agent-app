@@ -260,16 +260,22 @@ fun HomeScreen(
                     PairingState.AWAITING_VERIFY, PairingState.UNPAIRED -> look.accent4Color
                 },
             )
-            // v0.1.12 — 저전력 상시 대기: 대기 중에는 화면 유지 0 · WSS 연결/하트비트만 유지.
+            // v0.1.12 → v0.1.13 — 저전력 상시 대기 · 활성 작업 세션(아일랜드 상시 표시 사유).
             StatusRow(
                 "대기 모드",
                 when {
+                    ui.sessionActive -> "작업 세션 진행 중 (화면 유지 · 아일랜드 위)"
                     ui.standby -> "저전력 대기 (화면 유지 꺼짐)"
-                    state == AgentState.ARMED -> "활성 (명령 직후 20초)"
+                    state == AgentState.ARMED -> "활성"
                     else -> "—"
                 },
                 if (ui.standby) look.upColor else look.inkColor,
             )
+            StatusRow("작업 세션", UiSnapshotPolicy.sessionLabelText(ui), if (ui.sessionActive) look.upColor else look.ink2Color)
+            // v0.1.13 — 마지막 WSS 끊김 사유(정직한 구분) — 없으면 행을 그리지 않는다.
+            UiSnapshotPolicy.disconnectReasonLabel(ui)?.let { reasonLabel ->
+                StatusRow("마지막 연결 끊김", reasonLabel, look.accent4Color)
+            }
             StatusRow("자동 OFF", AppSettings.autoOffLabel(settings.autoOffMinutes), look.inkColor)
             StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)", look.inkColor)
         }

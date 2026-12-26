@@ -118,6 +118,7 @@ data class KeywordScan(val hits: List<KeywordHit> = emptyList()) {
  *    → [KeywordScope.ACTIONABLE] — v0.1.11 과 똑같이 fail-closed(모든 동작 차단).
  *  · 일반 앱의 편집 불가·비액션 산문 안에서만 일치 → [KeywordScope.PROSE] — **읽기 전용**(`tree`·`screenshot`)만
  *    일치 노드를 마스킹해 허용([KeywordGuard.REDACTED]). 탭·입력·전송·스와이프·키는 계속 차단한다.
+ *    (v0.1.13 — 단 `key back`·`key home` · 허용된 일반 앱 `open_app` 은 안전 탈출 화이트리스트로 허용 — [SafeNavigationPolicy])
  *  · 민감 앱 패키지(차단 목록)는 `AllowlistGuard` 가 패키지 단계에서 먼저 차단한다(이 가드에 도달하지 않음).
  */
 class KeywordGuard(keywords: List<String>) {
@@ -210,7 +211,7 @@ class KeywordGuard(keywords: List<String>) {
 }
 
 /** scan 결과 → 응답의 `keyword_guard` 메타데이터(허용된 읽기 전용 조회에 붙인다). */
-fun KeywordScan.toGuardJson(action: String, maskedRegions: Int? = null): JsonObject = buildJsonObject {
+fun KeywordScan.toGuardJson(action: String, maskedRegions: Int? = null, skippedInvisible: Int? = null): JsonObject = buildJsonObject {
     put("applied", JsonPrimitive(true))
     put("action", JsonPrimitive(action))
     put("keyword_scope", JsonPrimitive(scope.key))
@@ -218,5 +219,7 @@ fun KeywordScan.toGuardJson(action: String, maskedRegions: Int? = null): JsonObj
     primaryCondition?.let { put("matched_condition", JsonPrimitive(it)) }
     put("masked_nodes", JsonArray(maskedNodeIndices.map { JsonPrimitive(it) }))
     if (maskedRegions != null) put("masked_regions", JsonPrimitive(maskedRegions))
+    // v0.1.13 — 0크기·화면 밖이라 보이지 않아 가리기를 건너뛴 노드 수(실제 덮은 사각형은 masked_regions).
+    if (skippedInvisible != null) put("skipped_invisible", JsonPrimitive(skippedInvisible))
     put("redaction", JsonPrimitive(KeywordGuard.REDACTED))
 }

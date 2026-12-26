@@ -212,9 +212,10 @@ class KeywordGuardV012Test {
             assertEquals(KeywordGuard.CONDITION_PROSE, d.detail?.matchedCondition)
             assertEquals(a.key(), d.detail?.action)
         }
-        // open_app 도 산문 일치 화면에서는 계속 차단
+        // v0.1.13 — open_app 은 허용 목록 안 일반 앱이면 키워드 일치 화면(prose·actionable 모두)에서도 허용(안전 탈출 화이트리스트).
+        //  차단·하드 차단·허용 밖 대상은 종전처럼 거부된다 — KeywordGuardV013Test 에서 회귀 검증.
         val open = g.decide(ctx(GuardedAction.OPEN_APP, keywordNodes = prose))
-        assertTrue(open is GuardDecision.Denied && open.reason == StopReason.KEYWORD_GUARD)
+        assertEquals(GuardDecision.Allowed, open)
     }
 
     @Test
