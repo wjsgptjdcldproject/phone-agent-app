@@ -37,14 +37,18 @@
 | `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
 | `python3 -m unittest discover -s bridge/tests` | **53 tests OK** |
 | `python3 -m unittest discover -s exec/tests` | **28 tests OK** |
-| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
-| 비밀값 스캔 | (릴리스 후 갱신) |
-| Actions | (릴리스 후 갱신) |
-| GitHub Release | (릴리스 후 갱신) |
-| 서명 검증 | (릴리스 후 갱신) |
-| `/phone-agent/` 배포 | (릴리스 후 갱신) |
-| 루트 `/version.json`(피클과 아이들) | (릴리스 후 갱신) |
-| 실기기(SM_S928N) | (릴리스 후 갱신) |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · sha256 `8a14860491b95975…` · 워크플로 2개) |
+| 비밀값 스캔(전체 diff 33파일 1733+/122−) | `BEGIN … PRIVATE KEY`·`ghp_`·`github_pat_`·`sk-…`·`AIza…`·`xox…`·`storePassword`·`keyPassword`·`AKIA…` **0건** · 워크플로 수정 0 |
+| `aapt2 dump badging` | `package com.chunbong.phoneagent` · `versionCode 13` · `versionName 0.1.12` · `RECEIVE_BOOT_COMPLETED` 포함 · `SYSTEM_ALERT_WINDOW` 없음 |
+| Actions | `build-phone-agent` run `51908594408` **success**(verify + release, attempt 2 = release job 재실행) · `android-build` `51908594390`(v0.1.12) · `51908592682`(main 3bd012e) success |
+| GitHub Release | `phone-agent-v0.1.12.apk` **4,453,535 B** · sha256 **`e5379b08ead7959ca1977ea9ba34868399b6504240248448f1488fd66f744344`** (SHA256SUMS.txt · GitHub 자산 digest · CI site-bundle artifact 17896841738 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://ec8a0b50.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.12 · code 13 · released · tag v0.1.12 · sha256 e5379b08…4344 · size 4,453,535` · `/phone-agent/` index.html 10,794 B(v0.1.12 안내 포함) · 스테이징 바이트 동일 |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · `check_live_site.py` ok=25 mismatch=0 (`_headers` 는 Pages 설정이라 HTTP 조회 불가 = 기존과 동일) |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-153134` · `version.json.bak-20261226-153134` |
+| 실기기(SM_S928N · 100.90.131.121:39309 · 호스트 PC 경유) | **`adb install -r` Success** · `dumpsys package` versionCode=13 versionName=0.1.12 · lastUpdateTime 2026-12-26 15:32:20 · crash 버퍼 phoneagent 0건 · 프로세스(pid 6224)·`AgentAccessibilityService` 바인딩·`BootReceiver` 등록·`RECEIVE_BOOT_COMPLETED granted=true` 확인 · 호스트 PC `certutil` sha256 `e5379b08…4344` 일치 · **`isKeyguardShowing=true` 잠금 화면 → ON 전환·저전력 대기·keyword_guard 마스킹 실기기 기능 QA 미실시**(잠금 우회 안 함) |
+
+> **릴리스 메모(워크플로 경합)**: 태그 푸시 시 `build-phone-agent`(정본)와 `android-build`(1차)가 **둘 다 같은 GitHub Release 자산을 업로드**한다. attempt 1 에서는 `android-build` 가 더 늦게 끝나(06:26:34 vs 06:26:17) 정본 APK(`5f90d2ee…`)를 `ac838459…` 로 덮어 `version.json` 과 불일치했다 → `build-phone-agent` 의 release 잡만 재실행(`--job 160488928401`)해 정본 APK `e5379b08…` 로 자산·artifact·version.json 을 다시 일치시켰다(attempt 2). 다음 태그부터는 경합이 재발하지 않도록 `android-build` 의 태그 릴리스 업로드 제거/조건 변경을 별도 제안.
 
 ## v0.1.11 — STOP 우측 상단 엣지 숨김형 핸들 (2026-12-26 · 서명 배포)
 

@@ -20,7 +20,8 @@
   - 민감 앱 패키지(차단 42 · 하드 차단 8)는 패키지 단계에서 먼저 거부(`BLOCKED_APP`/`HARD_BLOCKED`) · 허용 목록 밖은 `NOT_ALLOWLISTED` · `isPassword` 필드는 `PASSWORD_FIELD` 유지.
   - 차단 응답 `error.data` 에 원문 없이 진단 메타데이터: `reason`·`action`·`keyword_category`(payment · transfer · card · account · certificate · auth · password · identity · other · mixed)·`keyword_scope`(prose · actionable)·`matched_condition`.
 - 검증: **377 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS (신규 35 — `StandbyPolicyTest`·`BootRestorePolicyTest`·`RedactionPolicyTest`·`KeywordGuardV012Test`·`TreeSummaryRedactionTest`·`ProtocolKeywordDataTest`) · lintDebug Error 0 / Warning 78 · validators OK.
-- **릴리스**: 커밋 `(코드 커밋)` · 태그 `v0.1.12` · 빌드·배포 결과는 릴리스 후 갱신.
+- **릴리스**: 커밋 `3bd012e` · 태그 `v0.1.12` · `build-phone-agent` run `51908594408` success(attempt 2) → GitHub Release `phone-agent-v0.1.12.apk` 4,453,535 B · sha256 `e5379b08…4344` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.12 · code 13 · released` (deployment `ec8a0b50.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동).
+- **실기기(SM_S928N)**: `adb install -r` Success · `versionCode=13 · versionName=0.1.12` 확인 · crash 0 · 접근성 바인딩·`BootReceiver` 등록 확인 · 잠금 화면(`isKeyguardShowing=true`)으로 ON 전환·대기·keyword_guard 기능 QA 는 미실시(잠금 우회 안 함).
 
 ## v0.1.11 (2026-12-26) — STOP 우측 상단 엣지 숨김형 핸들 (versionCode 12)
 
