@@ -193,6 +193,8 @@ class AgentController(private val context: Context) {
     private val homeLauncherPackages: Set<String> by lazy { resolveHomePackages() }
     /** v0.2.0 — app-map 캐시 힌트(앱별 화면 앵커) — params `hint`/`app_map_hint` 로 받아 저장, 다음 tree/동작 요청에서 재사용. */
     private val appMapCache = AppMapCache()
+    /** v0.2.1 (F5) — 마지막 전체 스크린샷 직후 의미 트리 다이제스트 — rev 스킵의 화면 불변 확인용. */
+    private var lastScreenshotDigest: Long = 0L
     /** v0.2.0 — 지금 표시 중인 세션 명령 한 줄(배너·진행 문구 통일용 — B-3). */
     @Volatile
     private var currentCommandLabel: String = ""
@@ -1759,6 +1761,7 @@ class AgentController(private val context: Context) {
     private fun handleTree(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
         val hintObj = (params?.get("hint") as? JsonObject) ?: (params?.get("app_map_hint") as? JsonObject)
         val parsedHint = HybridReadPolicy.parseHint(hintObj)
+        // v0.2.1 (F4) — 받은 힌트는 자기 패키지 키로만 캐시한다(다른 앱 화면에 붙지 않는다).
         if (parsedHint != null) appMapCache.put(parsedHint)
         // v0.2.0 — 스냅샷 1개 공유: 읽기 → 가드 → 스캔 → 요약.
         val tree = svc.readSemanticTree(fresh = true)
@@ -1770,8 +1773,10 @@ class AgentController(private val context: Context) {
         }
         val scan = guard().keywordScan(ctx)
         val labels = scan.hits.groupBy { it.nodeIndex }.toSortedMap().mapValues { it.value.first().category.key }
-        val hint = parsedHint ?: appMapCache.get(svc.foregroundPackage ?: tree.rootPackage)
-        val match = HybridReadPolicy.bestMatch(hint, tree.nodes.flatMap { listOf(it.text, it.contentDescription) })
+        // v0.2.1 (F4) — **전경 패키지 대조 필수**: 브리지가 보낸 스테일 힌트(예: 당근)가 다른 앱(픽클·카톡) 화면에 붙지 않는다.
+        val foreground = svc.foregroundPackage?.takeIf { it.isNotBlank() } ?: tree.rootPackage
+        val hint = HybridReadPolicy.resolveHint(parsedHint, appMapCache.get(foreground), foreground)
+        val match = HybridReadPolicy.bestMatch(hint, tree.nodes.flatMap { listOf(it.text, it.contentDescription) }, foreground)
         val sem = svc.lastSemantic()
         val needsShot = HybridReadPolicy.needsScreenshot(sem?.textNodeCount ?: 0, sem?.nodes?.size ?: tree.nodes.size)
         val readMode = HybridReadPolicy.chooseMode(svc.streamConfig != null, match != null, needsShot)
@@ -1784,6 +1789,7 @@ class AgentController(private val context: Context) {
             put("count", JsonPrimitive(tree.nodes.size))
             put("text_nodes", JsonPrimitive(sem?.textNodeCount ?: 0))
             put("rev", JsonPrimitive(svc.currentRev()))
+            put("package", JsonPrimitive(foreground))
             put("needs_screenshot", JsonPrimitive(needsShot))
             put("read_mode", JsonPrimitive(readMode.key))
             match?.let { put("app_map", it.toJson()) }
@@ -1808,6 +1814,11 @@ class AgentController(private val context: Context) {
         val crop = (params?.get("crop") as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() }
             ?.takeIf { it.size == 4 }?.toIntArray()
+        // v0.2.1 (F5) — rev 비교는 **fresh 트리 읽기(rev+1) 전에** 캐쳐한 값으로 한다.
+        //  v0.2.0 은 fresh 읽기 뒤의 새 rev 와 비교해 숫자 rev 가 절대 빗나갔다(항상 전체 캐처).
+        //  hash(프레임 해시)는 fresh 읽기에 영향받지 않으므로 그대로 쓴다.
+        val revBefore = svc.currentRev()
+        val hashBefore = svc.screenshotter?.lastFrameHash ?: 0L
         val shotTree = svc.readSemanticTree(fresh = true)
         val ctx = collectContext(svc, GuardedAction.SCREENSHOT, tree = shotTree)
         when (val decision = guard().decide(ctx)) {
@@ -1818,12 +1829,17 @@ class AgentController(private val context: Context) {
         val rev = svc.currentRev()
         val hash = svc.screenshotter?.lastFrameHash ?: 0L
         // v0.2.0 — 해시 스킵: 화면이 그대로면 이미지를 다시 만들지 않는다.
-        if (FrameHashPolicy.matchesIfNoneMatch(ifNoneMatch, rev, hash)) {
+        // v0.2.1 (F5) — rev 스킵: 직전 응답의 rev 와 같고(그 사이 새 스냅샷 없음) 화면 다이제스트도 같을 때만 unchanged.
+        val hashMatched = FrameHashPolicy.matchesHash(ifNoneMatch, hashBefore)
+        val revMatched = FrameHashPolicy.matchesRev(ifNoneMatch, revBefore) &&
+            lastScreenshotDigest != 0L && PostVerifyPolicy.digestOf(shotTree.nodes) == lastScreenshotDigest
+        if (hashMatched || revMatched) {
             val unchanged = buildJsonObject {
                 put("ok", JsonPrimitive(true))
                 put("verified", JsonPrimitive(true))
                 put("evidence", JsonPrimitive("screenshot_unchanged"))
                 put("unchanged", JsonPrimitive(true))
+                put("matched", JsonPrimitive(if (hashMatched) "frame_hash" else "rev"))
                 put("rev", JsonPrimitive(rev))
                 put("frame_hash", JsonPrimitive(FrameHashPolicy.hexOf(hash)))
                 put("timings", timingsJson(t0))
@@ -1834,6 +1850,7 @@ class AgentController(private val context: Context) {
             ?: return Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
         // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
         val afterTree = svc.readSemanticTree(fresh = true)
+        lastScreenshotDigest = PostVerifyPolicy.digestOf(afterTree.nodes)
         val afterCtx = collectContext(svc, GuardedAction.SCREENSHOT, tree = afterTree)
         val afterDecision = guard().decide(afterCtx)
         if (afterDecision is GuardDecision.Denied) {
@@ -2150,6 +2167,9 @@ class AgentController(private val context: Context) {
                     eventSeqBefore = svc.eventSeq()
                     // 동작 뒤 후검증은 새 화면을 읽어야 한다 — 동작 전 스냅샷 캐시를 무효화한다.
                     svc.invalidateSnapshot()
+                } else {
+                    // v0.2.1 (F3) — 거절 원인을 한 줄로 남긴다(preview_lost · service_changed 구분의 근거).
+                    Log.w(TAG, "gate denied reason=${decision.key} command=${prepared.commandId} gen=${killSwitch.isCurrent(generation)} state=$state serviceSame=${service === svc} interactive=${isInteractive()} keyguard=${isKeyguardLocked()} coordinateOverlay=$coordinateOverlay glassShowing=${glass?.isShowing == true}")
                 }
                 decision
             },

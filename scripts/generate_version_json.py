@@ -27,13 +27,11 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.2.0 — 4종 하이브리드 화면 읽기: ① app-map 캐시 힌트(tree 응답 app_map:{screen, matched, missing, complete} · 브리지 GET/POST /app-map · tree 자동 힌트) ② AccessibilityEvent 스트림(stream_start/stream_stop/stream_state · 이벤트 핸들러 즉시 반환 · 코얼레싱 120ms·초당 8회·quiet 80ms → ui_diff 알림 → 브리지 GET /events 롱폴) ③ 초경량 의미 트리(tree 노드에 t 텍스트 마스킹·d·f 플래그 비트·id 포함 · 래퍼 축소 · 보이는 노드 우선 · 캡 200 · API 33+ prefetch) ④ 예외 시에만 screenshot 1장(needs_screenshot · if_none_match 해시 스킵 · max_w·q·crop · 프로브 18MB 비트맵 복사 제거)",
-    "고속 모드(폰 설정 토글 또는 session_start fast_mode · 세션 동안만): 리드 250→80ms · 재확인 270→40ms · 고정 650ms 후검증 대기 제거(이벤트 기반 settle) · 같은 스냅샷 재사용(≤120ms) · 명령당 트리 재읽기 5~6회→1회 → tap_node 180~330ms 목표(일반 모드는 기존 타임라인 그대로) · 동작 응답에 rev·events·settled_ms·mode·timings",
-    "스마트 가드 v2 (L0/L1/L2): 일반 앱 산문의 민감 단어(당근 ‘노트북’ 검색 결과·채팅 목록 미리보기·나의 당근 등)는 더 이상 tap·swipe 를 4005 로 막지 않습니다 — L1 마스킹·라벨(kw)로 탐색 계속 · 스크린샷이 못 덮으면 4005 대신 텍스트 모드로 강등 · 실제 위험 동작만 CONFIRM(L2): 짧은 위험 버튼 라벨(송금·결제하기·삭제·보내기…), 위험 리소스 id, 민감 입력 필드(OTP·카드·계좌·비밀번호), 확인 대화상자 버튼 · 비밀번호 필드는 필드 단위(화면에 있어도 back/home/open_app 허용) · 차단 패키지 42·하드 차단 8·allowlist default-deny·미분류 키워드 fail-closed 유지",
-    "실기기 QA B-1~B-5 수정: B-1 session_start RPC 가 -32601 method_not_found 로 떨어지던 분기 누락(아일랜드 ‘오류 · 모르는 명령’ 3초) 수정 · B-2 open_app 진행 문구가 직전 전경 앱이 아니라 대상 앱(‘당근 여는 중’) · B-3 세션 명령 한 줄이 옛 ActionPhrases 진행 문구로 덮이지 않음 · B-4 좌표 없는 동작(open_app·key·type_text·screenshot·tree)은 GlassOverlay 완전 생략(좌상단 (0,0) 번쩍임·화면 전체 테두리 제거) · B-5 실제 tap/swipe 좌표는 350ms 페이드아웃 잔상 유지 후 자동 정리(hide 즉시는 STOP·취소·화면 꺼짐·오류만)",
-    "브리지: GET /events?since=<rev>&timeout_ms= 롱폴 · GET /ui/state · GET/POST /app-map · /session/start fast_mode · /status ui_rev·ui_pkg·ui_events · WSS ui_diff notification 처리 · 실행기 stream_start·stream_stop·stream_state 추가(셸 금지 유지)",
-    "테스트 +67 — Kotlin 463(신규 55: FastModePolicy·PreviewOverlayPolicy·DataMaskPolicy·FrameHashPolicy·EventStreamPolicy·HybridReadPolicy·SemanticTreePolicy·SmartGuardV020·ControllerV020Regression·SessionFastMode) + 브리지 71(+10) + 실행기 32(+2) · lintDebug Error 0 · validators OK",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 15 / 0.2.0",
+    "v0.2.1 — 심화 QA F1~F5 수정: F1 유리판 스테일 자동 제거 차단(표시 세대 showSeq · mainHandler.removeCallbacks · stop() 뒤 frameToken 으로 예약 프레임 재무장 금지 → 실패 뒤 연쇄 unknown 소멸) · F2 capture_secure 오탐 제거(AOSP 333ms 스크린샷 간격 스로틀 ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT 는 보안 신호 아님 · 350ms 안이면 프로브 생략 · SECURE_WINDOW(6) 등만 차단) · F3 DispatchGate 거절 원인 분리(preview_lost · service_changed + logcat 'denied stage=…' / 'gate denied reason=…') · F4 app_map 전경 패키지 대조(tree 응답 package · HybridReadPolicy.hintMatchesForeground/resolveHint · bestMatch 패키지 검증 · 브리지 tree 응답으로 ui_pkg 보정 → 다른 앱 화면 당근 힌트 오분류 차단) · F5 screenshot if_none_match rev 비교 순서 교정(fresh 읽기 전 revBefore 캡처 + 화면 다이제스트 동일 확인 → unchanged:true, matched: rev|frame_hash)",
+    "터치 흔적 UX (혜성 님 확정 — 다이나믹 아일랜드 톤): 선명한 글래스/글로우 터치 포인터(방사형 액센트 발광 헤일로 + 밝은 글래스 코어 + 크리스프 링 + 탭 순간 플래시) + 2중 퍼지는 글로우 리플 링 · 전체 가시 0.85~1.1초(950ms: 90ms 빠른 등장 → 탭 순간 리플 확장 → 끝 300ms 부드러운 페이드아웃 → 60ms 뒤 창 제거) · 다음 터치가 오면 새 표시 세대로 이전 잔상을 깔끔히 갈아 끼움 · 실행 타임라인 불변(고속 모드 리드 80ms·재확인 40ms 그대로 — 실행과 시각 잔상 완전 분리) · 좌상단 (0,0)·화면 전체 테두리 금지 유지",
+    "브리지: tree 응답의 result.package 로 ui_pkg 보정(스트림 없이도 스테일 해소) · 실행기 변화 없음 · 새 메서드·새 권한·새 저장소 없음(SYSTEM_ALERT_WINDOW 없음)",
+    "테스트 +19 — Kotlin 482(TouchTracePolicy 6 · ScreenshotProbePolicy 4 · ControllerV021Regression 6 · DispatchGate +1 · HybridReadPolicy +1 · FrameHashPolicy +1) + 브리지 72(+1) + 실행기 32 · lintDebug Error 0 · validators OK",
+    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 16 / 0.2.1",
 ]
 
 

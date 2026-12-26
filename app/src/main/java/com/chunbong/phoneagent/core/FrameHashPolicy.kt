@@ -46,13 +46,25 @@ object FrameHashPolicy {
     }
 
     /**
+     * v0.2.1 (F5) — `if_none_match` 가 숫자 `rev` 와 같은가(공백 허용).
+     * 컨트롤러는 **fresh 트리 읽기(rev+1) 전에** 캐쳐한 rev 로 비교해야 한다.
+     */
+    fun matchesRev(ifNoneMatch: String?, rev: Long): Boolean {
+        val v = ifNoneMatch?.trim().orEmpty()
+        return v.isNotEmpty() && v == rev.toString()
+    }
+
+    /** v0.2.1 (F5) — `if_none_match` 가 16자 hex 프레임 해시와 같은가(대소문자 무시 · 0 은 미캐처라 불일치). */
+    fun matchesHash(ifNoneMatch: String?, frameHash: Long): Boolean {
+        val v = ifNoneMatch?.trim()?.lowercase().orEmpty()
+        if (v.isEmpty() || frameHash == 0L) return false
+        return v == hexOf(frameHash)
+    }
+
+    /**
      * `if_none_match` 값이 지금 상태와 같은가 — `rev`(숫자 문자열) 또는 `frame_hash`(hex) 중 하나와 일치하면 true.
      * 빈 값·null 이면 false(항상 새로 캡처).
      */
-    fun matchesIfNoneMatch(ifNoneMatch: String?, rev: Long, frameHash: Long): Boolean {
-        val v = ifNoneMatch?.trim()?.lowercase().orEmpty()
-        if (v.isEmpty()) return false
-        if (v == rev.toString()) return true
-        return v == hexOf(frameHash)
-    }
+    fun matchesIfNoneMatch(ifNoneMatch: String?, rev: Long, frameHash: Long): Boolean =
+        matchesRev(ifNoneMatch, rev) || matchesHash(ifNoneMatch, frameHash)
 }

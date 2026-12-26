@@ -19,8 +19,8 @@ android {
         applicationId = "com.chunbong.phoneagent"
         minSdk = 30
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.2.0"
+        versionCode = 16
+        versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -1,22 +1,29 @@
 package com.chunbong.phoneagent.core
 
 /**
- * v0.2.0 — 선행 시각화(유리판) 커서·리플 정책(순수 로직 · 단위 테스트 대상).
+ * 선행 시각화(유리판) 커서·리플 정책(순수 로직 · 단위 테스트 대상).
  *
- * 실기기 제보 2건(2026-12-26 · 코드 확인):
+ * v0.2.0 — 실기기 제보 2건(2026-12-26 · 코드 확인):
  *  ① **좌측 상단 (0,0) 번쩍임** — `open_app`·`key back`·`key home`·`tree`·`screenshot` 처럼 좌표가 없는 동작도
  *     `PreparedAction(x=0, y=0)` 로 `GlassOverlay` 커서·리플을 (0,0) 에 그렸다(좌표 없는 동작은 시각화 좌표가 없다).
  *     → 좌표 없는 동작은 유리판(커서·리플·빛 테두리·배너)을 **아예 띄우지 않는다**(상시 아일랜드 한 줄에만 표시).
  *  ② **클릭 잔상이 사라짐** — 동작 완료 즉시 `glass?.hide()` 로 창을 제거해 탭 지점의 잔상이 남지 않았다.
- *     → 실제 `tap`/`tap_node`/`long_press`/`swipe` 좌표는 [GHOST_FADE_MS](350ms) 페이드아웃 잔상 유지 후 자동 정리.
+ *     → 실제 `tap`/`tap_node`/`long_press`/`swipe` 좌표는 잔상 유지 후 자동 정리.
  *     → `hide()`(즉시 제거)는 STOP · 취소 · 화면 꺼짐 · 내부 오류 때만.
+ *
+ * v0.2.1 — 혜성 님 확정 UX: 잔상을 **0.85~1.1초**(`TouchTracePolicy.TOTAL_VISIBLE_MS = 950ms`) 동안 유지한다.
+ *  · 빠른 등장(90ms) → 탭 순간 플래시 + 2중 리플 확장 → 끝 300ms 부드러운 페이드아웃([GHOST_FADE_MS]).
+ *  · 실행 타임라인(고속 모드 리드 80ms · 재확인 40ms)은 그대로 — 시각 잔상만 길어진다(실행과 시각 완전 분리).
  */
 object PreviewOverlayPolicy {
-    /** 좌표 기반 동작이 끝난 뒤 남기는 클릭 잔상(페이드아웃) 시간(ms). */
-    const val GHOST_FADE_MS = 350L
+    /** 잔상의 마지막 페이드아웃 길이(ms) — [TouchTracePolicy.FADE_OUT_MS]. */
+    const val GHOST_FADE_MS = TouchTracePolicy.FADE_OUT_MS
 
-    /** 잔상 페이드아웃이 끝난 뒤 창을 실제로 제거하기까지의 여유(ms). */
+    /** 페이드아웃이 끝난 뒤 창을 실제로 제거하기까지의 여유(ms). */
     const val GHOST_HOLD_MS = 60L
+
+    /** 터치 흔적(포인터 + 리플) 전체 가시 시간(ms) — 0.85~1.1초. */
+    const val TOUCH_TRACE_TOTAL_MS = TouchTracePolicy.TOTAL_VISIBLE_MS
 
     /** 이 동작이 좌표(커서·리플·빛 테두리)를 그리는가 — TAP · LONG_PRESS · SWIPE · CURSOR_MOVE 만. */
     fun usesCoordinateOverlay(kind: ActionKind?): Boolean = when (kind) {

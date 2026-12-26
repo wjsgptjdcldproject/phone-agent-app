@@ -163,11 +163,39 @@ object HybridReadPolicy {
     }
 
     /**
+     * v0.2.1 (F4) — 힌트의 패키지가 **지금 전경 패키지**와 맞는가.
+     *  · 힌트 패키지가 비어 있거나 `"*"`(범용 힌트)면 어느 앱에서나 허용.
+     *  · 전경 패키지를 모르면(빈 값) 패키지 한정 힌트는 쓰지 않는다(fail-closed).
+     *  → 다른 앱 화면(예: 픽클 앱 대화)에 당근 힌트가 붙어 `관심목록` 으로 오분류되던 v0.2.0 V3 결함 차단.
+     */
+    fun hintMatchesForeground(hint: AppMapHint?, foregroundPackage: String?): Boolean {
+        if (hint == null) return false
+        val hp = hint.packageName.trim()
+        if (hp.isEmpty() || hp == "*") return true
+        val fg = foregroundPackage?.trim().orEmpty()
+        if (fg.isEmpty()) return false
+        return hp == fg
+    }
+
+    /**
+     * 이번 `tree` 에 쓸 힌트를 고른다 — ① 요청 힌트(전경 패키지와 일치할 때만) ② 전경 패키지의 캐시 힌트.
+     * 둘 다 전경 패키지와 맞지 않으면 null(app_map 없음).
+     */
+    fun resolveHint(parsedHint: AppMapHint?, cachedHint: AppMapHint?, foregroundPackage: String?): AppMapHint? =
+        when {
+            hintMatchesForeground(parsedHint, foregroundPackage) -> parsedHint
+            hintMatchesForeground(cachedHint, foregroundPackage) -> cachedHint
+            else -> null
+        }
+
+    /**
      * 의미 트리 텍스트들로 app-map 화면을 대조한다 — 앵커가 부분 문자열(대소문자 무시)로 하나라도 맞는 화면 중
      * 매칭 수가 가장 많고 빠진 앵커가 적은 화면 하나를 돌려준다. 맞는 화면이 없으면 null.
+     * v0.2.1 (F4) — [foregroundPackage] 를 주면 힌트의 패키지가 전경과 다를 때 **null**(패키지 대조 필수).
      */
-    fun bestMatch(hint: AppMapHint?, texts: List<String>): AppMapMatch? {
+    fun bestMatch(hint: AppMapHint?, texts: List<String>, foregroundPackage: String? = null): AppMapMatch? {
         if (hint == null || hint.screens.isEmpty()) return null
+        if (foregroundPackage != null && !hintMatchesForeground(hint, foregroundPackage)) return null
         val haystack = texts.filter { it.isNotBlank() }.joinToString("\n").lowercase()
         if (haystack.isEmpty()) return null
         var best: AppMapMatch? = null

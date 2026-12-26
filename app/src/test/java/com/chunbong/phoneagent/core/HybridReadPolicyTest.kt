@@ -108,6 +108,32 @@ class HybridReadPolicyTest {
     }
 
     @Test
+    fun v021_bestMatchRequiresForegroundPackageMatch() {
+        // v0.2.1 (F4) — 다른 앱(픽클 앱 대화) 화면에 당근 힌트가 붙어 '관심목록' 으로 오분류되던 V3 회귀
+        val daangn = AppMapHint("com.towneers.www", listOf(AppMapScreen("관심목록 (나의 당근 하위)", listOf("관심목록"))))
+        val texts = listOf("관심목록", "대화")
+        assertNull(HybridReadPolicy.bestMatch(daangn, texts, foregroundPackage = "com.pickle.client"))
+        assertNotNull(HybridReadPolicy.bestMatch(daangn, texts, foregroundPackage = "com.towneers.www"))
+        // 전경을 모르면(빈 값) 패키지 한정 힌트는 쓰지 않는다(fail-closed)
+        assertNull(HybridReadPolicy.bestMatch(daangn, texts, foregroundPackage = ""))
+        assertFalse(HybridReadPolicy.hintMatchesForeground(daangn, null))
+        assertFalse(HybridReadPolicy.hintMatchesForeground(daangn, "com.pickle.client"))
+        assertTrue(HybridReadPolicy.hintMatchesForeground(daangn, "com.towneers.www"))
+        // 범용 힌트(패키지 없음 / "*")는 어느 앱에서나 허용
+        val generic = AppMapHint("", listOf(AppMapScreen("어디서나", listOf("관심목록"))))
+        assertNotNull(HybridReadPolicy.bestMatch(generic, texts, foregroundPackage = "com.pickle.client"))
+        assertTrue(HybridReadPolicy.hintMatchesForeground(generic, "com.pickle.client"))
+        assertTrue(HybridReadPolicy.hintMatchesForeground(AppMapHint("*", emptyList()), null))
+        // resolveHint — 요청 힌트가 전경과 다르면 전경 패키지 캐시로 폴백, 둘 다 아니면 null
+        val pickleHint = AppMapHint("com.pickle.client", listOf(AppMapScreen("대화", listOf("대화"))))
+        assertEquals(pickleHint, HybridReadPolicy.resolveHint(daangn, pickleHint, "com.pickle.client"))
+        assertEquals(daangn, HybridReadPolicy.resolveHint(daangn, pickleHint, "com.towneers.www"))
+        assertEquals(pickleHint, HybridReadPolicy.resolveHint(null, pickleHint, "com.pickle.client"))
+        assertNull(HybridReadPolicy.resolveHint(daangn, pickleHint, "com.kakao.talk"))
+        assertNull(HybridReadPolicy.resolveHint(daangn, null, "com.pickle.client"))
+    }
+
+    @Test
     fun appMapCacheStoresAndEvictsOldest() {
         val cache = AppMapCache(maxApps = 2)
         val h1 = AppMapHint("a.x", listOf(AppMapScreen("s", listOf("앵커1"))))

@@ -984,9 +984,19 @@ class BridgeCore:
         return dict(op)
 
     def observe_phone_reply(self, reply: Dict[str, Any]) -> bool:
-        """승인 작업 기록 + 대기자 전달을 함께 처리한다. (대기자에게 전달했으면 True)"""
+        """승인 작업 기록 + 대기자 전달을 함께 처리한다. (대기자에게 전달했으면 True)
+
+        v0.2.1 (F4) — `tree` 응답의 `result.package`(폰이 읽은 **실제 전경 패키지**)로 `ui_pkg` 를 보정한다.
+        v0.2.0 은 `ui_diff` 이벤트가 있을 때만 `ui_pkg` 를 갱신해 stream 이 없으면 무기한 스테일했다
+        (다른 앱 화면에 당근 app-map 힌트가 자동으로 붙어 오분류).
+        """
         if isinstance(reply, dict):
             self.record_phone_reply(reply)
+            result = reply.get("result")
+            if isinstance(result, dict) and result.get("evidence") == "tree":
+                pkg = result.get("package")
+                if isinstance(pkg, str) and pkg.strip():
+                    self.ui_pkg = pkg.strip()
         return self.deliver_phone_reply(reply)
 
     def _audit(self, command_id: str, method: str, result: str, detail: str) -> None:

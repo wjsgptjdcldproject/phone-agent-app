@@ -11,6 +11,9 @@ package com.chunbong.phoneagent.core
  * 하나라도 어긋나면 실행하지 않고 거절 사유를 돌려준다.
  *  · 세대가 아직 현재인가 · 상태가 PREVIEW 인가 · 같은 접근성 서비스인가
  *  · 화면이 켜져 있는가 · 잠금이 아닌가 · 선행 시각화(유리판)가 아직 붙어 있는가
+ *
+ * v0.2.1 (F3) — 진단 강화: v0.2.0 은 서비스 교체와 유리판 소실을 둘 다 `UNKNOWN("unknown")` 으로 뭉쳐 원인을
+ * 구분할 수 없었다. 이제 `SERVICE_CHANGED("service_changed")` / `PREVIEW_LOST("preview_lost")` 로 나눈다.
  */
 object DispatchGate {
     /** 실행해도 되는가 — null 이면 허용, 아니면 거절 사유. */
@@ -24,10 +27,10 @@ object DispatchGate {
     ): StopReason? = when {
         !generationCurrent -> StopReason.STOPPED_BY_USER
         state != AgentState.PREVIEW -> StopReason.STOPPED_BY_USER
-        !serviceSame -> StopReason.UNKNOWN
+        !serviceSame -> StopReason.SERVICE_CHANGED
         !screenInteractive -> StopReason.SCREEN_OFF
         keyguardLocked -> StopReason.LOCKED
-        !previewVisible -> StopReason.UNKNOWN
+        !previewVisible -> StopReason.PREVIEW_LOST
         else -> null
     }
 }

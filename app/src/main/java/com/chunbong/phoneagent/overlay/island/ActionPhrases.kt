@@ -208,6 +208,8 @@ object ActionPhrases {
             StopReason.STOPPED_BY_USER -> "STOP — 새 동작 없음"
             StopReason.CONFIRM_NEEDED -> "폰에서 지문으로 확인해 주세요"
             StopReason.TARGET_CHANGED -> "화면이 바뀌어 취소했어요"
+            StopReason.PREVIEW_LOST -> "터치 표시가 사라져 취소했어요"
+            StopReason.SERVICE_CHANGED -> "접근성 연결이 바뀌어 취소했어요"
             else -> "지금은 할 수 없어요"
         }
         return Phrase(text = NOT_ALLOWED_TEXT, title = title, subtitle = "동작을 실행하지 않았어요")

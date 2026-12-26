@@ -1,6 +1,7 @@
 package com.chunbong.phoneagent.engine
 
 import android.os.SystemClock
+import android.util.Log
 import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
@@ -89,14 +90,22 @@ class ActionExecutor(
         // +0.270 (컴밋 기준) — STOP·전경 앱·대상 위치·창 목록 재확인
         delayUntil(leadStart, timing.reconfirmAtMs)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
-        recheck()?.let { reason -> return finishDenied(action, reason, startedAt, reason.key) }
+        // v0.2.1 (F3) — 거절 사유를 단계와 함께 logcat 에 남긴다(재확인 단계).
+        recheck()?.let { reason ->
+            Log.w(TAG, "denied stage=recheck command=${action.commandId} kind=${action.kind.key} reason=${reason.key} elapsed=${now() - startedAt}ms")
+            return finishDenied(action, reason, startedAt, reason.key)
+        }
 
         // 커밋 뒤 최소 선행 노출 보장(v0.1.7 A03) — 일반 250ms · 고속 80ms(폰 로컬 토글에서만).
         delayUntil(leadStart, timing.leadMs)
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
         // 최종 관문(v0.1.7 A01) — 마지막 suspend 뒤 메인 스레드에서 세대·상태·서비스·화면·시각화 유지 재확인.
-        beforeDispatch()?.let { reason -> return finishDenied(action, reason, startedAt, reason.key) }
+        // v0.2.1 (F3) — UNKNOWN 대신 preview_lost · service_changed 로 원인을 구분하고 logcat 에 남긴다.
+        beforeDispatch()?.let { reason ->
+            Log.w(TAG, "denied stage=beforeDispatch command=${action.commandId} kind=${action.kind.key} reason=${reason.key} elapsed=${now() - startedAt}ms")
+            return finishDenied(action, reason, startedAt, reason.key)
+        }
         if (!killSwitch.isCurrent(generation)) return finishStopped(action, startedAt)
 
         // 0.28~0.35 — 실제 동작
@@ -180,5 +189,9 @@ class ActionExecutor(
     private suspend fun delayUntil(startAt: Long, offsetMs: Long) {
         val remaining = offsetMs - (now() - startAt)
         if (remaining > 0) sleeper(remaining)
+    }
+
+    companion object {
+        private const val TAG = "ActionExecutor"
     }
 }

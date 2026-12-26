@@ -68,6 +68,10 @@ enum class StopReason(val key: String) {
     CONFIRM_NEEDED("confirm_needed"),
     /** v0.1.8 A06 — 재검사 때 준비한 대상(창·노드·경계·회전)과 달라 취소. */
     TARGET_CHANGED("target_changed"),
+    /** v0.2.1 (F3) — DispatchGate: 게이트 시점에 선행 시각화(유리판)가 내려가 있음. */
+    PREVIEW_LOST("preview_lost"),
+    /** v0.2.1 (F3) — DispatchGate: 게이트 시점에 접근성 서비스 인스턴스가 교체됨. */
+    SERVICE_CHANGED("service_changed"),
     UNKNOWN("unknown"),
 }
 

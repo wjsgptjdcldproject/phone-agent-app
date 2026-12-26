@@ -41,4 +41,19 @@ class FrameHashPolicyTest {
         assertFalse(FrameHashPolicy.matchesIfNoneMatch("", rev = 7L, frameHash = hash))
         assertFalse(FrameHashPolicy.matchesIfNoneMatch("deadbeef", rev = 7L, frameHash = hash))
     }
+
+    @Test
+    fun v021_revAndHashMatchersAreSeparateAndZeroHashNeverMatches() {
+        val hash = FrameHashPolicy.hashOf(16, 16) { x, y -> (x * y) and 0xFF }
+        assertTrue(FrameHashPolicy.matchesRev("273", 273L))
+        assertTrue(FrameHashPolicy.matchesRev(" 273 ", 273L))
+        assertFalse(FrameHashPolicy.matchesRev("272", 273L))
+        assertFalse(FrameHashPolicy.matchesRev("", 273L))
+        assertFalse(FrameHashPolicy.matchesRev(null, 273L))
+        assertTrue(FrameHashPolicy.matchesHash(FrameHashPolicy.hexOf(hash), hash))
+        assertTrue(FrameHashPolicy.matchesHash(FrameHashPolicy.hexOf(hash).uppercase(), hash))
+        assertFalse(FrameHashPolicy.matchesHash("0000000000000000", 0L))
+        assertFalse(FrameHashPolicy.matchesHash(FrameHashPolicy.hexOf(hash), 0L))
+        assertFalse(FrameHashPolicy.matchesRev("273", 273L) && FrameHashPolicy.matchesHash("273", hash))
+    }
 }

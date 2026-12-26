@@ -1619,6 +1619,44 @@ class BridgeV020EventsPureTest(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_tree_reply_refreshes_ui_pkg_from_phone_foreground(self):
+        """v0.2.1 (F4) — `tree` 응답의 result.package(폰이 읽은 실제 전경)로 ui_pkg 를 보정한다.
+
+        v0.2.0 은 `ui_diff` 스트림 이벤트로만 ui_pkg 를 갱신해, 스트림이 없으면 다른 앱 전경에서도
+        마지막 패키지(당근) 힌트가 자동 첨부돼 오분류됐다.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name), clock=FakeClock())
+            core.ui_pkg = "com.towneers.www"  # 스트림이 끊겨 스테일된 값
+            core.store_app_map({"package": "com.towneers.www", "screens": [{"name": "홈", "anchors": ["관심목록"]}]})
+            core.store_app_map({"package": "com.pickle.client", "screens": [{"name": "대화", "anchors": ["대화"]}]})
+            # 폰 tree 응답이 실제 전경 패키지를 알려 준다
+            core.observe_phone_reply({"jsonrpc": "2.0", "id": "t1", "result": {
+                "ok": True, "verified": True, "evidence": "tree", "package": "com.pickle.client"}})
+            self.assertEqual("com.pickle.client", core.ui_pkg)
+            # tree 가 아닌 응답은 건드리지 않는다
+            core.observe_phone_reply({"jsonrpc": "2.0", "id": "t2", "result": {
+                "ok": True, "evidence": "screenshot", "package": "com.towneers.www"}})
+            self.assertEqual("com.pickle.client", core.ui_pkg)
+            # 빈 패키지 tree 응답은 기존 값을 지우지 않는다
+            core.observe_phone_reply({"jsonrpc": "2.0", "id": "t3", "result": {
+                "ok": True, "evidence": "tree", "package": "  "}})
+            self.assertEqual("com.pickle.client", core.ui_pkg)
+            # 이후 tree 자동 힌트는 전경 패키지(픽클)의 맵으로 붙는다
+            code, _ = core.new_pair_code()
+            core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+            sent = []
+            ok, reason = core.register_session("ab" * 32, "Galaxy", sent.append)
+            self.assertTrue(ok, reason)
+            status, _ = core.submit_command("tree", {})
+            self.assertEqual(202, status)
+            env = json.loads(sent[-1])
+            self.assertEqual("com.pickle.client", env["params"]["app_map_hint"]["package"])
+            self.assertEqual("대화", env["params"]["app_map_hint"]["screens"][0]["name"])
+        finally:
+            tmp.cleanup()
+
     def test_submit_command_attaches_app_map_hint_to_tree_only_when_missing(self):
         tmp = tempfile.TemporaryDirectory()
         try:

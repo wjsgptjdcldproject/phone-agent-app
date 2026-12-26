@@ -1,9 +1,21 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.0 (4종 하이브리드 화면 읽기 · 스마트 가드 L0/L1/L2 · 고속 모드 · 실기기 QA B-1~B-5)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.1 (심화 QA F1~F5 · 터치 흔적 UX: 글래스/글로우 포인터 + 2중 리플)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.1 (2026-12-26) — 심화 QA F1~F5 수정 · 터치 흔적 UX (versionCode 16)
+
+`SM_S928N v0.2.0` 심화 실기기 점검 보고서(`work/sm-s928n-v020-deep-qa-2026-12-26/REPORT.md` §6 우선순위 표)와 혜성 님 확정 UX(`"네가 어딜 터치하는지 커서나 애니메이션이 나왔으면 좋겠다니까. 지금 아일랜드 깔끔하게 잘 꾸몄잖아. 그처럼 말이야."` · `"그것도 제작에 넣어 줘."`)를 반영했다. 상세: `docs/TESTING.md` v0.2.1 절 · `docs/PROTOCOL.md` §7-4 · 보고서: `work/phone-agent-v021-release-2026-12-26/REPORT.md`.
+
+- **F1 (P0) 유리판 스테일 자동 제거 차단** — `GlassOverlayController` 에 표시 세대 `showSeq`: `show()` 마다 +1, 지연 자동 제거는 **자기 세대가 아직 현재이고 창이 붙어 있을 때만**(`mainHandler.postDelayed` · `removeCallbacks`). `GlassOverlayView.stop()` 은 `frameToken++` 로 예약된 프레임 콜백의 재무장을 막는다 → 실패 뒤 다음 동작이 줄줄이 `unknown` 으로 죽던 연쇄 소멸.
+- **F2 (P0) `capture_secure` 오탐 제거** — `ScreenshotProbePolicy`: 직전 `takeScreenshot` 요청에서 **350ms**(AOSP 333ms 간격 제한) 안이면 프로브를 건너뛰고, `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 는 보안 신호가 아니라 허용. `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW(6)` 등 그 밖의 실패만 `capture_secure`.
+- **F3 (P0) DispatchGate 진단** — `StopReason.PREVIEW_LOST("preview_lost")` · `StopReason.SERVICE_CHANGED("service_changed")` 로 두 분기를 나누고, `ActionExecutor`(`denied stage=recheck|beforeDispatch`)·`AgentController`(`gate denied reason=…`) 가 logcat 에 남긴다. 아일랜드 문구도 새 사유를 가진다.
+- **F4 (P1) app_map 전경 패키지 대조** — `tree` 응답에 `package`(실제 전경) 추가 · `HybridReadPolicy.hintMatchesForeground`/`resolveHint` · `bestMatch(hint, texts, foregroundPackage)` — 전경과 다른 앱의 힌트는 무시(fail-closed). 브리지는 `tree` 응답의 `package` 로 `ui_pkg` 를 보정(스트림 없이도 스테일 해소).
+- **F5 (P1) `if_none_match` rev 비교** — `handleScreenshot` 이 `readSemanticTree(fresh = true)` **전에** `revBefore`·`hashBefore` 를 캡처해 비교하고, rev 일치 시에는 직전 스크린샷의 의미 트리 다이제스트까지 같아야 `unchanged:true`(응답 `matched:"rev"|"frame_hash"`).
+- **✨ 터치 흔적 UX (혜성 님 확정)** — `TouchTracePolicy`: 전체 가시 **950ms(0.85~1.1초)** · 90ms 빠른 등장(easeOutBack) · 탭 순간 글래스 점 플래시(240ms) · **2중 글로우 리플 링**(`theme.rippleRings` 1~3 · `theme.rippleSpeedMs` 존중 360~520ms · 페이드아웃 전 종료) · 끝 300ms smoothstep 페이드아웃 · 60ms 뒤 창 제거. **실행 타임라인 불변**(고속 모드 리드 80ms · 재확인 40ms 그대로 — 실행과 시각 잔상 완전 분리). `CursorRenderer.drawTouchPointer`(방사형 액센트 글로우 + 글래스 코어 + 크리스프 링 + 플래시) · `drawGlowRing`(넓은 발광 언더레이 + 또렷한 링). 다음 터치가 오면 새 `showSeq` 로 이전 잔상을 갈아 끼운다.
+- **검증**: **482 Kotlin**(v0.2.0 463 + 19) · **72 브리지**(71 + 1) · **32 실행기** PASS · lintDebug Error 0 · validators OK · `SM_S928N`·`S9` **비접촉**(실기기 설치·검증 체크리스트는 보고서 §).
 
 ## v0.2.0 (2026-12-26) — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 수정 · 실기기 QA B-1~B-5 (versionCode 15)
 

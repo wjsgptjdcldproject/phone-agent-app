@@ -29,6 +29,10 @@ curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" \
 
 `--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
 
+## v0.2.1 (2026-12-26) — tree 응답으로 ui_pkg 보정 (F4)
+- `BridgeCore.observe_phone_reply`: 폰의 `tree` 응답(`result.evidence == "tree"`)에 `result.package`(폰이 읽은 실제 전경 패키지)가 있으면 `ui_pkg` 를 그 값으로 보정한다. v0.2.0 은 `ui_diff` 이벤트가 있을 때만 갱신해 스트림이 없으면 스테일된 패키지의 app-map 힌트가 다른 앱 화면에 자동으로 붙었다.
+- 테스트 71 → **72** (`test_tree_reply_refreshes_ui_pkg_from_phone_foreground`).
+
 ## v0.2.0 (2026-12-26) — 화면 이벤트 스트림(ui_diff 롱폴) · app-map 캐시 힌트 · fast_mode
 - **`SUPPORTED_METHODS` + `stream_start` · `stream_stop` · `stream_state`** (셸 금지 유지) · `NON_ACTIVITY_METHODS` + `stream_state`·`stream_stop`(세션을 열지 않는다).
 - **`ui_diff` notification**: 폰이 보내는 `{"jsonrpc":"2.0","method":"ui_diff","params":{rev,t,pkg,reason,settled,changed_count,total,added,changed,removed}}`(id 없음)는 응답 대기자에게 가지 않고 `BridgeCore.note_ui_diff` 로 링 버퍼(2000)에 기록된다.

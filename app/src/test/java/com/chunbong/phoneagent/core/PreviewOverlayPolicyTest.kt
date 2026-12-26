@@ -47,11 +47,15 @@ class PreviewOverlayPolicyTest {
     }
 
     @Test
-    fun ghostFadeIs350MsAndHoldIsShort() {
-        assertEquals(350L, PreviewOverlayPolicy.GHOST_FADE_MS)
+    fun ghostFadeIs300MsAndHoldIsShort() {
+        // v0.2.1 — 잔상 전체 가시는 0.85~1.1초(TouchTracePolicy) · 끝 페어드아웃 300ms · 유지 60ms.
+        assertEquals(300L, PreviewOverlayPolicy.GHOST_FADE_MS)
         assertEquals(60L, PreviewOverlayPolicy.GHOST_HOLD_MS)
-        // 일반 모드 총 가시 = 리드 250 + 잔상 350 = 600ms (v0.1.13 의 400ms 보다 길다 — B-5)
-        assertTrue(Guardrails.LEAD_TIME_MS + PreviewOverlayPolicy.GHOST_FADE_MS >= 600L)
+        assertEquals(TouchTracePolicy.TOTAL_VISIBLE_MS, PreviewOverlayPolicy.TOUCH_TRACE_TOTAL_MS)
+        assertEquals(950L, PreviewOverlayPolicy.TOUCH_TRACE_TOTAL_MS)
+        assertTrue(PreviewOverlayPolicy.TOUCH_TRACE_TOTAL_MS in TouchTracePolicy.MIN_VISIBLE_MS..TouchTracePolicy.MAX_VISIBLE_MS)
+        // 일반 모드 총 가시(리드 250 + 꼬리) ≥ 850ms — 눈으로 따라갈 수 있는 시간
+        assertTrue(PreviewOverlayPolicy.TOUCH_TRACE_TOTAL_MS >= 850L)
     }
 
     @Test

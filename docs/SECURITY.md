@@ -87,3 +87,11 @@
 - **비밀번호 필드는 필드 단위**: 화면에 비밀번호 필드가 있어도 `back`/`home`/`open_app`·다른 필드 탭은 허용 — 그 필드를 탭하거나 입력할 때만 `PASSWORD_FIELD`.
 - **불변식 유지**: 차단 패키지 42(읽기 포함 거부)·하드 차단 8·allowlist default-deny·CONFIRM 미승인 상태 전 원격 동작 거부·리드타임(일반 250ms / 고속 80ms 는 폰 로컬 토글에서만)·시각화 실패 시 탭 0·STOP 하드 킬·잠금·화면 꺼짐 거부·미분류 키워드 fail-closed(`KEYWORD_GUARD`).
 
+
+## 9. v0.2.1 — 오탐 제거와 진단·대조 강화 (안전선 불변)
+
+- **F2 `capture_secure` 오탐 제거(`ScreenshotProbePolicy`)**: `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)`(AOSP 서버측 333ms 간격 제한)은 보안 신호가 아니라 허용하고, 직전 `takeScreenshot` 요청에서 350ms 안이면 프로브를 건너뛴다. **`ERROR_TAKE_SCREENSHOT_SECURE_WINDOW(6)` · `NO_ACCESSIBILITY_ACCESS(2)` · `INVALID_DISPLAY(4)` · `INVALID_WINDOW(5)` · `INTERNAL_ERROR(1)` · 예외/시간 초과는 그대로 fail-closed(`capture_secure`).** 화면의 FLAG_SECURE 보호는 변경 없음.
+- **F3 진단 분리(`DispatchGate`)**: `UNKNOWN` 두 분기를 `PREVIEW_LOST("preview_lost")` · `SERVICE_CHANGED("service_changed")` 로 나눈다 — 동작을 실제로 실행하지 않는다는 안전선은 그대로이고, logcat(`ActionExecutor` `denied stage=…`, `AgentController` `gate denied reason=…`)으로 원인을 구분한다.
+- **F4 app_map 전경 패키지 대조(`HybridReadPolicy`)**: `tree` 응답의 `app_map` 은 **전경 패키지와 같은 힌트일 때만** 붙는다(패키지 없는 범용 힌트 `""`/`"*"` 예외 · 전경을 모르면 fail-closed). 다른 앱 화면에 잘못된 화면 지도가 붙어 에이전트 판단을 흔들던 문제를 막는다. `tree` 응답에 `package`(실제 전경) 추가 — 브리지는 이 값으로 `ui_pkg` 를 보정한다.
+- **F5 `if_none_match`**: rev 스킵은 fresh 읽기 **전** rev 와 직전 스크린샷 의미 트리 다이제스트가 모두 같을 때만 `unchanged:true`.
+- **터치 흔적 UX(`TouchTracePolicy`)**: 유리판 가시 시간 950ms(0.85~1.1초) — 실행 타임라인(고속 리드 80ms · 재확인 40ms · 시각화 실패 시 탭 0)은 **바뀌지 않는다**. 좌표 없는 동작의 유리판 생략(B-4)과 STOP·취소·화면 꺼짐·오류 시 즉시 `hide()` 규칙도 그대로.

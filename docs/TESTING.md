@@ -1,5 +1,41 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.1 — 심화 QA F1~F5 · 터치 흔적 UX(글래스/글로우 포인터 + 2중 리플) (2026-12-26 · 서명 배포)
+
+보고서: `work/phone-agent-v021-release-2026-12-26/REPORT.md` · 근거: `work/sm-s928n-v020-deep-qa-2026-12-26/REPORT.md` §6 우선순위 표(실기기 심화 QA 2026-12-26).
+
+### 신규 순수 정책(단위 테스트 대상)
+- `core/TouchTracePolicy.kt` — `TOTAL_VISIBLE_MS=950`(0.85~1.1초 · `MIN_VISIBLE_MS=850` · `MAX_VISIBLE_MS=1100`) · `APPEAR_MS=90` · `FADE_OUT_MS=300` · `FLASH_MS=240` · `plan(leadMs, preferredRippleMs)` · `rings(plan, count)`(기본 2중 · 링별 시작/길이/반지름/불투명도) · `appearScale`(easeOutBack 0.55→1.0) · `ringProgress/ringActive` · `fadeProgress/globalAlpha`(smoothstep) · `tapFlash` · `isActive` · `executionLeadUnchanged`(탭 시점 = leadMs 불변).
+- `core/ScreenshotProbePolicy.kt` — `ERROR_INTERVAL_TIME_SHORT=3` · `ERROR_SECURE_WINDOW=6` · `SERVER_MIN_INTERVAL_MS=333` · `SAFE_GAP_MS=350` · `shouldSkipForThrottle` · `isSecurityFailure`(3 만 false) · `probeVerdict` · `describe`.
+- `core/HybridReadPolicy.kt` 추가 — `hintMatchesForeground` · `resolveHint` · `bestMatch(hint, texts, foregroundPackage)`(패키지 불일치 → null).
+- `core/FrameHashPolicy.kt` 추가 — `matchesRev`(rev) · `matchesHash`(hex · 0 해시는 불일치).
+- `core/DispatchGate.kt` — `!serviceSame -> SERVICE_CHANGED("service_changed")` · `!previewVisible -> PREVIEW_LOST("preview_lost")`.
+- `core/PreviewOverlayPolicy.kt` — `GHOST_FADE_MS = TouchTracePolicy.FADE_OUT_MS`(300) · `TOUCH_TRACE_TOTAL_MS = 950` · `GHOST_HOLD_MS = 60`.
+
+### 배선(컨트롤러 · 오버레이 · 스크린샷터 · 브리지)
+- `GlassOverlay` — `GlassOverlayView`: 프레임 콜백 토큰(`frameToken` · `frameScheduled`)으로 `stop()`/`start()` 뒤 재무장 차단 · `onFinished: ((Int) -> Unit)`(표시 세대) · 타임라인 `TouchTracePolicy`(등장 → 커서 이동/탭 순간 소멸 → 글래스/글로우 포인터 + 플래시 → 2중 글로우 리플 → 페이드아웃) · `GlassOverlayController`: `showSeq` · `mainHandler.postDelayed/removeCallbacks` · `onTraceFinished(seq)` 세대 검사 · `removeWindow(reason)` 로그.
+- `CursorRenderer` — `drawTouchPointer`(방사형 액센트 글로우 헤일로 + 글래스 코어/하이라이트 + 링 + 탭 플래시) · `drawGlowRing`(발광 언더레이 + 크리스프 링) · `lighten`.
+- `Screenshotter` — `lastShotRequestAtMs` · `lastProbeSkippedForThrottle` · `lastProbeErrorCode` · 프로브 스로틀 스킵 · errorCode 구분.
+- `ActionExecutor` — `denied stage=recheck|beforeDispatch … reason=…` logcat.
+- `AgentController` — `handleTree`(전경 패키지 대조 · 응답 `package`) · `handleScreenshot`(revBefore/hashBefore 선캡처 · `lastScreenshotDigest` · `matched`) · `beforeDispatch` `gate denied reason=…` 로그.
+- `ActionPhrases` — `PREVIEW_LOST` 「터치 표시가 사라져 취소했어요」 · `SERVICE_CHANGED` 「접근성 연결이 바뀌어 취소했어요」.
+- 브리지 — `observe_phone_reply` 가 `tree` 응답의 `result.package` 로 `ui_pkg` 보정.
+
+### 테스트 (신규 +19 → 482 Kotlin · +1 → 72 브리지 · 32 실행기)
+- 신규: `TouchTracePolicyTest` 6 · `ScreenshotProbePolicyTest` 4 · `ControllerV021RegressionTest` 6(F1~F5 · UX 배선 소스 가드).
+- 갱신: `DispatchGateTest`(+1 — `SERVICE_CHANGED` · `PREVIEW_LOST` 구분) · `PreviewOverlayPolicyTest`(300ms · 950ms) · `HybridReadPolicyTest`(+1 — 전경 패키지 대조) · `FrameHashPolicyTest`(+1 — rev/hash 분리) · `BridgeCore` 테스트(+1 — tree 응답 → ui_pkg 보정).
+
+### 실기기
+이번 릴리스는 `SM_S928N`·`S9` **비접촉** — 설치·실기기 검증 체크리스트는 보고서(`work/phone-agent-v021-release-2026-12-26/REPORT.md`)에 첨부.
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **482 tests, 0 failed, 0 errors, 0 skipped** (75 XML · v0.2.0 463 + 19) |
+| `python3 -m unittest discover -s bridge/tests` | **72 tests OK** (v0.2.0 71 + 1) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 · 수정 0) |
+
 ## v0.2.0 — 4종 하이브리드 화면 읽기 · 스마트 가드 v2 · 고속 모드 · 커서/리플 · QA B-1~B-5 (2026-12-26 · 서명 배포)
 
 보고서: `work/phone-agent-v020-release-2026-12-26/REPORT.md` · 설계: `work/phone-agent-v02-benchmark-2026-12-26/V02_ARCHITECTURE.md` · 실기기 QA: `work/sm-s928n-v0113-qa-2026-12-26/REPORT.md`.

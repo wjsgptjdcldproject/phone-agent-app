@@ -203,6 +203,8 @@ object Protocol {
 
         StopReason.FAILED_UNVERIFIED -> error(id, Errors.RESULT_UNKNOWN, reason.key)
         StopReason.CONFIRM_NEEDED -> error(id, Errors.CONFIRM_ACTIVE, reason.key)
+        // v0.2.1 (F3) — DispatchGate 거절을 원인별로 구분(이전 UNKNOWN 하나로 뭉쳐 있었다).
+        StopReason.PREVIEW_LOST, StopReason.SERVICE_CHANGED -> error(id, Errors.INTERNAL_ERROR, reason.key)
         StopReason.UNKNOWN -> error(id, Errors.INTERNAL_ERROR, reason.key)
     }
 
