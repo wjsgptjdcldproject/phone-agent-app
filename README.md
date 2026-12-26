@@ -1,9 +1,19 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.9 (구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.10 (적대적 감사 P1 3건 핫픽스)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.10 (2026-12-26) — 적대적 시뮬레이션 감사 P1 3건 핫픽스 (versionCode 11)
+
+`work/phone-agent-v019-audit-2026-12-26/REPORT.md` 의 P1 3건을 수정하고 회귀 테스트 11개를 추가했다. 상세: `docs/TESTING.md` v0.1.10 절 · 보고서: `work/phone-agent-v0110-release-2026-12-26/REPORT.md`.
+
+- **V19-F1 [P1 · 보안 회귀]** — `ScreenGuard.requiresConfirmForTap(kind, tapTargetText, screenText)` 신규: 탭 대상 라벨과 화면 텍스트를 **둘 다** 검사(OR · 각 200자). v0.1.9 의 `(tapTargetText ?: nodeTextForKeywordCheck)` 는 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예] 탭에서 CONFIRM 을 빠뜨렸다. `AgentController` TAP·LONG_PRESS 분기가 이 함수를 호출.
+- **V19-F2 [P1 · UI]** — `core/StopOverlapPolicy.kt`(신규): STOP 창이 떠 있는 상태(ARMED·PREVIEW·ACTING·VERIFYING·CONFIRM)에서 탭바 아래 여유 84dp(STOP 여백 16 + 한 변 56 + 간격 12) → 탭바가 STOP 위로 올라간다. `MainActivity` 탭바 Row 의 `padding(bottom = StopOverlapPolicy.tabBarBottomPaddingDp(state).dp)`. 탭 폭·글자 유지.
+- **V19-F3 [P2 · A24]** — `AgentAccessibilityService.onUnbind`·`onDestroy` 에서 `instance = null` 을 `reportDisconnected(...)` **앞으로** 이동 → 해제 직후 `publishUi` 가 `a11yConnected = false` 스냅샷을 발행해 홈이 「꺼짐 · 시스템에 의해 해제됐어요」를 표시.
+- 검증: **325 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: 커밋 `c134ee7` · 태그 `v0.1.10` · `build-phone-agent` run `51890742462` success → GitHub Release `phone-agent-v0.1.10.apk` 4,437,043 B · sha256 `12a0c6b2…a5d7` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.10 · code 11 · released` (deployment `3ec9418d.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 HTTP 실측 바이트 동일). SM_S928N 비접촉 지시로 실기기 QA 미실시.
 
 ## v0.1.9 (2026-12-26) — 구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합 (versionCode 10)
 

@@ -1,5 +1,42 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.10 — 적대적 시뮬레이션 감사 P1 3건 핫픽스 (2026-12-26 · 서명 배포)
+
+`work/phone-agent-v019-audit-2026-12-26/REPORT.md` 의 P1 3건(V19-F1·V19-F2·V19-F3)을 수정하고 회귀 테스트 11개를 추가했다. 보고서: `work/phone-agent-v0110-release-2026-12-26/REPORT.md`.
+
+### V19-F1 [P1 · 보안 회귀] 확인 대화상자의 [확인]·[예] 탭이 CONFIRM 없이 실행
+- **v0.1.9 회귀**: `AgentController.executePrepared` 가 `(tapTargetText ?: nodeTextForKeywordCheck)?.take(200)` 로 판정해, 탭 지점 노드에 라벨이 있으면 화면 텍스트를 아예 보지 않았다. 「삭제하시겠습니까? [취소][확인]」의 [확인] 탭 → 라벨 「확인」 → `ScreenGuard.requiresConfirm` false → CONFIRM 없이 실행(`KeywordGuard` 에는 삭제·전송·보내기·주문·구독·허용·권한이 없다).
+- **수정**: `ScreenGuard.requiresConfirmForTap(kind, tapTargetText, screenText)` 신규(순수 로직) — 탭 대상 라벨과 화면 텍스트 **둘 다** 검사(OR · 각 200자). `AgentController` 의 TAP·LONG_PRESS 분기가 이 함수를 호출한다. 거짓 양성 증가(같은 대화상자의 [취소] 도 CONFIRM)는 안전 쪽으로 감수.
+- **테스트**: `ConfirmDecisionRegressionTest` 3 — `regression_confirmButtonInDeleteOrSendDialog_requiresConfirm`(삭제 대화상자 [확인] · 전송 대화상자 [예] · [삭제] 직접 탭 true · [취소] true(OR 대가) · 민감어 없는 화면 false · TYPE_TEXT false) · `regression_eitherTapLabelOrScreenTextSensitiveTriggersConfirm` · `sourceControllerChecksTapLabelAndScreenTextTogether`(소스 회귀 가드).
+
+### V19-F2 [P1 · UI] 우하단 STOP 플로팅 버튼이 하단 「테마/설정」 탭을 62.7% 가림
+- **v0.1.9 실측(diag_03 · 1440×3120 · density 3.75)**: STOP 210×210 @(1170,2670) · 탭바 y 2670..2895 · 4번째 셀 x 1053.8..1365(중심 1209 ∈ STOP) → 탭하려다 STOP(세션 종료) 발동.
+- **수정**: `core/StopOverlapPolicy.kt`(신규 순수 정책) — STOP 창이 떠 있는 상태(ARMED·PREVIEW·ACTING·VERIFYING·CONFIRM)에서는 탭바 아래 여백 84dp(= STOP 여백 16 + 한 변 56 + 간격 12), 그 밖(OFF·STOPPED·화면 꺼짐·잠금)은 12dp. `MainActivity` 탭바 Row 의 `padding(bottom = StopOverlapPolicy.tabBarBottomPaddingDp(state).dp)`. 탭 폭·글자는 그대로(우측 여백 축소안은 「아일랜드/커서」 글자가 잘려 배제). STOP 기본 위치(우하단)는 다른 앱의 조작 대상과 겹침 판정에 쓰이므로 바꾸지 않았다.
+- **테스트**: `StopOverlapPolicyTest` 5 — 상태별 여백 · 실측 S24U 기하에서 탭바(y 2400..2625)와 STOP(2670..2880) 겹침 0 · v0.1.9 기하(탭바 2670..2895)가 겹쳤음을 고정 · 5개 해상도×4 인셋 조합 겹침 0 · `MainActivity` 소스 사용 확인.
+
+### V19-F3 [P2 · A24] OFF 상태에서 접근성 서비스를 해제하면 홈이 「접근성 켜짐 · 다시 연결됐어요」로 거짓 표시
+- **v0.1.9**: `AgentAccessibilityService.onUnbind` 이 `reportDisconnected("onUnbind")` 를 `instance = null` 보다 먼저 불렀다 → 컨트롤러 `publishUi` 가 `isConnected()`(instance != null)를 true 로 읽음 → 「다시 연결됐어요」·「에이전트 켜기」 가능.
+- **수정**: `onUnbind`·`onDestroy` 에서 `if (instance === this) instance = null` 을 `reportDisconnected(...)` **앞으로** 이동. 해제 끝(`service = null` 뒤)의 `notifyState()`→`publishUi()` 가 `a11yConnected=false` 스냅샷을 발행한다.
+- **테스트**: `UnbindDisconnectRegressionTest` 3 — 해제 직후 스냅샷 `a11yConnected=false` · 「시스템에 의해 해제됐어요」 · `canTurnOn=false` · `onUnbind`/`onDestroy` 소스 순서 · 컨트롤러가 `service = null` 뒤에 발행하는지.
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **325 tests, 0 failed, 0 errors, 0 skipped** (51 XML · v0.1.9 314 + 회귀 11) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **53 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **28 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+| 비밀값 스캔(전체 diff 10파일 417줄) | `BEGIN PRIVATE KEY`·`ghp_`·`github_pat_`·`sk-…`·`AIza…`·`xox…`·`storePassword`·`keyPassword`·`AKIA…` **0건** |
+| `aapt dump badging` | `package com.chunbong.phoneagent` · `versionCode 11` · `versionName 0.1.10` |
+| Actions | `build-phone-agent` run `51890742462` **success**(verify + release) · `android-build` `51890742381`(v0.1.10) · `51890740842`(main c134ee7) success |
+| GitHub Release | `phone-agent-v0.1.10.apk` **4,437,043 B** · sha256 **`12a0c6b2dbf3a270f3e69a49e0579b4f71eac73a54f75300fff283b52031a5d7`** (SHA256SUMS.txt · GitHub 자산 digest 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://3ec9418d.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.10 · code 11 · released · tag v0.1.10 · sha256 12a0c6b2…a5d7 · size 4,437,043` · 페이지 `v0.1.10에서는` 안내 확인 |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · 루트 25파일 HTTP 실측 mismatch **0** |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-123635` · `version.json.bak-20261226-123635` · `phone-agent-index.html.bak-20261226-123121` · `phone-agent-version.json.bak-20261226-123121` |
+| 실기기 | **미실시** — 수락된 안전선(SM_S928N 비접촉)에 따라 `install -r` · 온보딩 · logcat QA 없음 |
+
 ## v0.1.9 — 구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합 (2026-12-26 · 서명 배포)
 
 `work/phone-agent-v019-patch-2026-12-26/v0.1.9-candidate.patch`(21파일 +882/−49, 버전 0.1.9 / code 10)와 `work/phone-agent-e2e-2026-12-26/logs/hotfix_git_diff.patch`(6파일 +57/−7)를 `e61f262` 위에 함께 적용해(공통 파일 `AgentController.kt` 이음새 0 — 충돌 없이 적용, 양쪽 변경 공존 확인) 하나의 릴리스로 통합했다. 보고서: `work/phone-agent-v019-release-2026-12-26/REPORT.md` · 후보 패치 보고: `work/phone-agent-v019-patch-2026-12-26/REPORT.md` · E2E 보고: `work/phone-agent-e2e-2026-12-26/REPORT.md`.
