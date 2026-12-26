@@ -1,5 +1,41 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.11 — STOP 우측 상단 엣지 숨김형 핸들 (2026-12-26 · 서명 배포)
+
+혜성 님 지시("스탑버튼은 우칙 상단 엣지에 숨겨뒀다가 꺼내게 해줘")로 STOP 을 우하단 플로팅 버튼에서 **우측 상단 엣지 숨김형 핸들(접힘 ↔ 펼침)**로 바꿨다. 보고서: `work/phone-agent-v0111-release-2026-12-26/REPORT.md`.
+
+### 바뀐 동작
+- **접힘(DOCKED)**: `StopRevealPolicy` — 핸들 18×56dp · 오른쪽 엣지 고정(right=screenW) · 높이 56dp.
+  y = `0.53 × 상태바 인셋 + (65.75 + 12)dp` (아일랜드 TOP_RIGHT 결과 버블·115% 알약 최대 아래 끝 + 12dp).
+  S24U(1440×3120 · d 3.75 · 상태바 120px): top 355.16px → 핸들 y 355.2..565.2px · 아일랜드 최대 아래 끝 310.16px 대비 45px(12dp) 여유.
+- **펼침(EXPANDED)**: 창 폭 18dp → 82dp(STOP 56 + 간격 8 + 핸들 띠 18) · 높이 56dp · 오른쪽 엣지 고정 왼쪽으로 180ms 슬라이드. STOP 원(56dp) 탭 → `stopFromButton()` → 단일 STOP 경로(`onStop`).
+- **상태 머신** `StopRevealStateMachine`: `HANDLE_TAP`/`HANDLE_SWIPE_LEFT` → EXPANDED · `STOP_TAP`/`COLLAPSE_TAP`/`OUTSIDE_TOUCH` → DOCKED · 4초(`AUTO_COLLAPSE_MS=4000`) 무조작 → DOCKED(`onTick`). `FLAG_WATCH_OUTSIDE_TOUCH` 로 창 밖 첫 터치를 `ACTION_OUTSIDE` 로 받아 접는다(앱 터치는 먹지 않음).
+- **불변식**: `FLAG_NOT_FOCUSABLE` 유지 · `TYPE_ACCESSIBILITY_OVERLAY` · `show()` 가 실제 부착 결과를 돌려줘 부착 실패 시 ON 롤백(A02 fail-closed) · `onUnexpectedDetach` 세션 정리 유지.
+- **하단 탭바 복원**: `StopOverlapPolicy.tabBarBottomPaddingDp(state)` 모든 상태 12dp · `tabBarStopReserveDp(state)` 0dp (v0.1.10 의 84dp 예약 제거).
+- **옛 3위치 스냅 런타임 제거**: `AgentController` 스냅 호출 삭제 · `AgentAccessibilityService.stopEdgeGeometry()` 신규. `StopSnap.kt`/`StopSnapIsland.kt` 순수 로직·테스트는 기록용으로 보존(런타임 미사용).
+
+### 테스트 (신규 +17 → 342)
+- **`StopRevealPolicyTest` 16** — 기본 DOCKED · 탭/좌측 스와이프 EXPANDED · STOP/접기/바깥 터치 DOCKED · 4초 자동 접힘 경계(3,999ms 유지 / 4,000ms 접힘) · 터치 활동 시계 재시작 · DOCKED 무자동접힘 · reset · 핸들 치수(16~20dp × 52~60dp) · S24U 기하(355.16px · 아일랜드 아래 12dp) · 상태바 비례·작은 화면 클램프 · 애니메이션 폭↔진행도 왕복 · 펼침 히트테스트(STOP 원 vs 접기 띠) · 스와이프/탭 임계값 · 소스 가드 4(FLAG_NOT_FOCUSABLE·WATCH_OUTSIDE_TOUCH·배선·접근성 서비스 기하).
+- **`StopOverlapPolicyTest` 6(갱신)** — 전 상태 12dp/예약 0dp · S24U 핸들·캡슐 좌표와 탭바(y 2670..2895) 겹침 0 · `IslandMetrics` TOP_RIGHT 100%/115% 아래 12dp · 5해상도×4내비×4상태바 조합 겹침 0 · v0.1.10 84dp 회귀 고정 · `MainActivity` 소스 사용 확인.
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **342 tests, 0 failed, 0 errors, 0 skipped** (52 XML · v0.1.10 325 + 17) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **53 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **28 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+| 비밀값 스캔(전체 diff 11파일 869+/304−) | `BEGIN PRIVATE KEY`·`ghp_`·`github_pat_`·`sk-…`·`AIza…`·`xox…`·`storePassword`·`keyPassword`·`AKIA…` **0건** · 워크플로 수정 0 |
+| `aapt dump badging` | `package com.chunbong.phoneagent` · `versionCode 12` · `versionName 0.1.11` |
+| Actions | `build-phone-agent` run `51903925494` **success**(verify + release) · `android-build` `51903925474`(v0.1.11) · `51903923704`(main b143b58) success |
+| GitHub Release | `phone-agent-v0.1.11.apk` **4,437,043 B** · sha256 **`3b479c7d62198b6c9c61dd28fa954fdb4ace6050ed31fc52717df23b2d7c4a06`** (SHA256SUMS.txt · GitHub 자산 digest · CI 번들 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://b8f7025e.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.11 · code 12 · released · tag v0.1.11 · sha256 3b479c7d…4a06 · size 4,437,043` · index.html 9,883 B(v0.1.11 안내) · 스테이징 바이트 동일 |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · 루트 25파일 HTTP 실측 mismatch **0** |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-144330` · `version.json.bak-20261226-144330` · `phone-agent-index.html.bak-20261226-123121` |
+| 실기기(SM_S928N · 100.90.131.121:39309 · 호스트 PC 경유) | **`adb install -r` Success** · `dumpsys package` versionCode=12 versionName=0.1.11 · lastUpdateTime 2026-12-26 14:46:44 · 접근성 서비스 켜짐·페어링 인증 완료 유지(홈 스크린샷 `shots/s5_home.png`) · 설치 직후 잠금 화면(자물쇠)으로 넘어가 **STOP 접힘/펼침 스크린샷·logcat 장기 관찰 미확인**(잠금 우회 안 함) |
+
 ## v0.1.10 — 적대적 시뮬레이션 감사 P1 3건 핫픽스 (2026-12-26 · 서명 배포)
 
 `work/phone-agent-v019-audit-2026-12-26/REPORT.md` 의 P1 3건(V19-F1·V19-F2·V19-F3)을 수정하고 회귀 테스트 11개를 추가했다. 보고서: `work/phone-agent-v0110-release-2026-12-26/REPORT.md`.

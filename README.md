@@ -1,9 +1,22 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.10 (적대적 감사 P1 3건 핫픽스)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.11 (STOP 우측 상단 엣지 숨김형 핸들)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.11 (2026-12-26) — STOP 우측 상단 엣지 숨김형 핸들 (versionCode 12)
+
+혜성 님 지시(`2026-12-26 14:18 KST` · "스탑버튼은 우칙 상단 엣지에 숨겨뒀다가 꺼내게 해줘")로 우하단 STOP 플로팅 버튼을 **우측 상단 엣지 숨김형 핸들(접힘 ↔ 펼침)**로 바꿨다. 상세: `docs/TESTING.md` v0.1.11 절 · 보고서: `work/phone-agent-v0111-release-2026-12-26/REPORT.md`.
+
+- **접힘(DOCKED · 기본)** — 화면 오른쪽 엣지 · 상태바·아일랜드(TOP_RIGHT) 아래에 얇은 빨간 핸들(18dp × 56dp · 둥근 끝 · 「‹」). `StopRevealPolicy.dockedRect` · S24U(1440×3120 · density 3.75 · 상태바 120px) → x 1372.5..1440 · y 355.2..565.2px(아일랜드 최대 아래 끝 310.2px + 12dp 아래).
+- **펼침(EXPANDED)** — 핸들 1회 탭 또는 왼쪽 스와이프(≥ 24dp) → 빨간 STOP 원(56dp · 「STOP」)이 왼쪽으로 슬라이드(창 폭 18dp → 82dp = STOP 56 + 간격 8 + 핸들 띠 18 · 오른쪽 엣지 고정 · 180ms). STOP 원 탭 → 즉시 전체 중단 · 접기 띠 탭 · 바깥 터치(`FLAG_WATCH_OUTSIDE_TOUCH` → `ACTION_OUTSIDE`) · 4초 무조작 → 자동 접힘(`StopRevealStateMachine`).
+- **안전 불변식** — `FLAG_NOT_FOCUSABLE` 유지(앱 입력 포커스 0) · `TYPE_ACCESSIBILITY_OVERLAY` · 부착 실패 시 `show()=false` → ON 롤백(A02 fail-closed) · 예기치 않은 detach 시 세션 정리 유지.
+- **하단 탭바 복원** — STOP 이 우측 상단으로 가서 하단과 겹치지 않으므로 v0.1.10 의 STOP 예약 72dp(총 84dp)를 0dp 로 되돌림 → `StopOverlapPolicy.tabBarBottomPaddingDp(state)=12dp` 전 상태 공통.
+- **옛 3위치 스냅 런타임 제거** — `AgentController` 의 `planStopForTarget`/`planStopForCardExpansion`/`suspendUntilMoved`/`scheduleReturnToDefault` 호출 삭제 · `AgentAccessibilityService.stopEdgeGeometry()` 로 기하 전달. `StopSnap.kt`·`StopSnapIsland.kt` 순수 로직과 테스트는 v0.1.10 이전 기록·수치 검증용으로 보존.
+- 검증: **342 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS(신규 `StopRevealPolicyTest` 16 · 갱신 `StopOverlapPolicyTest` 6) · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: 커밋 `b143b58` · 태그 `v0.1.11` · `build-phone-agent` run `51903925494` success → GitHub Release `phone-agent-v0.1.11.apk` 4,437,043 B · sha256 `3b479c7d…4a06` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.11 · code 12 · released` (deployment `b8f7025e.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 HTTP 실측 mismatch 0).
+- **실기기(SM_S928N)**: `adb install -r` Success · `versionCode=12 · versionName=0.1.11` 확인 · 접근성 켜짐·페어링 인증 완료 유지. 설치 직후 폰이 잠금 화면으로 넘어가(에이전트 OFF → STOP 핸들 미표시) **접힘/펼침 스크린샷 검증은 잠금 화면으로 미확인**(잠금 우회 안 함). 확인된 홈 화면: `work/phone-agent-v0111-release-2026-12-26/shots/s5_home.png`.
 
 ## v0.1.10 (2026-12-26) — 적대적 시뮬레이션 감사 P1 3건 핫픽스 (versionCode 11)
 
