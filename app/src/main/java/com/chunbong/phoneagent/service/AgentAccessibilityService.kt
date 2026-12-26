@@ -134,7 +134,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun reportDisconnected(reason: String) {
         if (disconnectReported) return
         disconnectReported = true
-        runCatching { PhoneAgentApp.from(this).controller.onAccessibilityDisconnected() }
+        runCatching { PhoneAgentApp.from(this).controller.onAccessibilityDisconnected(reason) }
             .onFailure { Log.w(TAG, "onAccessibilityDisconnected failed during $reason", it) }
     }
 

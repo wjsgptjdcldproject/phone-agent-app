@@ -154,6 +154,11 @@ class ReverseWssClient(
 
     private fun doReconnectNow() {
         if (stopped) return
+        // v0.1.9 ④ — 이미 새 소켓을 여는 중이면 연속 네트워크 콜백(available→caps→link)의 중복 재연결 요청을 무시한다.
+        if (ws != null && state == LinkState.CONNECTING) {
+            cancelRetry()
+            return
+        }
         cancelRetry()
         cancelAuthTimeout()
         awaitingHello = false

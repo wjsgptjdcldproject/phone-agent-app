@@ -24,11 +24,14 @@ data class PermissionSnapshot(
     val camera: Boolean = false,
     val batteryExemption: Boolean = false,
     val accessibility: Boolean = false,
+    /** v0.1.9 ⑥ — One UI 「백그라운드 사용 제한」(ActivityManager.isBackgroundRestricted). true 면 배터리 단계 미완료로 본다. */
+    val backgroundRestricted: Boolean = false,
 ) {
     fun isGranted(step: OnboardingStep): Boolean = when (step) {
         OnboardingStep.NOTIFICATIONS -> notifications
         OnboardingStep.CAMERA -> camera
-        OnboardingStep.BATTERY_OPTIMIZATION -> batteryExemption
+        // 배터리 예외를 받았어도 삼성 「백그라운드 사용 제한」이 걸려 있으면 절전 제한은 살아 있다.
+        OnboardingStep.BATTERY_OPTIMIZATION -> batteryExemption && !backgroundRestricted
         OnboardingStep.ACCESSIBILITY -> accessibility
     }
 
@@ -86,7 +89,8 @@ object PermissionOnboarding {
         OnboardingStep.CAMERA ->
             "PC 브리지 화면의 QR을 스캔해 1회 페어링할 때만 씁니다. 「허용」을 누르면 다음 단계로 넘어갑니다."
         OnboardingStep.BATTERY_OPTIMIZATION ->
-            "화면이 꺼지거나 절전에 들어가도 PC 브리지 연결이 끊기지 않게 해요. 「허용」을 누르면 다음 단계로 넘어갑니다."
+            "화면이 꺼지거나 절전에 들어가도 PC 브리지 연결이 끊기지 않게 해요. 「허용」을 누르면 다음 단계로 넘어갑니다. " +
+                "삼성 기기는 「디바이스 케어 → 배터리 → 백그라운드 사용 제한」에서 이 앱을 「절대 잠들지 않는 앱」에 추가하면 더 안정적이에요."
         OnboardingStep.ACCESSIBILITY ->
             "AI가 누를 위치를 0.25초 먼저 보여 주고 제어하려면 필요해요. 열린 설정 화면에서 「폰-에이전트-앱」을 찾아 사용을 켜고 뒤로 돌아오면 자동으로 이어집니다. " +
                 "별도 오버레이 권한(SYSTEM_ALERT_WINDOW)은 필요 없습니다."
@@ -117,7 +121,16 @@ data class AutoOnboardingState(
     val attempted: Set<OnboardingStep> = emptySet(),
     val pending: OnboardingStep? = null,
     val pauseTickAtLaunch: Int = -1,
+    /**
+     * v0.1.9 A25 — 예약 세대. 자동 예약·수동 실행·대기 해제 때마다 올라간다.
+     * Compose 의 350ms 지연 뒤에는 [isScheduled] 로 「내가 예약한 그 세대가 아직 유효한가」를 확인하고 실행한다
+     * — 지연 중 수동 탭이나 콜백이 들어오면 이 예약은 버려진다(이중 실행 0).
+     */
+    val generation: Int = 0,
 ) {
+    /** 대기 중인 단계가 있는가 — 카드 버튼을 잠글 때 쓴다. */
+    val busy: Boolean get() = pending != null
+
     /** 지금 자동으로 예약할 수 있는 다음 단계(대기 중이면 null). */
     fun nextAutoStep(snapshot: PermissionSnapshot): OnboardingStep? =
         if (pending != null) null else PermissionOnboarding.nextAutoStep(snapshot, attempted)
@@ -129,16 +142,24 @@ data class AutoOnboardingState(
     fun launchNext(snapshot: PermissionSnapshot, pauseTick: Int): Pair<AutoOnboardingState, OnboardingStep?> {
         if (pending != null) return this to null
         val step = PermissionOnboarding.nextAutoStep(snapshot, attempted) ?: return this to null
-        return copy(attempted = attempted + step, pending = step, pauseTickAtLaunch = pauseTick) to step
+        return copy(
+            attempted = attempted + step,
+            pending = step,
+            pauseTickAtLaunch = pauseTick,
+            generation = generation + 1,
+        ) to step
     }
 
-    /** 카드 버튼 수동 재시도 — 이미 시도한 단계여도 대기로 잡아 결과를 기다린다. */
+    /** 카드 버튼 수동 재시도 — 이미 시도한 단계여도 대기로 잡아 결과를 기다린다. 자동 예약을 대체한다(세대 +1). */
     fun launchManual(step: OnboardingStep, pauseTick: Int): AutoOnboardingState =
-        copy(attempted = attempted + step, pending = step, pauseTickAtLaunch = pauseTick)
+        copy(attempted = attempted + step, pending = step, pauseTickAtLaunch = pauseTick, generation = generation + 1)
 
     /** 권한 대화상자 결과 콜백 — 대기 해제(승인·거부 무관). */
     fun settle(): AutoOnboardingState =
-        if (pending == null) this else copy(pending = null, pauseTickAtLaunch = -1)
+        if (pending == null) this else copy(pending = null, pauseTickAtLaunch = -1, generation = generation + 1)
+
+    /** 지연 뒤 실행 직전 확인 — 예약한 세대 그대로이고 아직 그 단계를 기다리는 중인가. */
+    fun isScheduled(gen: Int, step: OnboardingStep): Boolean = generation == gen && pending == step
 
     /**
      * 앱 복귀(onResume) — 대기 중 단계를 띄운 뒤 실제로 다른 화면에 다녀왔으면(pauseTick 증가)

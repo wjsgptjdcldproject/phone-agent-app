@@ -46,9 +46,9 @@ object Guardrails {
     const val MAX_FRAME_BYTES = 4 * 1024 * 1024
     const val HEARTBEAT_SECONDS = 30L
 
-    /** 노드 트리 상한: 깊이 12 · 300노드. */
-    const val TREE_MAX_DEPTH = 12
-    const val TREE_MAX_NODES = 300
+    /** 노드 트리 상한: 깊이 30 · 500노드(v0.1.9 E2E 핫픽스 — KakaoTalk 등 Compose UI 는 12단계에서 23노드 만에 잘려 텍스트 노드에 도달 못 함). */
+    const val TREE_MAX_DEPTH = 30
+    const val TREE_MAX_NODES = 500
 
     /** 스크린샷(요청 시 1회성) 최대 폭 px. */
     const val SCREENSHOT_MAX_WIDTH_PX = 720

@@ -1,0 +1,50 @@
+package com.chunbong.phoneagent.core
+
+/**
+ * v0.1.9 A24 — UI 에 보여 줄 **한 장의 상태 스냅샷**(순수 로직 · 단위 테스트 대상).
+ *
+ * v0.1.8 결함: 홈 화면이 `controller.linkState` · `AgentAccessibilityService.isConnected()` · `controller.pairingStatus()`
+ * 를 일반 필드에서 직접 읽었다. Compose 상태가 아니고 통지 경로도 `AgentState` 하나뿐이어서,
+ *  · WSS 가 CONNECTING → AUTHENTICATED 로 바뀌어도,
+ *  · 접근성 서비스가 onUnbind → 재바인딩돼도(같은 AgentState 라면)
+ * 화면 문구·「에이전트 켜기」 가능 여부가 갱신되지 않았다.
+ *
+ * v0.1.9: 컨트롤러가 [UiSnapshot] 하나를 StateFlow 로 내보내고(모든 notifyState·WSS 상태·서비스 연결/해제·페어링 변경에서 publish),
+ * Compose 는 그것만 수집한다.
+ */
+data class UiSnapshot(
+    val agent: AgentState = AgentState.OFF,
+    /** ReverseWssClient.LinkState 의 이름 (IDLE·CONNECTING·AUTHENTICATED·RECONNECT_WAIT·STOPPED). */
+    val link: String = "IDLE",
+    val a11yConnected: Boolean = false,
+    val pairing: PairingState = PairingState.UNPAIRED,
+    /** 접근성 서비스가 마지막으로 끊긴 사유(onUnbind·onDestroy) — 연결되면 null 로 지운다. */
+    val lastDisconnect: String? = null,
+)
+
+object UiSnapshotPolicy {
+
+    /** v0.1.9 A24 — 「에이전트 켜기」 가능: 접근성 서비스가 붙어 있고 페어링 자격 증명이 유효(인증 완료 또는 등록 대기)한가. */
+    fun canTurnOn(ui: UiSnapshot): Boolean =
+        ui.a11yConnected && (ui.pairing == PairingState.VERIFIED || ui.pairing == PairingState.AWAITING_VERIFY)
+
+    fun linkLabel(link: String): String = when (link) {
+        "AUTHENTICATED" -> "연결됨 (아웃바운드 WSS)"
+        "CONNECTING" -> "연결 중…"
+        "RECONNECT_WAIT" -> "재연결 대기"
+        "STOPPED" -> "꺼짐"
+        else -> "대기"
+    }
+
+    fun a11yLabel(connected: Boolean): String = if (connected) "켜짐" else "꺼짐 — 권한 탭에서 켜세요"
+
+    /**
+     * 서비스가 시스템에 의해 해제(unbind)된 뒤 다시 붙었거나 꺼져 있을 때 보여 줄 안내.
+     * 자동 재무장은 하지 않는다 — 폰 ON 스위치를 눌러야 다시 켜진다(사용자 동의 모델).
+     */
+    fun disconnectNotice(ui: UiSnapshot): String? = when {
+        ui.a11yConnected && ui.lastDisconnect != null -> "접근성 서비스가 다시 연결됐어요 — 다시 켜려면 「에이전트 켜기」를 눌러 주세요."
+        !ui.a11yConnected && ui.lastDisconnect != null -> "접근성 서비스가 시스템에 의해 해제됐어요 — 설정 → 접근성에서 「폰-에이전트-앱」을 다시 켜 주세요."
+        else -> null
+    }
+}

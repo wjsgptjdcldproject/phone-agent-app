@@ -48,6 +48,8 @@ import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.PairingState
 import com.chunbong.phoneagent.core.PairingStatusPolicy
 import com.chunbong.phoneagent.core.PermissionSnapshot
+import com.chunbong.phoneagent.core.UiSnapshot
+import com.chunbong.phoneagent.core.UiSnapshotPolicy
 import com.chunbong.phoneagent.overlay.island.ActionPhrases
 import com.chunbong.phoneagent.service.AgentAccessibilityService
 import com.chunbong.phoneagent.service.AgentController
@@ -82,6 +84,7 @@ fun stateColor(state: AgentState): Color {
 fun HomeScreen(
     controller: AgentController,
     state: AgentState,
+    ui: UiSnapshot = UiSnapshot(),
     settings: AppSettings,
     onSettingsChanged: (AppSettings) -> Unit,
     onOpenPermissions: () -> Unit,
@@ -190,7 +193,8 @@ fun HomeScreen(
         }
         Spacer(Modifier.height(14.dp))
 
-        val canTurnOn = AgentAccessibilityService.isConnected() && controller.isPaired()
+        // v0.1.9 A24 — 스냅샷(접근성 연결·페어링)으로 판단한다 — 재바인딩/연결 변화가 화면에 바로 반영된다.
+        val canTurnOn = UiSnapshotPolicy.canTurnOn(ui)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = {
@@ -229,23 +233,23 @@ fun HomeScreen(
             Text(it, color = look.downColor, fontSize = 13.sp, textAlign = TextAlign.Center)
         }
 
+        // v0.1.9 — 접근성 서비스가 시스템(uiautomator 억제·설정 변경)에 의해 해제·재바인딩됐을 때 안내(자동 재무장은 안 함).
+        UiSnapshotPolicy.disconnectNotice(ui)?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = look.accent4Color, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+        }
+
         Spacer(Modifier.height(14.dp))
 
         GlassCard(modifier = Modifier.fillMaxWidth()) {
-            StatusRow("접근성 서비스", if (AgentAccessibilityService.isConnected()) "켜짐" else "꺼짐 — 권한 탭에서 켜세요", if (AgentAccessibilityService.isConnected()) look.upColor else look.downColor)
+            StatusRow("접근성 서비스", UiSnapshotPolicy.a11yLabel(ui.a11yConnected), if (ui.a11yConnected) look.upColor else look.downColor)
             StatusRow(
                 "PC 브리지 연결",
-                when (controller.linkState) {
-                    com.chunbong.phoneagent.net.ReverseWssClient.LinkState.AUTHENTICATED -> "연결됨 (아웃바운드 WSS)"
-                    com.chunbong.phoneagent.net.ReverseWssClient.LinkState.CONNECTING -> "연결 중…"
-                    com.chunbong.phoneagent.net.ReverseWssClient.LinkState.RECONNECT_WAIT -> "재연결 대기"
-                    com.chunbong.phoneagent.net.ReverseWssClient.LinkState.STOPPED -> "꺼짐"
-                    else -> "대기"
-                },
-                if (controller.linkState == com.chunbong.phoneagent.net.ReverseWssClient.LinkState.AUTHENTICATED) look.accent2Color else look.ink2Color,
+                UiSnapshotPolicy.linkLabel(ui.link),
+                if (ui.link == "AUTHENTICATED") look.accent2Color else look.ink2Color,
             )
             // v0.1.7 A14 — 등록 대기·인증 완료·재발급 필요·미완료를 나눠 보여 준다.
-            val pairState = controller.pairingStatus()
+            val pairState = ui.pairing
             StatusRow(
                 "페어링",
                 PairingStatusPolicy.label(pairState, settings.bridgeHost),

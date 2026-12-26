@@ -122,8 +122,8 @@ class ProtocolTest {
         assertEquals(30, Guardrails.RATE_LIMIT_ACTIONS)
         assertEquals(5, Guardrails.AUTH_MAX_FAILURES)
         assertEquals(4 * 1024 * 1024, Guardrails.MAX_FRAME_BYTES)
-        assertEquals(12, Guardrails.TREE_MAX_DEPTH)
-        assertEquals(300, Guardrails.TREE_MAX_NODES)
+        assertEquals(30, Guardrails.TREE_MAX_DEPTH)
+        assertEquals(500, Guardrails.TREE_MAX_NODES)
         assertEquals(listOf(1, 2, 4, 8, 16, 30), (0..5).map { Guardrails.nextBackoffSeconds(it) })
         assertEquals(30, Guardrails.nextBackoffSeconds(99))
     }

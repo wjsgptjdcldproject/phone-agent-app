@@ -234,4 +234,25 @@ class TargetIdentityPolicyTest {
             assertFalse(TargetIdentityPolicy.matches(capture(kind), capture(kind, foreground = "com.kakao.talk")))
         }
     }
+
+    // ------------------------------------------------------------ labelAt (v0.1.9 CONFIRM 대상 라벨)
+
+    @Test
+    fun labelAtPicksSmallestLabeledNodeContainingPoint() {
+        val wrapper = node(text = "", bounds = RectX(0f, 1000f, 1080f, 1400f), viewId = "id/wrapper")
+        val send = node(text = "전송", bounds = RectX(960f, 1280f, 1060f, 1380f), viewId = "id/send")
+        val icon = node(text = "", bounds = RectX(970f, 1290f, 1050f, 1370f), viewId = "id/icon")
+        val nodes = listOf(wrapper, send, icon)
+        assertEquals("전송", TargetIdentityPolicy.labelAt(nodes, 1000, 1330))
+        assertEquals("", TargetIdentityPolicy.labelOf(wrapper))
+        // 좌표 밖이면 null
+        assertEquals(null, TargetIdentityPolicy.labelAt(nodes, 100, 100))
+        // 설명(desc)만 있는 버튼도 라벨로 잡는다
+        val descIcon = NodeSnapshot(
+            packageName = "com.kakao.talk", text = "", contentDescription = "전송", hint = "",
+            isPassword = false, isEditable = false, clickable = true,
+            bounds = RectX(970f, 1290f, 1050f, 1370f), className = "android.widget.ImageView", depth = 12,
+        )
+        assertEquals("전송", TargetIdentityPolicy.labelAt(listOf(wrapper, descIcon), 1000, 1330))
+    }
 }

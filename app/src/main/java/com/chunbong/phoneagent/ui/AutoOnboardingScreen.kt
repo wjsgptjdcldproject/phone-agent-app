@@ -177,8 +177,12 @@ fun AutoOnboardingScreen(
         autoState = autoState.onAppResumed(pauseTick)
         val (next, step) = autoState.launchNext(snapshot, pauseTick)
         if (step == null) return@LaunchedEffect
-        delay(350)
+        // v0.1.9 A25 — 예약 세대를 잡아 둔 뒤 지연 뒤에 다시 확인한다.
+        //  지연(350ms) 동안 수동 탭·결과 콜백이 들어오면 세대가 바뀌어 이 예약은 버려진다(이중 실행 0).
+        val gen = next.generation
         autoState = next
+        delay(350)
+        if (!autoState.isScheduled(gen, step)) return@LaunchedEffect
         runStep(step)
     }
 
@@ -186,6 +190,8 @@ fun AutoOnboardingScreen(
     BackHandler(onBack = onSkip)
 
     val activeStep = autoState.activeStep(snapshot)
+    // v0.1.9 A25 — 대기 중(예약·대화상자·설정 화면)에는 수동 버튼을 잠가 중복 요청을 막는다.
+    val busy = autoState.busy
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -277,6 +283,7 @@ fun AutoOnboardingScreen(
                                         autoState = autoState.launchManual(step, pauseTick)
                                         runStep(step)
                                     },
+                                    enabled = !busy,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = look.accentColor, contentColor = Color.White),
                                 ) { Text(PermissionOnboarding.actionLabel(step), fontWeight = FontWeight.Bold) }
@@ -286,6 +293,7 @@ fun AutoOnboardingScreen(
                                         autoState = autoState.launchManual(step, pauseTick)
                                         runStep(step)
                                     },
+                                    enabled = !busy,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = look.inkColor),
                                 ) { Text(PermissionOnboarding.actionLabel(step), fontWeight = FontWeight.SemiBold) }

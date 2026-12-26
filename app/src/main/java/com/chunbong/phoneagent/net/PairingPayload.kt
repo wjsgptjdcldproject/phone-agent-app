@@ -3,6 +3,7 @@ package com.chunbong.phoneagent.net
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import com.chunbong.phoneagent.core.PairingExpiryPolicy
 
 enum class PairingValidation { OK, BAD_VERSION, BAD_HOST, BAD_PORT, BAD_FINGERPRINT, BAD_CODE, EXPIRED,
     /** v0.1.8 A15 — 저장(암호화·커밋) 실패. 이전 페어링은 그대로 유지되며 다시 시도할 수 있다. */
@@ -38,7 +39,8 @@ data class PairingPayload(
         port !in 1..65535 -> PairingValidation.BAD_PORT
         TlsPin.normalizeFingerprint(fingerprintSha256) == null -> PairingValidation.BAD_FINGERPRINT
         code.length !in 6..64 || !code.all { it.isLetterOrDigit() || it == '-' } -> PairingValidation.BAD_CODE
-        nowSec > expiresAtSec -> PairingValidation.EXPIRED
+        // v0.1.9 A37 — 만료 경계는 PairingExpiryPolicy 하나로 통일(now >= exp = 만료 · 보류 코드 로드와 동일).
+        PairingExpiryPolicy.isExpired(nowSec, expiresAtSec) -> PairingValidation.EXPIRED
         else -> PairingValidation.OK
     }
 

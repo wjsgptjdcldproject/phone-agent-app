@@ -7,7 +7,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
@@ -32,8 +34,15 @@ import com.chunbong.phoneagent.core.KeepScreenOnPolicy
 import com.chunbong.phoneagent.core.ObservationActivity
 import com.chunbong.phoneagent.core.PairingCommitPolicy
 import com.chunbong.phoneagent.core.PairingState
+import com.chunbong.phoneagent.core.NetworkChangeEvent
+import com.chunbong.phoneagent.core.NetworkKey
+import com.chunbong.phoneagent.core.PairingExpiryPolicy
 import com.chunbong.phoneagent.core.PairingStatusPolicy
 import com.chunbong.phoneagent.core.PreviewLeadPolicy
+import com.chunbong.phoneagent.core.ReconnectAction
+import com.chunbong.phoneagent.core.ReconnectTriggerPolicy
+import com.chunbong.phoneagent.core.StartupReconcilePolicy
+import com.chunbong.phoneagent.core.UiSnapshot
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.RpcError
@@ -82,6 +91,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -129,6 +140,14 @@ class AgentController(private val context: Context) {
     private var wss: ReverseWssClient? = null
     private var wssConfigKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** v0.1.9 ④ — 직전에 관측한 기본 네트워크 키(재연결 트리거 판정용). */
+    private var lastNetworkKey: NetworkKey? = null
+    /** v0.1.9 A24 — UI(Compose) 가 수집하는 단일 상태 스냅샷. */
+    private val _uiState = MutableStateFlow(UiSnapshot())
+    val uiState: StateFlow<UiSnapshot> = _uiState
+    /** v0.1.9 — 접근성 서비스가 마지막으로 끊긴 사유(onUnbind·onDestroy). 연결되면 지운다. */
+    @Volatile
+    private var lastDisconnectCause: String? = null
     private var pendingConfirmAction: PreparedAction? = null
     /** v0.1.8 A12 — 승인 대기 중인 작업. 중간 응답은 commandId 로 한 번, 최종 결과는 operationId 로 따로 보낸다. */
     private var pendingConfirmOperation: PendingConfirmOp? = null
@@ -160,8 +179,14 @@ class AgentController(private val context: Context) {
     val linkState: ReverseWssClient.LinkState get() = wss?.state ?: ReverseWssClient.LinkState.IDLE
 
     init {
+        // v0.1.9 ⑥ — 프로세스 재생성 직후 상태기계는 항상 OFF 로 시작한다. 저장된 agentOn=true 는 유령 값이므로 정리한다.
+        if (StartupReconcilePolicy.shouldClear(settingsStore.get().agentOn, stateMachine.state)) {
+            settingsStore.update { it.copy(agentOn = false) }
+        }
         // v0.1.8 A15 — v0.1.7 이하 분리 저장(토큰·코드·인증 플래그)을 설정 레코드 하나로 옮긴다.
         migrateLegacyPairing()
+        // v0.1.9 A24 — 시작 시점 스냅샷(페어링 상태 등)을 바로 내보낸다.
+        publishUi()
         registerSystemReceivers()
         registerNetworkCallback()
         scope.launch {
@@ -195,8 +220,23 @@ class AgentController(private val context: Context) {
 
     private fun notifyState() {
         applyKeepScreenOn()
+        publishUi()
         val s = state
         for (l in stateListeners) l(s)
+    }
+
+    /**
+     * v0.1.9 A24 — 상태·연결(WSS)·접근성 서비스 연결/해제·페어링을 한 장의 스냅샷으로 내보낸다.
+     * 예전에는 AgentState 통지 하나뿐이라 linkState·isConnected·pairingStatus 변화가 UI 에 닿지 않았다.
+     */
+    private fun publishUi() {
+        _uiState.value = UiSnapshot(
+            agent = state,
+            link = linkState.name,
+            a11yConnected = AgentAccessibilityService.isConnected(),
+            pairing = pairingStatus(),
+            lastDisconnect = lastDisconnectCause,
+        )
     }
 
     /**
@@ -212,6 +252,7 @@ class AgentController(private val context: Context) {
     // ------------------------------------------------------------ 수명·연결
     fun onAccessibilityConnected(service: AgentAccessibilityService) {
         this.service = service
+        lastDisconnectCause = null
         backend = service.backend
         glass = GlassOverlayController(service)
         stopWindow = StopWindowController(
@@ -237,11 +278,13 @@ class AgentController(private val context: Context) {
         notifyState()
     }
 
-    fun onAccessibilityDisconnected() {
+    fun onAccessibilityDisconnected(reason: String = "onUnbind") {
         // v0.1.5 F-B — 시스템·사용자가 접근성 서비스를 해제(onUnbind/onDestroy)한 순간.
         //  이때는 토큰이 이미 무효라 오버레이 창을 새로 addView 하면 BadTokenException 으로 앱이 죽는다.
         //  → STOP 알약 표시를 건너뛰고(notifyIsland=false) 기존 창만 안전 제거한 뒤 참조를 놓는다.
-        Log.i(TAG, "onAccessibilityDisconnected — 접근성 서비스 해제. 오버레이 새 창 금지 경로로 정리(state=$state)")
+        //  v0.1.9 — uiautomator dump(UiAutomation) 의 일시 억제로도 같은 경로를 탄다: 사유를 기록해 UI 에 알린다.
+        Log.i(TAG, "onAccessibilityDisconnected($reason) — 접근성 서비스 해제. 오버레이 새 창 금지 경로로 정리(state=$state)")
+        lastDisconnectCause = reason
         islandPreviewJob?.cancel()
         islandPreviewJob = null
         // 먼저 컨트롤러들을 「창 추가 금지」 상태로 만든다 — 그 사이 프레임 콜백이 돌아도 addView 0.
@@ -399,6 +442,7 @@ class AgentController(private val context: Context) {
     }
 
     private fun teardownSession() {
+        cancelIslandPreview()
         // v0.1.8 A12 — 승인 대기 작업은 취소로 확정한다(연결을 끊기 전에 최종 응답을 먼저 보낸다).
         finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
         cancelForegroundStartWatch()
@@ -519,21 +563,87 @@ class AgentController(private val context: Context) {
         wss?.disconnect()
     }
 
-    /** 네트워크 복귀(Doze·비행기모드·Wi‑Fi↔5G 전환) 시 재연결 대기를 건너뛰고 즉시 다시 부른다. */
+    /**
+     * v0.1.9 ④ — 외부망(LTE/5G)·Tailscale VPN 전환 재연결 트리거.
+     * v0.1.8 은 `onAvailable` 하나 + `state == ARMED` 하나만 봤다 → VPN 아래 물리망 교체(transports), 경로 변경(interface·DNS),
+     * 동작·승인 중 상태, onLost 를 못 잡았다. 이제 네 가지 콜백을 모두 받아 [ReconnectTriggerPolicy] 로 판정한다.
+     */
     private fun registerNetworkCallback() {
         runCatching {
             val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (state == AgentState.ARMED && service != null) {
-                        scope.launch { wss?.reconnectNow() }
-                    }
+                    postNetworkEvent(NetworkChangeEvent.AVAILABLE)
+                }
+
+                override fun onLost(network: Network) {
+                    postNetworkEvent(NetworkChangeEvent.LOST)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    postNetworkEvent(NetworkChangeEvent.CAPABILITIES_CHANGED, caps = networkCapabilities)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    postNetworkEvent(NetworkChangeEvent.LINK_PROPERTIES_CHANGED, lp = linkProperties)
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
             networkCallback = cb
         }
     }
+
+    /** 콜백 스레드의 값을 Main(scope)으로 옮겨 판정한다 — state·service·wss 를 단일 스레드에서 일관되게 읽기 위해. */
+    private fun postNetworkEvent(event: NetworkChangeEvent, caps: NetworkCapabilities? = null, lp: LinkProperties? = null) {
+        scope.launch {
+            val prev = lastNetworkKey
+            val current: NetworkKey? = when {
+                caps != null -> NetworkKey(
+                    hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    transports = transportMaskOf(caps),
+                    interfaceName = prev?.interfaceName.orEmpty(),
+                    dnsKey = prev?.dnsKey.orEmpty(),
+                )
+
+                lp != null -> NetworkKey(
+                    hasVpn = prev?.hasVpn ?: false,
+                    validated = prev?.validated ?: false,
+                    transports = prev?.transports ?: 0,
+                    interfaceName = lp.interfaceName.orEmpty(),
+                    dnsKey = dnsKeyOf(lp),
+                )
+
+                else -> null
+            }
+            val action = ReconnectTriggerPolicy.decide(
+                event = event,
+                previous = prev,
+                current = current,
+                linkAuthenticated = linkState == ReverseWssClient.LinkState.AUTHENTICATED,
+                sessionActive = ReconnectTriggerPolicy.isSessionActive(state),
+                serviceUsable = service?.isUsable() ?: false,
+            )
+            lastNetworkKey = if (event == NetworkChangeEvent.LOST) null else (current ?: prev)
+            if (action == ReconnectAction.RECONNECT_NOW) {
+                Log.i(TAG, "network event $event → reconnectNow")
+                wss?.reconnectNow()
+            }
+        }
+    }
+
+    /** 관심 전송 계층 비트마스크 — VPN 아래 물리망이 바뀌면(Wi-Fi↔셀룰러) 이 값이 달라진다. */
+    private fun transportMaskOf(caps: NetworkCapabilities): Int {
+        var mask = 0
+        for (i in TRANSPORT_BITS.indices) {
+            if (caps.hasTransport(TRANSPORT_BITS[i])) mask = mask or (1 shl i)
+        }
+        return mask
+    }
+
+    /** 경로 변경 비교용 키 — 인터페이스 이름 + 정렬된 DNS 주소 목록. */
+    private fun dnsKeyOf(lp: LinkProperties): String =
+        lp.dnsServers.map { it.hostAddress ?: "" }.sorted().joinToString(",")
 
     // ------------------------------------------------------------ STOP (단일 경로)
     fun stopFromOverlay() = stopAll()
@@ -548,6 +658,7 @@ class AgentController(private val context: Context) {
      */
     fun stopAll(notifyIsland: Boolean = true) {
         if (state == AgentState.OFF) return
+        cancelIslandPreview()
         killSwitch.stop()
         stateMachine.onEvent(AgentEvent.STOP)
         approvalGate.invalidate()
@@ -576,6 +687,12 @@ class AgentController(private val context: Context) {
 
     // ------------------------------------------------------------ 아일랜드 미리보기 (표시 전용)
     private var islandPreviewJob: Job? = null
+
+    /** v0.1.9 A28 — 미리보기(표시 전용)가 STOP·OFF·화면 꺼짐 뒤에 실제 표시를 덮지 않게 공통 종료에서 취소한다. */
+    private fun cancelIslandPreview() {
+        islandPreviewJob?.cancel()
+        islandPreviewJob = null
+    }
 
     /**
      * 디자인 탭 「미리보기 재생」 — **실제 아일랜드 오버레이**를 페어링 없이 한 번 재생한다.
@@ -632,6 +749,7 @@ class AgentController(private val context: Context) {
 
     private fun onScreenOff() {
         // v0.1.7 A01 — 화면 꺼짐도 진행 중 동작을 즉시 무효화한다(재검사 도중 캡처 콜백이 돌아와도 실행 0).
+        cancelIslandPreview()
         SessionEndPolicy.abortInFlight(killSwitch)
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
@@ -708,8 +826,11 @@ class AgentController(private val context: Context) {
             pendingCodeExpSec = payload.expiresAtSec,
         )
         if (!PairingCommitPolicy.isComplete(candidate)) return PairingValidation.SAVE_FAILED
-        if (!settingsStore.save(candidate)) return PairingValidation.SAVE_FAILED
-        return PairingValidation.OK
+        if (settingsStore.save(candidate)) {
+            publishUi()
+            return PairingValidation.OK
+        }
+        return PairingValidation.SAVE_FAILED
     }
 
     /** 수동 코드 입력 대체(카메라 권한 거부 시): "host:port:fp:code" 형식. */
@@ -752,7 +873,8 @@ class AgentController(private val context: Context) {
     fun loadPendingPairCode(nowSec: Long = System.currentTimeMillis() / 1000L): String? {
         val s = settingsStore.get()
         if (s.pendingPairCodeEnc.isEmpty()) return null
-        if (s.pendingPairCodeExp <= nowSec) {
+        // v0.1.9 A37 — 만료 경계는 PairingExpiryPolicy 하나로 통일(now >= exp = 만료).
+        if (PairingExpiryPolicy.isExpired(nowSec, s.pendingPairCodeExp)) {
             clearPendingPairCode()
             return null
         }
@@ -770,12 +892,13 @@ class AgentController(private val context: Context) {
 
     private fun setPairVerified(verified: Boolean) {
         settingsStore.update { it.copy(pairVerified = verified) }
+        publishUi()
     }
 
     /** 만료 전 1회용 페어 코드가 아직 남아 있는가(상태 표시 전용 — 지우지 않는다). */
     private fun hasValidPendingPairCode(nowSec: Long): Boolean {
         val s = settingsStore.get()
-        return s.pendingPairCodeEnc.isNotEmpty() && s.pendingPairCodeExp > nowSec
+        return s.pendingPairCodeEnc.isNotEmpty() && PairingExpiryPolicy.isValid(nowSec, s.pendingPairCodeExp)
     }
 
     /** v0.1.7 A14 — 페어링 진행 상태: 미완료 · 등록 대기 · 인증 완료 · 재발급 필요. */
@@ -1252,6 +1375,8 @@ class AgentController(private val context: Context) {
                 ActionKind.SCREENSHOT -> GuardedAction.SCREENSHOT
             },
             openAppTarget = prepared.openAppPackage.ifEmpty { null },
+            tapX = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.x else null,
+            tapY = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.y else null,
         )
         val decision = guard().decide(guardCtx)
         if (decision is GuardDecision.Denied) {
@@ -1265,7 +1390,11 @@ class AgentController(private val context: Context) {
 
         // 민감 동작 → CONFIRM(폰에서만). 원격 confirm 플래그는 신뢰하지 않는다.
         val sensitive = when (prepared.kind) {
-            ActionKind.TAP, ActionKind.LONG_PRESS -> ScreenGuard.requiresConfirm(prepared.kind, guardCtx.nodeTextForKeywordCheck?.take(200))
+            // v0.1.9 — 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」의 라벨로 판정(전송·삭제 버튼이 화면 아래쪽이어도 CONFIRM).
+            ActionKind.TAP, ActionKind.LONG_PRESS -> ScreenGuard.requiresConfirm(
+                prepared.kind,
+                (guardCtx.tapTargetText ?: guardCtx.nodeTextForKeywordCheck)?.take(200),
+            )
             ActionKind.TYPE_TEXT -> false
             else -> false
         }
@@ -1531,9 +1660,17 @@ class AgentController(private val context: Context) {
         )
     }
 
-    private fun collectContext(svc: AgentAccessibilityService, action: GuardedAction, openAppTarget: String? = null): GuardContext {
+    private fun collectContext(
+        svc: AgentAccessibilityService,
+        action: GuardedAction,
+        openAppTarget: String? = null,
+        tapX: Int? = null,
+        tapY: Int? = null,
+    ): GuardContext {
         svc.refreshWindows()
         val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+        val tapTargetText = if (tree != null && tapX != null && tapY != null)
+            TargetIdentityPolicy.labelAt(tree.nodes, tapX, tapY)?.takeIf { it.isNotBlank() } else null
         return GuardContext(
             action = action,
             foregroundPackage = svc.foregroundPackage,
@@ -1545,6 +1682,7 @@ class AgentController(private val context: Context) {
             confirmActive = approvalGate.isPending(),
             rateLimited = false,
             nodeTextForKeywordCheck = tree?.textForKeywordCheck(),
+            tapTargetText = tapTargetText,
             passwordField = tree?.hasPasswordField() ?: false,
         )
     }
@@ -1628,6 +1766,14 @@ class AgentController(private val context: Context) {
         private const val APPROVAL_FINGERPRINT_MISMATCH = "\u0000confirm-fingerprint-mismatch"
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L
         private const val AUDIT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000L
+        /** v0.1.9 ④ — 관측할 전송 계층(비트마스크 순서). */
+        private val TRANSPORT_BITS = intArrayOf(
+            NetworkCapabilities.TRANSPORT_WIFI,
+            NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_VPN,
+            NetworkCapabilities.TRANSPORT_ETHERNET,
+            NetworkCapabilities.TRANSPORT_BLUETOOTH,
+        )
         /** 아일랜드 미리보기 문구의 앱 라벨(표시 전용 예시). */
         private const val PREVIEW_APP_LABEL = "카카오톡"
     }

@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,8 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
     var settings by remember { mutableStateOf(controller.settingsStore.get()) }
     var theme by remember { mutableStateOf(controller.themeRepository.load()) }
     var paired by remember { mutableStateOf(controller.isPaired()) }
+    // v0.1.9 A24 — 연결(WSS)·접근성 서비스 연결/해제·페어링까지 한 장의 스냅샷으로 수집한다.
+    val ui by controller.uiState.collectAsState()
     val look = AuroraLooks.byId(theme.lookId)
 
     // v0.1.3 — 첫 로딩(또는 미승인 권한 잔여 시 콜드 스타트) 자동 전체 권한 온보딩.
@@ -177,6 +180,7 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
                         0 -> HomeScreen(
                             controller = controller,
                             state = state,
+                            ui = ui,
                             settings = settings,
                             permissionSnapshot = permissionSnapshot,
                             onOpenOnboarding = {

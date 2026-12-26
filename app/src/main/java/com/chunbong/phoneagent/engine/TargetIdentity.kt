@@ -56,6 +56,18 @@ object TargetIdentityPolicy {
                 n.bounds.top - slopPx <= y && y <= n.bounds.bottom + slopPx
         }.minByOrNull { it.bounds.width * it.bounds.height }
 
+    /** 지점 (x,y) 를 포함하는 "라벨 있는" 가장 작은 노드의 텍스트·설명·힌트 합 — CONFIRM(민감 동작) 판정 전용(v0.1.9). */
+    fun labelAt(nodes: List<NodeSnapshot>, x: Int, y: Int, slopPx: Float = TOUCH_SLOP_PX): String? =
+        nodes.filter { n ->
+            n.bounds.width > 0f && n.bounds.height > 0f &&
+                n.bounds.left - slopPx <= x && x <= n.bounds.right + slopPx &&
+                n.bounds.top - slopPx <= y && y <= n.bounds.bottom + slopPx &&
+                labelOf(n).isNotBlank()
+        }.minByOrNull { it.bounds.width * it.bounds.height }?.let { labelOf(it) }
+
+    fun labelOf(node: NodeSnapshot): String =
+        listOf(node.text, node.contentDescription, node.hint).filter { it.isNotBlank() }.joinToString(" ").trim()
+
     fun nodeIdentity(node: NodeSnapshot): NodeIdentity = NodeIdentity(
         packageName = node.packageName,
         className = node.className,

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import com.chunbong.phoneagent.PhoneAgentApp
 
 /**
@@ -64,7 +65,17 @@ class AgentForegroundService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * v0.1.9 ⑥ — 최근 앱에서 밀어 닫아도(One UI) 세션은 유지한다(접근성 서비스가 붙어 있는 한 프로세스는 남는다).
+     * STOP 은 알림·타일·오버레이·원격 stop 으로만 — 다시 켜는 것은 언제나 폰 ON 스위치. START_NOT_STICKY 유지.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "onTaskRemoved — 세션 유지(STOP 은 알림·타일·오버레이·원격)")
+        super.onTaskRemoved(rootIntent)
+    }
+
     companion object {
+        private const val TAG = "AgentForegroundService"
         const val ACTION_STOP = "com.chunbong.phoneagent.action.STOP"
         const val ACTION_STOP_SERVICE = "com.chunbong.phoneagent.action.STOP_SERVICE"
 

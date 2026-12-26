@@ -28,7 +28,14 @@ object PermissionChecks {
         camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
         batteryExemption = isIgnoringBatteryOptimizations(context),
         accessibility = isAccessibilityServiceEnabled(context),
+        backgroundRestricted = isBackgroundRestricted(context),
     )
+
+    /** v0.1.9 ⑥ — 삼성 「백그라운드 사용 제한」(ActivityManager.isBackgroundRestricted). 배터리 예외를 받아도 이게 걸려 있으면 절전 제한이 살아 있다. */
+    fun isBackgroundRestricted(context: Context): Boolean {
+        val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return false
+        return runCatching { am.isBackgroundRestricted }.getOrDefault(false)
+    }
 
     fun isNotificationGranted(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

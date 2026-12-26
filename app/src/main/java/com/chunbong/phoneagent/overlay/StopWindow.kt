@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.KeepScreenOnPolicy
+import com.chunbong.phoneagent.core.KeepScreenOnTracker
 import com.chunbong.phoneagent.core.PendingMoveAwaiter
 import com.chunbong.phoneagent.overlay.island.phoneAgentTypeface
 import kotlin.math.min
@@ -131,8 +132,11 @@ class StopWindowController(
     private var removing = false
     /** v0.1.7 A02 — STOP 창이 예기치 않게 떨어졌을 때 알림(ON 세션 롤백용). */
     var onUnexpectedDetach: (() -> Unit)? = null
-    /** v0.1.5 — 활성 작동 중 화면 켜짐 유지(FLAG_KEEP_SCREEN_ON) 원하는 상태. */
-    private var keepScreenOn = false
+    /**
+     * v0.1.5 — 활성 작동 중 화면 켜짐 유지(FLAG_KEEP_SCREEN_ON).
+     * v0.1.9 A27 — 원하는 값(desired)과 창에 실제 적용된 값(applied)을 분리한다(KeepScreenOnTracker).
+     */
+    private val keepScreenTracker = KeepScreenOnTracker()
     private val returnRunnable = Runnable {
         if (attached && position != StopPosition.DEFAULT) {
             moveTo(StopPosition.DEFAULT, Guardrails.STOP_SNAP_ANIM_MS.toInt())
@@ -177,7 +181,7 @@ class StopWindowController(
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                keepScreenOn,
+                keepScreenTracker.desired,
             ),
             PixelFormat.TRANSLUCENT,
         )
@@ -193,10 +197,13 @@ class StopWindowController(
             attached = false
             layoutParams = null
             view = null
+            keepScreenTracker.onWindowRemoved()
             return false
         }
         layoutParams = lp
         attached = true
+        // addView 에 넘긴 flags 가 desired 와 같다 — applied 를 맞춰 둔다.
+        keepScreenTracker.onApplied(true)
         return true
     }
 
@@ -212,28 +219,46 @@ class StopWindowController(
      * `updateViewLayout` 은 `isAttachedToWindow` + try/catch 안에서만 호출한다(해제 순간 BadTokenException 방지).
      */
     fun setKeepScreenOn(enabled: Boolean) {
-        if (keepScreenOn == enabled) return
-        keepScreenOn = enabled
+        // v0.1.9 A27 — 원하는 값만 바꾸고, applied 와 다르면 지금 적용을 시도한다.
+        //  updateViewLayout 이 실패하면 applied 를 바꾸지 않으므로, 다음 통지에서 같은 값이 와도 재시도된다.
+        keepScreenTracker.setDesired(enabled)
+        applyKeepScreenOn()
+    }
+
+    private fun applyKeepScreenOn() {
+        if (!attached) return
         val lp = layoutParams ?: return
         val v = view ?: return
-        val next = KeepScreenOnPolicy.withFlag(lp.flags, enabled)
-        if (next == lp.flags) return
-        lp.flags = next
-        if (!attached) return
+        if (!keepScreenTracker.needsApply()) return
+        val want = keepScreenTracker.desired
         if (v.isAttachedToWindow) {
-            try {
-                windowManager.updateViewLayout(v, lp)
-            } catch (t: Throwable) {
-                Log.w(TAG, "keepScreenOn=$enabled updateViewLayout failed", t)
-            }
+            updateKeepScreenOnFlag(v, lp, want)
         } else {
             // addView 직후 첫 레이아웃 전 — 다음 프레임에 한 번 더 시도한다(가드 안).
             v.post {
-                if (attached && view === v && layoutParams === lp && v.isAttachedToWindow) {
-                    runCatching { windowManager.updateViewLayout(v, lp) }
-                        .onFailure { Log.w(TAG, "keepScreenOn=$enabled deferred updateViewLayout failed", it) }
+                if (attached && view === v && layoutParams === lp && v.isAttachedToWindow && keepScreenTracker.needsApply()) {
+                    updateKeepScreenOnFlag(v, lp, keepScreenTracker.desired)
                 }
             }
+        }
+    }
+
+    private fun updateKeepScreenOnFlag(v: StopButtonView, lp: WindowManager.LayoutParams, want: Boolean) {
+        val prevFlags = lp.flags
+        val next = KeepScreenOnPolicy.withFlag(prevFlags, want)
+        if (next == prevFlags) {
+            keepScreenTracker.onApplied(true)
+            return
+        }
+        lp.flags = next
+        try {
+            windowManager.updateViewLayout(v, lp)
+            keepScreenTracker.onApplied(true)
+        } catch (t: Throwable) {
+            // 실패 — flags 도 되돌리고 applied 를 올리지 않는다(다음 기회에 재시도).
+            lp.flags = prevFlags
+            keepScreenTracker.onApplied(false)
+            Log.w(TAG, "keepScreenOn=$want updateViewLayout failed", t)
         }
     }
 
@@ -252,6 +277,8 @@ class StopWindowController(
         attached = false
         layoutParams = null
         position = StopPosition.DEFAULT
+        // v0.1.9 A27 — 창이 사라지면 플래그도 사라진다. applied 를 내려 다음 show 에서 다시 반영되게 한다.
+        keepScreenTracker.onWindowRemoved()
     }
 
     /** 화면 회전 등 기하 변경 시 현재 위치의 좌표를 다시 잡는다. */

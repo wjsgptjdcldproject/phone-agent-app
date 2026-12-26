@@ -23,6 +23,8 @@ data class GuardContext(
     /** 노드 text·contentDescription·hint 를 합친 검사용 문자열(로그·표시 금지). */
     val nodeTextForKeywordCheck: String? = null,
     val passwordField: Boolean = false,
+    /** 탭·롱프레스 지점의 대상 노드 라벨(텍스트·설명·힌트) — 민감 동작(CONFIRM) 판정 전용(v0.1.9). */
+    val tapTargetText: String? = null,
 )
 
 sealed interface GuardDecision {

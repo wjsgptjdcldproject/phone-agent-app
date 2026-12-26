@@ -43,3 +43,40 @@ object KeepScreenOnPolicy {
     fun withFlag(flags: Int, hold: Boolean): Int =
         if (hold) flags or FLAG_KEEP_SCREEN_ON else flags and FLAG_KEEP_SCREEN_ON.inv()
 }
+
+/**
+ * v0.1.9 A27 — 「원하는 값(desired)」과 「창에 실제 적용된 값(applied)」을 분리해 추적한다(순수 로직 · 단위 테스트 대상).
+ *
+ * v0.1.8 결함: STOP 창 컨트롤러가 한 필드(`keepScreenOn`)를 원하는 값이자 적용된 값으로 썼다.
+ *  `updateViewLayout` 이 실패해도 필드는 이미 바뀐 뒤라, 같은 값으로 다시 부르면 첫 줄에서 조기 반환해
+ *  재시도가 영원히 일어나지 않았다(FLAG_KEEP_SCREEN_ON 이 실제로는 안 켜진 채 유지).
+ *
+ * v0.1.9: [setDesired] 는 바라는 값만 바꾸고, 호출자는 [needsApply] 가 true 일 때만 `updateViewLayout` 을 시도한다.
+ *  성공([onApplied] true)일 때만 applied 가 desired 를 따라간다 — 실패하면 다음 통지에서 같은 값으로 다시 시도한다.
+ *  창을 제거하면([onWindowRemoved]) applied 를 되돌려, 다시 붙는 창에 같은 유지 값이 반영되게 한다.
+ */
+class KeepScreenOnTracker {
+    var desired: Boolean = false
+        private set
+
+    var applied: Boolean = false
+        private set
+
+    fun setDesired(enabled: Boolean) {
+        desired = enabled
+    }
+
+    /** 지금 적용 시도가 필요한가(원하는 값 ≠ 실제 적용 값). */
+    fun needsApply(): Boolean = desired != applied
+
+    /** `updateViewLayout` 결과를 반영한다 — 성공했을 때만 applied = desired. 반환: 새 applied. */
+    fun onApplied(success: Boolean): Boolean {
+        if (success) applied = desired
+        return applied
+    }
+
+    /** 창이 제거됨(또는 addView 실패) — 창의 플래그는 사라졌으므로 applied 를 내린다(desired 는 유지). */
+    fun onWindowRemoved() {
+        applied = false
+    }
+}
