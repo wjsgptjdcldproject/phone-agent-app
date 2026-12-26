@@ -1,9 +1,23 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.8 (CGP 교차 감사 잔여 P1 7건: A05·A06·A09·A12·A15·A16·A17 완결)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.9 (구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.9 (2026-12-26) — 구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합 (versionCode 10)
+
+`work/phone-agent-v019-patch-2026-12-26/v0.1.9-candidate.patch`(구조결함 5건·P2 2건)와 `work/phone-agent-e2e-2026-12-26/logs/hotfix_git_diff.patch`(E2E 실전 핫픽스)를 하나로 합쳐 릴리스했다. 상세: `docs/TESTING.md` v0.1.9 절 · 보고서: `work/phone-agent-v019-release-2026-12-26/REPORT.md`.
+
+- **④ 외부망 재연결** — `core/ReconnectTriggerPolicy.kt`(신규 순수 정책). `NetworkCallback` 4콜백(`onAvailable`·`onLost`·`onCapabilitiesChanged`·`onLinkPropertiesChanged`)을 Main 으로 옮겨 판정 — VPN 아래 물리망 교체(Wi‑Fi↔LTE)·경로(DNS/interface) 변경·동작/승인 중 상태·validated 복귀까지 `reconnectNow()`. `ReverseWssClient.doReconnectNow` 는 `CONNECTING` 중 중복 요청을 무시.
+- **A24 UI 스냅샷 + 해제 사유** — `core/UiSnapshotPolicy.kt`(신규). `AgentController.uiState: StateFlow<UiSnapshot>`(agent·link·a11yConnected·pairing·lastDisconnect)를 `notifyState`·init·페어링·연결 상태에서 발행, `onAccessibilityDisconnected(reason)` 로 `onUnbind`·억제 사유를 기록하고 홈에 `disconnectNotice` 로 표시. `MainActivity`/`HomeScreen` 이 `collectAsState()` 로 받는다.
+- **A27 KEEP_SCREEN_ON** — `core/KeepScreenOnPolicy.kt` 의 `KeepScreenOnTracker`(desired/applied) · `StopWindow`. `updateViewLayout` 실패 시 flags 롤백 + 같은 값 재시도 가능.
+- **A25 자동 권한 온보딩** — `core/PermissionOnboarding.kt` 의 `generation`·`isScheduled`·`busy` — 지연 콜백 경합 차단, 카드 버튼 잠금.
+- **⑥ 생존성** — `core/StartupReconcilePolicy.kt`(신규) 로 기동 직후 유령 `agentOn` 정리 · `onTaskRemoved` 명시 로그 · `isBackgroundRestricted()` 점검과 One UI 「디바이스 케어 → 배터리 → 백그라운드 사용 제한」 안내.
+- **A28** 아일랜드 미리보기 취소(`stopAll`·화면 꺼짐·`teardownSession`·`onAccessibilityDisconnected`·`unpair`) · **A37** `core/PairingExpiryPolicy.kt`(신규) 로 페어링 만료 경계 통일(`now >= exp`).
+- **E2E 핫픽스** — `Guardrails.TREE_MAX_DEPTH 12→30`·`TREE_MAX_NODES 300→500`(KakaoTalk 등 Compose UI 가 12단계에서 잘림) · `TargetIdentityPolicy.labelAt()`/`labelOf()` + `GuardContext.tapTargetText` — CONFIRM 판정을 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」 라벨 기준으로.
+- 검증: **314 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: 커밋 `0a11089` · 태그 `v0.1.9` · `build-phone-agent` run `51886073119` success → GitHub Release `phone-agent-v0.1.9.apk` 4,437,043 B · sha256 `92755ecd…1ef8` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.9 · code 10 · released` (deployment `580ce565.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 HTTP 실측 바이트 동일). SM_S928N 비접촉 지시로 실기기 QA 미실시.
 
 ## v0.1.8 (2026-12-26) — 교차 감사 잔여 P1 7건 완결 (versionCode 9)
 

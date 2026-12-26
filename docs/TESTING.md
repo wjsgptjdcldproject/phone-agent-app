@@ -1,5 +1,38 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.9 — 구조결함 5건 + P2 A28·A37 + E2E 핫픽스 통합 (2026-12-26 · 서명 배포)
+
+`work/phone-agent-v019-patch-2026-12-26/v0.1.9-candidate.patch`(21파일 +882/−49, 버전 0.1.9 / code 10)와 `work/phone-agent-e2e-2026-12-26/logs/hotfix_git_diff.patch`(6파일 +57/−7)를 `e61f262` 위에 함께 적용해(공통 파일 `AgentController.kt` 이음새 0 — 충돌 없이 적용, 양쪽 변경 공존 확인) 하나의 릴리스로 통합했다. 보고서: `work/phone-agent-v019-release-2026-12-26/REPORT.md` · 후보 패치 보고: `work/phone-agent-v019-patch-2026-12-26/REPORT.md` · E2E 보고: `work/phone-agent-e2e-2026-12-26/REPORT.md`.
+
+### v0.1.9 후보 패치 — 구조결함 5건 + P2 2건
+- **④ 외부망 재연결** — `core/ReconnectTriggerPolicy.kt`(신규): `NetworkChangeEvent`(AVAILABLE·CAPABILITIES_CHANGED·LINK_PROPERTIES_CHANGED·LOST)·`NetworkKey`(hasVpn·validated·transports·interfaceName·dnsKey)·`ReconnectAction`·`isSessionActive(state)`·`decide(...)`. `AgentController.registerNetworkCallback` 4콜백 → `postNetworkEvent`(Main scope) → `decide` → `wss?.reconnectNow()`. `ReverseWssClient.doReconnectNow` 는 `CONNECTING` 중 중복 무시. **테스트**: `ReconnectTriggerPolicyTest` 9.
+- **A24 UI 스냅샷 + 해제 사유** — `core/UiSnapshotPolicy.kt`(신규): `UiSnapshot(agent, link, a11yConnected, pairing, lastDisconnect)`·`canTurnOn`·`linkLabel`·`a11yLabel`·`disconnectNotice`. `AgentController.uiState: StateFlow<UiSnapshot>`·`publishUi()`·`lastDisconnectCause` · `AgentAccessibilityService.reportDisconnected(reason)` · `MainActivity`/`HomeScreen` `collectAsState()`. **테스트**: `UiSnapshotPolicyTest` 3.
+- **A27 KEEP_SCREEN_ON** — `core/KeepScreenOnPolicy.kt` `KeepScreenOnTracker`(desired/applied·needsApply·onApplied·onWindowRemoved) · `StopWindow` `applyKeepScreenOn()`(실패 시 lp.flags 롤백·applied 미커밋). **테스트**: `KeepScreenOnTrackerTest` 4.
+- **A25 자동 권한 온보딩** — `core/PermissionOnboarding.kt` `AutoOnboardingState.generation`·`isScheduled(gen, step)`·`busy` · `AutoOnboardingScreen` 지연 전 `gen` 캡처·버튼 `enabled = !busy`. **테스트**: `AutoOnboardingGenerationTest` 4.
+- **⑥ 생존성** — `core/StartupReconcilePolicy.kt`(신규) `shouldClear`·`reconciled` — init 에서 유령 `agentOn` 정리 · `AgentForegroundService.onTaskRemoved` 명시 로그 · `PermissionChecks` `isBackgroundRestricted()` → `PermissionSnapshot.backgroundRestricted` · 온보딩 문구 One UI 백그라운드 사용 제한 안내. **테스트**: 단위 테스트 포함.
+- **A28** `cancelIslandPreview()` — `stopAll`·`onScreenOff`·`teardownSession`·`onAccessibilityDisconnected`·`unpair`. **A37** `core/PairingExpiryPolicy.kt`(신규) `isExpired`·`isValid` — QR 검사와 `loadPendingPairCode`·`hasValidPendingPairCode` 경계 통일(`now >= exp`). **테스트**: `PairingExpiryPolicyTest` 1 · `ReconnectTriggerPolicyTest` 9 포함 22개 신규(313 = v0.1.8 291 + 22).
+
+### v0.1.9 E2E 핫픽스 — 실전 E2E 에서 적출
+- `Guardrails.TREE_MAX_DEPTH 12→30` · `TREE_MAX_NODES 300→500` — KakaoTalk(Compose UI)은 12단계에서 23노드 만에 잘려 텍스트 노드 0 → `tap_node text` 불가. `ProtocolTest` 기대값 갱신.
+- `TargetIdentityPolicy.labelAt(nodes, x, y)` · `labelOf(node)` 신규 + `GuardContext.tapTargetText` + `AgentController.collectContext(..., tapX, tapY)` — CONFIRM(민감 동작) 판정을 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」의 라벨(text·contentDescription·hint) 기준으로(없으면 기존 화면 텍스트 폴백). **테스트**: `labelAtPicksSmallestLabeledNodeContainingPoint` 1(314 = 313 + 1).
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` (병합 후 `work/phone-agent-app-v1` 실측) | **314 tests, 0 failed, 0 errors, 0 skipped** (48 XML · v0.1.8 291 + 후보 신규 22 + 핫픽스 1) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **53 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **28 tests OK** |
+| 비밀값 스캔(전체 diff 27파일 1,572줄) | `BEGIN PRIVATE KEY`·`ghp_`·`github_pat_`·`sk-…`·`AIza…`·`xox…`·`storePassword`·`keyPassword`·`AKIA…` **0건** |
+| `aapt dump badging` | `package com.chunbong.phoneagent` · `versionCode 10` · `versionName 0.1.9` |
+| Actions | `build-phone-agent` run `51886073119` **success**(verify + release) · `android-build` `51886073167`(v0.1.9) · `51886068484`(main 0a11089) · `51886779885`(main cf40800) success |
+| GitHub Release | `phone-agent-v0.1.9.apk` **4,437,043 B** · sha256 **`92755ecd8daf2badc9c098e2de09f38cf2c1aca3f62238ec7faed84518e71ef8`** (SHA256SUMS.txt · GitHub 자산 digest 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://580ce565.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.9 · code 10 · released · tag v0.1.9 · sha256 92755ecd…1ef8 · size 4,437,043` · 페이지 v0.1.9 안내 확인 (`v0.1.9에서는` 문구) |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · 루트 25파일 HTTP 실측 mismatch **0** |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-115433` · `version.json.bak-20261226-115433` · `phone-agent-version.json.bak-20261226-115416` · `phone-agent-index.html.bak-20261226-115416` |
+| 실기기 | **미실시** — 수락된 안전선(SM_S928N 비접촉)에 따라 `install -r` · 온보딩 · logcat QA 없음 |
+
 ## v0.1.8 — 교차 감사 잔여 P1 7건 완결 (2026-12-26 · 서명 배포)
 
 `work/dual-app-bug-hunt-2026-12-26/GPT_B_CODEX_AUDIT.md` 에서 v0.1.7 뒤 남아 있던 **폰-에이전트 P1 7건**(A05·A06·A09·A12·A15·A16·A17)을 전부 수정. `versionCode 9` · `versionName 0.1.8`. 항목별 대조표: `work/phone-agent-v018-cgp-p1-2026-12-26/REPORT.md`.
