@@ -27,14 +27,15 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.8 — A05: 사후 검증을 상태명이 아닌 동작 유형별 실제 관측 조건으로 판정(open_app→대상 패키지 전경 · type_text→포커스 텍스트 일치 · key(home)→홈 패키지 · tap·swipe→화면 지문 변화). 관측 못 하면 ok=true, verified=false",
-    "A06: 재검사 때 준비 대상(전경 패키지·창 id·회전·화면 크기·노드 리소스 id·경계·텍스트 해시·type_text 포커스 노드)이 그대로일 때만 실행 — 다르면 4004 target_changed 로 취소",
-    "A09: 연결 세대(epoch) — 응답은 요청이 온 세대의 소켓으로만 전송, 옛 연결의 늦은 결과·상태 콜백 폐기(소켓 변경 단일 actor)",
-    "A12: 승인(CONFIRM) 중간 응답(pending_confirm + operation_id)과 최종 결과(operation_id · state=executed·rejected·cancelled·expired·stopped·failed) 분리 — 브리지 GET /operation 조회 · 실행기 --operation(0 성공 · 3 확인 중 · 1 실패)",
-    "A15: 페어링(지문·토큰·1회용 코드·인증 플래그)을 설정 레코드 하나로 원자 커밋 — 실패 시 이전 값 유지 + SAVE_FAILED, v0.1.7 이하 저장값 자동 이전",
-    "A16: 전경 서비스 시작 접수·승격 결과 확인 — 승격 성공 뒤에만 연결, 실패·3초 초과는 ON 롤백 + 오류 문구",
-    "A17: 스크린샷(2초)·제스처(길이+1.5초) 콜백 기한 — 초과 시 gesture_timeout(결과 불명)으로 중단, 늦은 콜백 무시",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키 · versionCode 9 / 0.1.8",
+    "v0.1.9 — E2E 핫픽스: 노드 트리 상한 확대(깊이 12→30 · 300→500노드) — KakaoTalk 등 Compose UI 가 12단계에서 잘려 텍스트 노드에 닿지 못하던 문제",
+    "E2E 핫픽스: 민감 동작(CONFIRM) 판정을 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」의 라벨(text·contentDescription·hint) 기준으로 — TargetIdentityPolicy.labelAt() · GuardContext.tapTargetText",
+    "④ 외부망 재연결 — NetworkCallback 4콜백(onAvailable·onLost·onCapabilitiesChanged·onLinkPropertiesChanged)을 ReconnectTriggerPolicy 로 판정: VPN 아래 물리망 교체(Wi‑Fi↔LTE)·경로(DNS/interface) 변경·동작/승인 중 상태·validated 복귀까지. ReverseWssClient 는 CONNECTING 중 중복 재연결 요청 무시",
+    "A24 UI 스냅샷 — AgentController.uiState(UiSnapshot: agent·link·a11yConnected·pairing·lastDisconnect) StateFlow · 해제 사유(onUnbind·억제) 기록과 disconnectNotice 표시로 접근성 연결/해제·브리지 연결·페어링 변화가 홈 화면에 즉시 반영",
+    "A27 KEEP_SCREEN_ON — KeepScreenOnTracker(desired/applied) 로 updateViewLayout 실패 시 flags 롤백 + 같은 값 재시도 가능",
+    "A25 자동 권한 온보딩 — AutoOnboardingState.generation·isScheduled·busy 로 지연 콜백 경합 차단",
+    "⑥ 생존성 — StartupReconcilePolicy 로 기동 직후 유령 agentOn 정리 · onTaskRemoved 명시 · isBackgroundRestricted 점검과 One UI 백그라운드 사용 제한 안내",
+    "A28 아일랜드 미리보기 취소(stopAll·화면 꺼짐·teardown·unbind·unpair) · A37 페어링 만료 경계를 PairingExpiryPolicy 로 통일(now >= exp)",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 10 / 0.1.9",
 ]
 
 
