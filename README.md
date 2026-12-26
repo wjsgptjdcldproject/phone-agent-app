@@ -20,6 +20,8 @@
 - **실기기 QA B-1~B-3** — B-1 `dispatchCommand` `session_start` 분기(정상 `sessionJson` · 「오류 · 모르는 명령」 제거) · B-2 `open_app` 진행 문구 대상 앱 라벨(`당근 여는 중`) · B-3 세션 명령 한 줄이 옛 `ActionPhrases` 에 덮이지 않게(`isShowingSessionCommand`) · 배너 문구 통일.
 - **브리지/실행기** — `SUPPORTED_METHODS` + `stream_start`·`stream_stop`·`stream_state` · `BridgeCore.note_ui_diff`·`ui_events_since`·`wait_ui_event`·`store_app_map`·`app_map_hint_for` · `GET /events`(롱폴)·`GET /ui/state`·`GET/POST /app-map` · `/session/start` `fast_mode` · `/status` `ui_rev`·`ui_pkg`·`ui_events` · `tree` 자동 app-map 힌트.
 - **검증**: **463 Kotlin**(v0.1.13 408 + 55) · **71 브리지**(61 + 10) · **32 실행기**(30 + 2) PASS · lintDebug Error 0 / Warning 79 · validators OK.
+- **릴리스**: 커밋 `e03d63a` · 태그 `v0.2.0` · `build-phone-agent` run `51942338975` success(verify+release, attempt 1) → GitHub Release `phone-agent-v0.2.0.apk` 4,519,115 B · sha256 `9d6d937a…9c25` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.2.0 · code 15 · released` (deployment `37144cf4.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 mismatch 0).
+- **실기기(SM_S928N · S9)**: 다른 작업이 SM_S928N 사용 중이라 이번 작업은 **비접촉** — adb 설치·조작 0건. 설치·당근/카톡 UI 적용·QA 는 메인에서 v0.2.0 APK 로 이어간다.
 
 ## v0.1.13 (2026-12-26) — 작업 세션 상시 아일랜드 + 매 동작 한 줄 표시 + 실전 P0 3건 (versionCode 14)
 

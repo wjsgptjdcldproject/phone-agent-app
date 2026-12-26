@@ -33,6 +33,28 @@
 ### 실기기
 이번 릴리스는 `SM_S928N`·`S9` **비접촉**(다른 작업이 SM_S928N 사용 중 — 설치·실기기 QA 는 메인에서 v0.2.0 APK 로 이어간다).
 
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **463 tests, 0 failed, 0 errors, 0 skipped** (72 XML · v0.1.13 408 + 55) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 79 |
+| `python3 -m unittest discover -s bridge/tests` | **71 tests OK** (v0.1.13 61 + 10) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** (v0.1.13 30 + 2) |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 · 수정 0) |
+| 비밀값 스캔(스테이징 diff 54파일 4250+/368−) | `BEGIN … PRIVATE KEY`·`ghp_`·`github_pat_`·keystore 비밀번호 파일 **0건** · hs_err/APK/jks 커밋 0 |
+| `aapt` badging | `package com.chunbong.phoneagent` · `versionCode 15` · `versionName 0.2.0` · `SYSTEM_ALERT_WINDOW` 없음 · 권한 추가 0(`RECEIVE_BOOT_COMPLETED` 이하 v0.1.13 동일 10종 + 자체 DYNAMIC_RECEIVER 권한) |
+| Actions | `build-phone-agent` run `51942338975` **success**(verify + release, attempt 1) · `android-build` `51942338988`(v0.2.0) success · `51942337286`(main `e03d63a`) success |
+| GitHub Release | `phone-agent-v0.2.0.apk` **4,519,115 B** · sha256 **`9d6d937ae12946963bdea140c957e32871cd20c5cea49054188c156005319c25`** (SHA256SUMS.txt · GitHub 자산 digest · CI site-bundle artifact `17910106231` · gh release download sha256 전부 일치) |
+| 서명 검증 | `apksigner verify --print-certs` → 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.13 과 동일 전용 키 · CI 자산·로컬 빌드 둘 다) |
+| 로컬 릴리스 빌드(검증용) | `assembleRelease` 로컬도 동일 크기 4,519,115 B · 서명 동일 인증서 · sha256 `2711cb57…3591` (CI 와 바이트 차이는 서명 타임스탬프 차이 — **배포 정본은 CI 자산 `9d6d937a…`**) |
+| `/phone-agent/` 배포 | deployment **`https://37144cf4.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.2.0 · code 15 · released · tag v0.2.0 · sha256 9d6d937a…9c25 · size 4,519,115` (파일 sha256 `fb735dd8…c4f1` = 번들) · `index.html` sha256 `7424732c…b0b3` (v0.2.0 안내 문단 추가) |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일(1.0.8) · `check_live_site.py` ok=25 mismatch=0 missing=1(`_headers` 는 기존과 동일) |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-204513` · `version.json.bak-20261226-204513` |
+| 실기기(SM_S928N · S9) | **비접촉** — adb 설치·조작 0건. 설치·당근/카톡 UI 적용·QA 는 메인에서 v0.2.0 APK 로 이어간다 |
+
+> **릴리스 메모 1(워크플로 경합)**: 태그 푸시 시 `android-build`·`build-phone-agent` 둘 다 Release 자산을 올린다. 이번에는 최종 자산 digest `9d6d937a…` = site-bundle sha256 으로 **1회에 일치**했다(재실행 0).
+> **릴리스 메모 2(로컬 Gradle OOM)**: 이 작업실(4GB RAM)에서 Gradle 데몬이 `packageRelease` 중 OOM 크래시(`hs_err_pid40.log`)를 두 번 냈다. `--no-daemon --max-workers=1 -Dorg.gradle.jvmargs="-Xmx860m …" -Dkotlin.daemon.jvmargs="-Xmx512m …" -Pkotlin.compiler.execution.strategy=in-process` 로 성공. **정본 자산은 CI 빌드**다.
+
 ## v0.1.13 — 작업 세션 상시 아일랜드 · 실시간 동작 압줄 · 실전 P0 3건 (2026-12-26 · 서명 배포)
 
 혜성 님 지시(아일랜드 상시 표시 · 하나하나 동작 표시 · `16:56~17:08 KST` 실전 P0 제보 3건)를 반영했다. 보고서: `work/phone-agent-v0113-release-2026-12-26/REPORT.md`.
