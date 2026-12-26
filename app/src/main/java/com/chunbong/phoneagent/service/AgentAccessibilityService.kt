@@ -116,8 +116,11 @@ class AgentAccessibilityService : AccessibilityService() {
         // v0.1.5 F-B — 해제를 먼저 표시해서, 아래 정리 경로(및 그 사이 프레임 콜백)가 새 오버레이 창을 addView 하지 않게 한다.
         isUnbinding = true
         Log.i(TAG, "onUnbind — 접근성 서비스 해제 감지(시스템·사용자·설정 변경). 오버레이 창 추가 금지 · 기존 창만 안전 제거")
-        reportDisconnected("onUnbind")
+        // v0.1.10 V19-F3 — instance 를 먼저 비운다. reportDisconnected → 컨트롤러 publishUi 가
+        //  AgentAccessibilityService.isConnected()(= instance != null)를 읽으므로, 뒤에 두면 해제 직후 스냅샷이
+        //  a11yConnected=true 로 남아 홈이 「접근성 켜짐 · 다시 연결됐어요」로 거짓 표시됐다.
         if (instance === this) instance = null
+        reportDisconnected("onUnbind")
         // onUnbind 안에서 예외가 밖으로 나가면 ActivityThread.handleUnbindService 가 RuntimeException("Unable to unbind …") 으로 앱을 죽인다.
         return runCatching { super.onUnbind(intent) }.getOrDefault(false)
     }
@@ -125,8 +128,9 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         isUnbinding = true
         Log.i(TAG, "onDestroy — 접근성 서비스 파괴")
-        reportDisconnected("onDestroy")
+        // v0.1.10 V19-F3 — onUnbind 과 같은 순서(instance 먼저 비운 뒤 통지).
         if (instance === this) instance = null
+        reportDisconnected("onDestroy")
         runCatching { super.onDestroy() }
     }
 

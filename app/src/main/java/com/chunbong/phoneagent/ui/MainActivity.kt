@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.chunbong.phoneagent.PhoneAgentApp
 import com.chunbong.phoneagent.core.AgentState
+import com.chunbong.phoneagent.core.StopOverlapPolicy
 import com.chunbong.phoneagent.overlay.withLook
 import com.chunbong.phoneagent.service.AgentController
 
@@ -224,9 +225,12 @@ fun PhoneAgentRoot(controller: AgentController, resumeTick: Int = 0, pauseTick: 
                 // 하단 플로팅 탭 바 — 높이 60.dp · glassStrong · 1.dp rim · 터치 48.dp↑ (온보딩 중에는 숨김)
                 if (!showOnboarding) {
                 val tabs = listOf("홈", "제어/보안", "아일랜드/커서", "테마/설정")
+                // v0.1.10 V19-F2 — ON 세션의 우하단 STOP(56dp + 여백 16dp)이 「테마/설정」 탭을 덮던 문제(diag_03: 62.7% 가림)
+                //  → STOP 이 떠 있는 상태에서는 탭바 아래 여유를 72dp 더 두어 탭바 전체를 STOP 위로 올린다(탭 폭 유지 · 글자 잘림 없음).
+                val tabBarBottomPadding = StopOverlapPolicy.tabBarBottomPaddingDp(state).dp
                 Row(
                     // 내비게이션 바(제스처·3버튼)만큼 위로 올려 탭이 가려지지 않게 한다
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 12.dp)
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = tabBarBottomPadding)
                         .height(60.dp)
                         .shadow(elevation = 18.dp, shape = RoundedCornerShape(22.dp), ambientColor = look.shadowColor, spotColor = look.shadowColor)
                         .clip(RoundedCornerShape(22.dp))

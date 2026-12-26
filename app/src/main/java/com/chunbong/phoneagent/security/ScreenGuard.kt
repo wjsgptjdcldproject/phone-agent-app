@@ -47,4 +47,15 @@ object ScreenGuard {
         val sensitive = listOf("삭제", "전송", "결제", "송금", "이체", "주문", "구독", "결제하기", "보내기", "허용", "권한")
         return sensitive.any { text.contains(it) }
     }
+
+    /**
+     * v0.1.10 V19-F1 — 탭·롱프레스의 CONFIRM 판정(순수 로직 · 컨트롤러가 그대로 호출).
+     *
+     * v0.1.9 회귀: `(tapTargetText ?: nodeTextForKeywordCheck)` 로 탭 대상 라벨이 **있으면** 화면 텍스트를
+     * 아예 보지 않았다 → 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예] 를 누르면 CONFIRM 없이 실행됐다
+     * (KeywordGuard 는 결제·송금 등만 보고 삭제·전송·보내기·주문·구독·허용·권한은 없다).
+     * v0.1.10: **탭 대상 라벨과 화면 텍스트 둘 다** 검사한다(OR — 거짓 양성 증가는 안전 쪽으로 감수).
+     */
+    fun requiresConfirmForTap(kind: ActionKind, tapTargetText: String?, screenText: String?): Boolean =
+        requiresConfirm(kind, tapTargetText?.take(200)) || requiresConfirm(kind, screenText?.take(200))
 }

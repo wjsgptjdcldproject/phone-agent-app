@@ -1391,9 +1391,12 @@ class AgentController(private val context: Context) {
         // 민감 동작 → CONFIRM(폰에서만). 원격 confirm 플래그는 신뢰하지 않는다.
         val sensitive = when (prepared.kind) {
             // v0.1.9 — 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」의 라벨로 판정(전송·삭제 버튼이 화면 아래쪽이어도 CONFIRM).
-            ActionKind.TAP, ActionKind.LONG_PRESS -> ScreenGuard.requiresConfirm(
+            // v0.1.10 V19-F1 — 탭 라벨 **또는** 화면 텍스트, 둘 중 하나라도 민감어면 CONFIRM(OR).
+            //  (v0.1.9 의 `?:` 는 「삭제하시겠습니까? [취소][확인]」의 [확인] 탭에서 CONFIRM 을 빠뜨렸다)
+            ActionKind.TAP, ActionKind.LONG_PRESS -> ScreenGuard.requiresConfirmForTap(
                 prepared.kind,
-                (guardCtx.tapTargetText ?: guardCtx.nodeTextForKeywordCheck)?.take(200),
+                guardCtx.tapTargetText,
+                guardCtx.nodeTextForKeywordCheck,
             )
             ActionKind.TYPE_TEXT -> false
             else -> false

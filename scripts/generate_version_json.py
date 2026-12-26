@@ -27,15 +27,11 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.9 — E2E 핫픽스: 노드 트리 상한 확대(깊이 12→30 · 300→500노드) — KakaoTalk 등 Compose UI 가 12단계에서 잘려 텍스트 노드에 닿지 못하던 문제",
-    "E2E 핫픽스: 민감 동작(CONFIRM) 판정을 화면 전체 텍스트 첫 200자 대신 「탭 지점 대상 노드」의 라벨(text·contentDescription·hint) 기준으로 — TargetIdentityPolicy.labelAt() · GuardContext.tapTargetText",
-    "④ 외부망 재연결 — NetworkCallback 4콜백(onAvailable·onLost·onCapabilitiesChanged·onLinkPropertiesChanged)을 ReconnectTriggerPolicy 로 판정: VPN 아래 물리망 교체(Wi‑Fi↔LTE)·경로(DNS/interface) 변경·동작/승인 중 상태·validated 복귀까지. ReverseWssClient 는 CONNECTING 중 중복 재연결 요청 무시",
-    "A24 UI 스냅샷 — AgentController.uiState(UiSnapshot: agent·link·a11yConnected·pairing·lastDisconnect) StateFlow · 해제 사유(onUnbind·억제) 기록과 disconnectNotice 표시로 접근성 연결/해제·브리지 연결·페어링 변화가 홈 화면에 즉시 반영",
-    "A27 KEEP_SCREEN_ON — KeepScreenOnTracker(desired/applied) 로 updateViewLayout 실패 시 flags 롤백 + 같은 값 재시도 가능",
-    "A25 자동 권한 온보딩 — AutoOnboardingState.generation·isScheduled·busy 로 지연 콜백 경합 차단",
-    "⑥ 생존성 — StartupReconcilePolicy 로 기동 직후 유령 agentOn 정리 · onTaskRemoved 명시 · isBackgroundRestricted 점검과 One UI 백그라운드 사용 제한 안내",
-    "A28 아일랜드 미리보기 취소(stopAll·화면 꺼짐·teardown·unbind·unpair) · A37 페어링 만료 경계를 PairingExpiryPolicy 로 통일(now >= exp)",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 10 / 0.1.9",
+    "v0.1.10 — 보안 핫픽스(CONFIRM): 민감 동작 판정을 「탭 대상 라벨 또는 화면 텍스트」 둘 다 검사(OR) — 「삭제하시겠습니까? [취소][확인]」의 [확인]·[예] 탭이 CONFIRM 없이 실행되던 v0.1.9 회귀 수정(ScreenGuard.requiresConfirmForTap)",
+    "UI 핫픽스: ON 세션의 우하단 STOP 버튼이 하단 「테마/설정」 탭을 가리던 겹침 수정 — STOP 이 떠 있으면 탭바 아래 여유 72dp 추가로 탭바 전체를 STOP 위로 올림(탭 폭·글자 유지 · StopOverlapPolicy)",
+    "상태 표시 핫픽스(A24): OFF 상태에서 접근성 서비스를 해제하면 홈이 「접근성 켜짐 · 다시 연결됐어요」로 거짓 표시되던 문제 수정 — instance 해제를 통지보다 먼저, 해제 끝 스냅샷 발행",
+    "회귀 테스트 +11 — ConfirmDecisionRegressionTest(3) · StopOverlapPolicyTest(5) · UnbindDisconnectRegressionTest(3) → 앱 325 + 브리지 53 + 실행기 28",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 11 / 0.1.10",
 ]
 
 
