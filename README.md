@@ -16,7 +16,8 @@
 - **P0-3 open_app 멱등 · 런처** — 대상이 이미 전경이면 `startActivity` 없이 `already_open:true` · 기기 기본 홈(런처 · `CATEGORY_HOME`)을 `launcherPackages` 로 해석해 `open_app` 출발점으로만 허용.
 - **재연결 강건성 · 정직한 진단** — OkHttp pingInterval 30→15초 · CONNECTING 3초 초과 시 half-open 교체(콜백 폭주 750ms 디바운스) · 화면 켜짐 시 미인증 즉시 재연결 · PAUSED_LOCKED 복구 · 끊김 사유 기록(`pong_timeout`·`replaced`·`timeout`·`socketexception`·`client_closed`·`send_failed`·`server_stop` → `연결 끊김 · 응답 시간 초과` 등) · 브리지 `/status` 에 `last_seen_at`·`disconnect_reason`·`last_disconnect_at` 추가 · `POST /session/start`·`/session/end`·`GET /session/status` + RPC `session_start`·`session_end`·`session_status`.
 - 검증: **408 Kotlin + 61 브리지 + 30 실행기** 테스트 PASS(신규 +31/+8/+2) · lintDebug Error 0 / Warning 78 · validators OK.
-- **릴리스**: (릴리스 후 기입)
+- **릴리스**: 커밋 `ac36ed6` · 태그 `v0.1.13` · `build-phone-agent` run `51921738331` success(verify+release, attempt 1) → GitHub Release `phone-agent-v0.1.13.apk` 4,469,919 B · sha256 `bdb8ef87…fb6d` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.1.13 · code 14 · released` (deployment `92c3dfb2.ai-chatroom-download.pages.dev` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · 루트 25파일 mismatch 0).
+- **실기기(SM_S928N · S9)**: 지시(`당근 UI 탐색` 작업 중)로 **비접촉** — adb 설치·조작 0건. 설치·실기기 QA 는 탐색 종료 후 별행.
 
 ## v0.1.12 (2026-12-26) — 저전력 상시 대기(Idle Standby ↔ Active) + keyword_guard 과차단 개선 (versionCode 13)
 

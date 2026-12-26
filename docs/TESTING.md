@@ -39,6 +39,17 @@
 | `python3 -m unittest discover -s bridge/tests` | **61 tests OK** (v0.1.12 53 + 8) |
 | `python3 -m unittest discover -s exec/tests` | **30 tests OK** (v0.1.12 28 + 2) |
 | `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+| 비밀값 스캔(전체 diff 34파일 2802+/124−) | `BEGIN … PRIVATE KEY`·`ghp_`·`github_pat_`·`sk-…`·`AIza…`·`xox…`·`storePassword`·`keyPassword`·`AKIA…` **0건** · 워크플로 수정 0 |
+| `aapt2 dump badging` | `package com.chunbong.phoneagent` · `versionCode 14` · `versionName 0.1.13` · `RECEIVE_BOOT_COMPLETED` 포함 · `SYSTEM_ALERT_WINDOW` 없음 (권한 추가 0) |
+| Actions | `build-phone-agent` run `51921738331` **success**(verify `160530340682` + release `160530883564`, attempt 1) · `android-build` `51921738335`(v0.1.13) success · `51921736294`(main `ac36ed6`) success |
+| GitHub Release | `phone-agent-v0.1.13.apk` **4,469,919 B** · sha256 **`bdb8ef87c268acf88d62c6abacb1f4e789a1c89ad37c248b08a29d34b709fb6d`** (SHA256SUMS.txt · GitHub 자산 digest · CI site-bundle artifact `17901773777` · 로컬 다운로드 sha256 전부 일치) |
+| 서명 검증 | `apksigner verify --verbose --print-certs` → **Verifies** · APK Signature Scheme **v2** · 인증서 SHA-256 `4055d388db7b656ad2989b41d3f492771ae1c8c93f07d522845bd7e0e65e6fa8` (v0.1.1 과 동일 전용 키) |
+| `/phone-agent/` 배포 | deployment **`https://92c3dfb2.ai-chatroom-download.pages.dev`** · 라이브 `version.json` `0.1.13 · code 14 · released · tag v0.1.13 · sha256 bdb8ef87…fb6d · size 4,469,919` (파일 sha256 `94b4864f…c805` = 번들) · `/phone-agent/` index.html 11,842 B(v0.1.13 안내 포함) |
+| 루트 `/version.json`(피클과 아이들) | sha256 `2982e2220a55e10e1bb01aa07549cb786a88421bb66865c71d7f129c27f103c2` 배포 전·후 동일 · `check_live_site.py` ok=25 mismatch=0 missing=1(`_headers` 는 Pages 설정이라 HTTP 조회 불가 = 기존과 동일) |
+| 백업 | `work/phone-agent-download-site/backups/_headers.bak-20261226-173311` · `version.json.bak-20261226-173311` (배포 직전 라이브 `phone-agent/` 2파일도 백업) |
+| 실기기(SM_S928N · S9) | **비접촉** — 지시(`당근 UI 탐색` 작업 중)로 adb 설치·조작 0건. 기능 검증은 단위 테스트(408)로 대체 · 설치·실기기 QA 는 탐색 종료 후 별행 |
+
+> **릴리스 메모(워크플로 경합)**: 태그 푸시 시 `android-build` 와 `build-phone-agent` 둘 다 같은 GitHub Release 자산을 올리는 구조는 그대로다. 이번에는 `android-build`(v0.1.13)가 먼저 끝나 08:31 전후 업로드하고 `build-phone-agent` release 잡(`160530883564`)이 **08:31:48Z** 에 다시 쓰느라, 최종 자산 digest = site-bundle = 로컬 `bdb8ef87…` 로 **1회에 일치**했다(재실행 0).
 
 ## v0.1.12 — 저전력 상시 대기 + keyword_guard 과차단 개선 (2026-12-26 · 서명 배포)
 
