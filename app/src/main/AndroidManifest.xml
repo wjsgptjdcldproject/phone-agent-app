@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- v0.1.12 — 재부팅 자동 복귀(BOOT_COMPLETED): 사용자가 ON 으로 켜 둔 세션만 저전력 대기로 복귀(잠금·생체인증 우회 0) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature
         android:name="android.hardware.camera.any"
@@ -94,6 +96,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- v0.1.12 — 재부팅 자동 복귀: BOOT_COMPLETED 만 받는다(보호 브로드캐스트 · RECEIVE_BOOT_COMPLETED 권한 보유자만 발신 가능) -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true"
+            android:enabled="true"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

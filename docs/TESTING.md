@@ -1,5 +1,51 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.1.12 — 저전력 상시 대기 + keyword_guard 과차단 개선 (2026-12-26 · 서명 배포)
+
+혜성 님 지시("내가 명령하면 네가 언제든 접속을 했으면 좋겠어, 내 폰에.")와 당근 채팅 목록 실측(`4005 keyword_guard` 과차단)을 반영했다. 보고서: `work/phone-agent-v0112-release-2026-12-26/REPORT.md`.
+
+### 바뀐 동작 — 저전력 상시 대기
+- **`StandbyPolicy`**: `ACTIVE_WINDOW_MS = 20_000`(요구 범위 15~30초) · `shouldWake(method)` — `hello`·`status`·`stop` 은 깨우지 않는다 · `keepsSessionOnScreenOff(state)` — ARMED 만 세션 유지.
+- **KeepScreenOnPolicy**: 실행 중(PREVIEW~CONFIRM) 과 ARMED 의 active window 안에서만 `FLAG_KEEP_SCREEN_ON`. ARMED 저전력 대기(active window 밖)는 해제.
+- **AgentController**: 명령 수신(`handleRequest`)·응답 완료(`handleFrame`)·승인(`approveConfirm`)·실행 시작(`runExternalAction`)에서 `touchActiveWindow()` → 20초 타이머(`standbyJob`) → 만료 시 `onActiveWindowExpired()` 가 화면 유지 해제 + UiSnapshot `standby=true`. `clearActiveWindow()` 는 세션 정리·STOP·화면 꺼짐 시.
+- **화면 꺼짐(ARMED 대기)**: `onScreenOff()` 이 `keepsSessionOnScreenOff(ARMED)` 이면 세션(STOP 핸들 창·FGS·WSS)을 유지 — 명령은 `isInteractive()` 검사로 `4006 screen_off` · 화면이 켜질 때 잠금화면이면 `suspendSessionForLock()` → `PAUSED_LOCKED`(잠금 우회 0). 동작·승인 중 화면 꺼짐은 기존대로 `ARMED_SCREEN_OFF` · 연결 종료.
+- **onAvailable 즉시 재연결**: `ReconnectTriggerPolicy.decide(AVAILABLE, …)` → 세션이 살아 있으면 직전 키와 무관하게 `RECONNECT_NOW` (`ReverseWssClient.doReconnectNow` 가 `attempt=0` 으로 백오프 초기화).
+- **재부팅 자동 복귀**: `BootReceiver`(BOOT_COMPLETED) → `AgentController.onBootCompleted()` → `BootRestorePolicy.shouldRestore(resumeAfterBoot, paired, state==OFF)` → `restoreStandbySession()` (PHONE_TURN_ON → 실제 잠금·화면 상태 반영 → ARMED 일 때만 `resumeSession`, 잠금이면 `PAUSED_LOCKED`·화면 꺼짐이면 `ARMED_SCREEN_OFF` 로 대기). 서비스가 아직 없으면 `pendingBootRestore` → `onAccessibilityConnected` 의 `autoRestoreIfWanted()` 로 이어 간다. `AppSettings.resumeAfterBoot` 는 ON 성공 시 true · OFF·STOP·자동 OFF·시작 실패 시 false.
+- **자동 OFF 「항상」**: `AppSettings.AUTO_OFF_CHOICES = [5,15,30,60,0]` · `autoOffMs=0` · `AgentStateMachine.isIdleTimeoutDue(idleMs<=0)=false` · `HomeScreen.stateLabel(state, standby)` 「저전력 대기」 · `SettingsTabScreen` 「항상」 버튼.
+- **status 추가 필드**: `standby`(idle|active) · `keep_screen_on` · `active_window_ms` · `active_window_remaining_ms`.
+
+### 바뀐 동작 — keyword_guard
+- **`KeywordCategory`** 9종(payment·transfer·card·account·certificate·auth·password·identity·other) — 정본 14키워드 전부 분류 · 「간편비밀번호」는 AUTH 우선 · 미분류는 OTHER(fail-closed).
+- **`KeywordGuard.scan(nodes)`** → `KeywordScope.NONE|PROSE|ACTIONABLE` · `maskedNodeIndices` · `primaryCondition` · `categoryKey`(단일 또는 mixed). 조건: `keyword_in_prose`(산문) vs `keyword_in_editable_field` · `keyword_in_password_field` · `keyword_in_hint` · `keyword_in_action_label`(클릭 가능 + 키워드 길이+4자 이하) · `keyword_category_unclassified`(ACTIONABLE).
+- **`AllowlistGuard`**: 키워드 검사를 패키지 검사 **뒤로** 이동 → 민감 앱은 `BLOCKED_APP`/`HARD_BLOCKED` 로 먼저 차단. PROSE + `tree`/`screenshot` 만 허용 · 그 밖의 동작(탭·롱프레스·스와이프·입력·키·open_app)은 `Denied(KEYWORD_GUARD, detail=GuardDetail(카테고리·스코프·조건·action))`.
+- **`tree` 마스킹**: `TreeSnapshot.toSummaryJson(redacted)` → 일치 노드에 `"redacted":"[redacted]"`(텍스트는 여전히 싣지 않음) · 결과에 `keyword_guard` 메타(`toGuardJson`). **`screenshot` 마스킹**: 캡처 뒤 최신 트리로 재검사 → `RedactionPolicy.toBitmapBoxes` 로 일치 노드 영역을 검게 덮음(덮은 사각형 0 이면 캡처 내보내기 0 · `redaction_unavailable`).
+- **오류 응답**: `RpcError.data` 추가(JSON-RPC 2.0 `error.data`) · `Protocol.errorForKeyword` — `{reason, action, keyword_category, keyword_scope, matched_condition}` · 원문 키워드·텍스트 없음.
+
+### 테스트 (신규 +35 → 377)
+- **`StandbyPolicyTest` 6** — active window 20초(15~30 범위) · 명령 시 open/만료 경계/remaining · standby=ARMED 밖 · shouldWake 매트릭스 · screen-off 세션 유지 상태 · 자동 OFF 0=항상 + resumeAfterBoot 기본값.
+- **`BootRestorePolicyTest` 4** — resumeAfterBoot/paired/OFF 조건 · 잠금·화면 꺼짐은 세션 안 엶 · 서비스 지연 보류 · 상태기계 PHONE_TURN_ON→LOCKED/SCREEN_OFF→해제 후 ARMED 복귀.
+- **`RedactionPolicyTest` 3** — 스크린샷 축소 비율·여유 매핑 · 경계 클램프·무효 입력 · 다수 사각형.
+- **`KeywordGuardV012Test` 12** — 14키워드 분류 · 채팅 미리보기 PROSE+마스킹 인덱스 · 클릭 행 장문 PROSE · 짧은 액션 라벨 ACTIONABLE · 편집 필드·힌트·비밀번호 필드 · 미분류 OTHER · 혼합 ACTIONABLE · 정상 화면 NONE · PROSE 는 읽기만 허용/쓰기 차단 · ACTIONABLE 은 읽기도 차단 · 차단 앱·하드 차단이 먼저 차단 · PASSWORD_FIELD·NOT_ALLOWLISTED 우선 · 상세에 원문 없음.
+- **`TreeSummaryRedactionTest` 4** — `redacted` 표식·텍스트 미포함·기본 표식 없음·keywordNodes 인덱스/문맥·120 초과 노드.
+- **`ProtocolKeywordDataTest` 3** — error.data 필드·직렬화 왕복 · 일반 오류는 data 없음 · 빌더.
+- **갱신 3파일** — `KeepScreenOnPolicyTest`(ARMED active window) · `ReconnectTriggerPolicyTest`(AVAILABLE 항상 재연결) · `AllowlistGuardTest`(탭+산문 → KEYWORD_GUARD + detail).
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **377 tests, 0 failed, 0 errors, 0 skipped** (58 XML · v0.1.11 342 + 35) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 78 |
+| `python3 -m unittest discover -s bridge/tests` | **53 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **28 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+| 비밀값 스캔 | (릴리스 후 갱신) |
+| Actions | (릴리스 후 갱신) |
+| GitHub Release | (릴리스 후 갱신) |
+| 서명 검증 | (릴리스 후 갱신) |
+| `/phone-agent/` 배포 | (릴리스 후 갱신) |
+| 루트 `/version.json`(피클과 아이들) | (릴리스 후 갱신) |
+| 실기기(SM_S928N) | (릴리스 후 갱신) |
+
 ## v0.1.11 — STOP 우측 상단 엣지 숨김형 핸들 (2026-12-26 · 서명 배포)
 
 혜성 님 지시("스탑버튼은 우칙 상단 엣지에 숨겨뒀다가 꺼내게 해줘")로 STOP 을 우하단 플로팅 버튼에서 **우측 상단 엣지 숨김형 핸들(접힘 ↔ 펼침)**로 바꿨다. 보고서: `work/phone-agent-v0111-release-2026-12-26/REPORT.md`.

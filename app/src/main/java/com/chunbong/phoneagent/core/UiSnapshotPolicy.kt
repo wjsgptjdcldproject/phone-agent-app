@@ -20,6 +20,8 @@ data class UiSnapshot(
     val pairing: PairingState = PairingState.UNPAIRED,
     /** 접근성 서비스가 마지막으로 끊긴 사유(onUnbind·onDestroy) — 연결되면 null 로 지운다. */
     val lastDisconnect: String? = null,
+    /** v0.1.12 — 저전력 대기(ARMED 이면서 active window 밖 · FLAG_KEEP_SCREEN_ON 해제)인가. */
+    val standby: Boolean = false,
 )
 
 object UiSnapshotPolicy {

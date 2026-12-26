@@ -7,6 +7,7 @@
 | 안전선 | 구현 | 테스트 |
 |---|---|---|
 | `SYSTEM_ALERT_WINDOW` 0 | 매니페스트에 권한 없음 · 모든 오버레이는 접근성 서비스의 `TYPE_ACCESSIBILITY_OVERLAY`(`IslandOverlayController`, `GlassOverlayController`, `StopWindowController`) | APK `aapt2 dump permissions` 출력(권한 목록에 없음) |
+| v0.1.12 권한 추가 0(부트만) | `RECEIVE_BOOT_COMPLETED` 하나 추가 — `BootReceiver` 는 `BOOT_COMPLETED` 만 받고 발신자에 같은 권한을 요구. 결제·위치·연락처 권한 없음 | `aapt2 dump permissions` · `AndroidManifest.xml` · `BootRestorePolicyTest` |
 | 루트·`su`·셸 0 | `ActionBackend` 구현체는 `AccessibilityBackend` 단독. `Runtime.exec`/`ProcessBuilder` 호출 없음. `shell` 메서드 없음 | `ProtocolTest.parseValidRequest...` · 소스 grep |
 | `0.0.0.0` 바인딩 0 | 브리지 `is_allowed_bind_address` 는 Tailnet 100.64/10 만 허용 | `BridgePureFunctionsTest.test_bind_address_must_be_tailnet_only` |
 | 명령 경로 격리 | 로컬 API 는 127.0.0.1 + 256bit 로컬 토큰(0600). `CF-Connecting-IP`/`CF-Ray` 헤더·비루프백 거부. 전용 실행기만 토큰 보유, 호출 주체 표식(`PHONE_AGENT_EXEC_CALLER=chunbong-session`) 없으면 거부, 단톡방 웹 서버·터널 부모 프로세스 거부 | `test_bridge.py`, `test_exec.py` |
@@ -17,10 +18,14 @@
 ## 2. 보호 화면 fail-closed
 
 - **허용 목록 우선(default-deny)**: `AllowlistGuard` — 기본 0개 = 전부 거부. 사용자가 폰에서 체크한 앱만 제어.
-- 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드 → 키워드 → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록**.
+- 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드 → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록** → 민감 키워드(v0.1.12).
 - **모든 애플리케이션 창(분할 화면 포함)** 검사. `tree`·`screenshot` 도 같은 검사.
 - 차단 목록 정본: `app/src/main/assets/config/blocked_packages_kr.json` — 한국 금융·간편결제·인증·OTP·비밀번호 관리자 **35개 초안** + 시스템 하드 차단 **8개**. 모두 `verified:false` `[초안/미검증]` — 실기기 패키지명 대조 전이며 그래도 그대로 차단한다.
-- 키워드 가드: `keyword_guard.keywords` 14개가 단일 정본. 대소문자 무시 부분 일치(오탐보다 안전 우선).
+- 키워드 가드(v0.1.12): `keyword_guard.keywords` 14개가 단일 정본. 대소문자 무시 부분 일치. 노드별 **문맥**으로 나눔:
+  - **ACTIONABLE(fail-closed)** — 편집 필드(`isEditable`·`isPassword`) · 힌트(`hint`) · 클릭 가능한 **짧은 액션 라벨**(키워드 길이+4자 이하 — 「송금」·「결제하기」 버튼) · 카테고리 미분류(`OTHER`) → 읽기 포함 모든 동작 `4005 keyword_guard`.
+  - **PROSE** — 허용된 일반 앱의 **편집 불가·비액션 산문**(채팅 목록 미리보기 같은 문장) 안에서만 일치 → **읽기 전용 `tree`·`screenshot` 만** 허용하고 일치 노드를 마스킹한다(`tree` `"redacted":"[redacted]"` — 텍스트 자체는 여전히 싣지 않음 · `screenshot` 일치 노드 영역을 비트맵에서 검게 덮음 · 덮지 못하면 캡처 내보내기 0). `tap`·`long_press`·`swipe`·`type_text`·`key`·`open_app` 은 계속 `4005 keyword_guard`.
+  - 민감 앱 패키지(차단·하드 차단)는 패키지 단계에서 먼저 거부되어 키워드 완화 경로에 도달하지 않는다. 허용 목록 밖 앱도 동일. `isPassword` 필드는 `PASSWORD_FIELD` 로 먼저 거부.
+  - 차단 진단은 `error.data` 에 **원문 없이** — `reason`·`action`·`keyword_category`·`keyword_scope`·`matched_condition` 만 싣는다(`Protocol.errorForKeyword`).
 - 보안 확인 캡처: 매 동작마다 리드타임 안 `takeScreenshot()` 1회 — 성공/실패 신호만, 비트맵 즉시 `recycle()`, 실패면 즉시 정지(`Screenshotter.probeSecureSignal` → `StopReason.CAPTURE_SECURE`). API 30~33 보안 창 오류 코드 동작은 `[미확인]`.
 - `isPassword` 필드 검출 시 정지.
 - **CONFIRM 은 폰에서만**: `ApprovalGate` — 일회성·60초 만료·화면 지문 일치·`deviceAuthPassed`(BiometricPrompt)만 승인. 원격 `confirm:true` 같은 플래그는 프로토콜에 없다. CONFIRM 대기 중에는 `AllowlistGuard` 가 모든 원격 동작을 거부한다.
@@ -40,7 +45,9 @@
 - 아일랜드 창은 동작(PREVIEW~VERIFYING)·CONFIRM·STOP 표시 순간에만 add. `hideImmediately()` 는 창을 즉시 제거하고 프레임을 멈춘다.
 - STOP 창은 ON 세션 동안 유지되며 아일랜드·유리판보다 나중에 add(위 z). `FLAG_NOT_TOUCHABLE` 아일랜드는 STOP 터치를 물리적으로 가로챌 수 없다.
 - 화면 꺼짐 → `ARMED_SCREEN_OFF`(명령 거부 · 재연결 대기), 잠금 → `PAUSED_LOCKED`. 잠금 해제 시 **직전이 ARMED 계열일 때만** ARMED 복귀. v0.1.6(PA-3): 화면 켜짐(SCREEN_ON) 직후에는 잠금 여부를 `state == ARMED` 보다 먼저 봐(`ScreenOnPolicy`) 잠금화면에서는 PAUSED_LOCKED 로 간다(FLAG_KEEP_SCREEN_ON 미유지).
-- 무동작 15분(화면 꺼짐 포함) → 자동 OFF. v0.1.6(PA-6): `tree`·`screenshot`·`status` 관찰 조회도 활동으로 집계한다(`ObservationActivity`).
+- **v0.1.12 — 저전력 상시 대기**: `FLAG_KEEP_SCREEN_ON` 은 실행 중(PREVIEW~CONFIRM) 과 ARMED 의 active window(명령 직후 20초 · `StandbyPolicy`) 에서만. ARMED 대기는 화면 유지 0 · 폴링 0 · WSS heartbeat 만. ARMED 대기 중 화면이 꺼지면 세션(STOP 핸들 창·FGS·WSS)을 유지하지만 명령은 `4006 screen_off` 로 거부되고, 화면이 켜질 때 잠금화면이면 `PAUSED_LOCKED` 로 세션을 정리한다(잠금 상태 동작 0 · 잠금·생체인증 우회 0). 동작·승인 중 화면 꺼짐은 기존대로 즉시 중단(`ARMED_SCREEN_OFF` · 연결 종료).
+- **v0.1.12 — 재부팅 자동 복귀**: `BOOT_COMPLETED` 에서는 사용자가 ON 스위치로 켜 둔 의도(`resumeAfterBoot`)가 있고 페어링 자격이 있으며 상태 OFF 일 때만 `PHONE_TURN_ON` 으로 저전력 대기 복귀(`BootRestorePolicy`). 사용자가 OFF·STOP·자동 OFF 로 끄면 `resumeAfterBoot=false` → 절대 복귀하지 않는다. 잠금화면이면 `PAUSED_LOCKED` 로 두고 잠금 해제 전까지 세션을 열지 않는다. 새 권한은 `RECEIVE_BOOT_COMPLETED` 하나뿐(보호 브로드캐스트).
+- 무동작 15분(화면 꺼짐 포함) → 자동 OFF. v0.1.6(PA-6): `tree`·`screenshot`·`status` 관찰 조회도 활동으로 집계한다(`ObservationActivity`). v0.1.12: 설정 「자동 OFF」에 `0 = 항상(자동 OFF 없음)` 추가(기본값 15분 유지) — 상시 대기는 사용자가 이 값을 고르면 유지된다.
 - v0.1.6(PA-5): 「에이전트 끄기」(`setAgentOn(false)`)·페어링 해제(`unpair`)도 `SessionEndPolicy` → `KillSwitch.stop()` 으로 진행 중 동작 세대를 무효화한다(STOP 과 같은 규칙).
 
 ## 5. STOP 무충돌 (§7-3 + §13-5)

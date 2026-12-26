@@ -25,19 +25,48 @@ data class GuardContext(
     val passwordField: Boolean = false,
     /** 탭·롱프레스 지점의 대상 노드 라벨(텍스트·설명·힌트) — 민감 동작(CONFIRM) 판정 전용(v0.1.9). */
     val tapTargetText: String? = null,
+    /** v0.1.12 — 노드별 키워드 스캔 입력(문맥 판정용). 비어 있으면 [nodeTextForKeywordCheck] 를 산문 1노드로 본다. */
+    val keywordNodes: List<KeywordNode> = emptyList(),
+)
+
+/**
+ * v0.1.12 — 차단 진단 메타데이터(안전한 값만 · 민감 원문 텍스트 절대 금지).
+ * 응답의 JSON-RPC `error.data` (`reason`, `keyword_category`, `keyword_scope`, `matched_condition`, `action`)로 나간다.
+ */
+data class GuardDetail(
+    /** "payment" | "transfer" | … | "mixed" | null */
+    val keywordCategory: String? = null,
+    /** "prose" | "actionable" | null */
+    val keywordScope: String? = null,
+    /** "keyword_in_prose" 등 [KeywordGuard.CONDITION_PROSE] */
+    val matchedCondition: String? = null,
+    /** 요청 메서드 이름("tree"·"screenshot"·"tap" …) */
+    val action: String? = null,
 )
 
 sealed interface GuardDecision {
     data object Allowed : GuardDecision
-    data class Denied(val reason: StopReason, val packageName: String? = null) : GuardDecision
+    data class Denied(
+        val reason: StopReason,
+        val packageName: String? = null,
+        /** v0.1.12 — 키워드 가드 차단 사유 메타데이터(원문 텍스트 없음). 그 밖에는 null. */
+        val detail: GuardDetail? = null,
+    ) : GuardDecision
 }
 
 /**
  * 허용 목록 우선(default-deny) 안전 검사 — 순수 Kotlin.
  *
- * 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드 → 키워드
- * → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록**.
+ * 우선순위: 설정 로드 실패 → 화면 꺼짐 → 잠금 → CONFIRM 대기 → 레이트리밋 → 비밀번호 필드
+ * → 패키지 불명/창 없음 → **시스템 하드 차단 > 차단 목록 > 허용 목록** → 민감 키워드(v0.1.12).
  * 허용 목록 밖은 키워드·캡처와 무관하게 거부한다. 차단 목록·하드 차단은 승인·원격 요청으로 해제되지 않는다.
+ *
+ * v0.1.12 — 민감 키워드 과차단 개선:
+ *  · 키워드 검사를 패키지 검사 **뒤로** 옮겼다 → 민감 앱(차단 목록)은 `BLOCKED_APP`/`HARD_BLOCKED` 로 먼저 거부되고
+ *    키워드 완화(마스킹) 경로에 절대 도달하지 않는다.
+ *  · 일반 앱의 **산문(편집 불가·비액션)** 일치만 [KeywordScope.PROSE] — 읽기 전용 `tree`·`screenshot` 만 허용하고
+ *    컨트롤러가 일치 노드를 마스킹한다. 탭·입력·전송·스와이프·키는 계속 `KEYWORD_GUARD` 로 차단한다.
+ *  · 편집 필드·힌트·짧은 액션 라벨·미분류 키워드는 [KeywordScope.ACTIONABLE] — 읽기 포함 전부 차단(fail-closed).
  */
 class AllowlistGuard(
     private val config: BlockedConfigFile?,
@@ -55,8 +84,6 @@ class AllowlistGuard(
         if (ctx.confirmActive) return deny(StopReason.CONFIRM_ACTIVE)
         if (ctx.rateLimited) return deny(StopReason.RATE_LIMITED)
         if (ctx.passwordField) return deny(StopReason.PASSWORD_FIELD)
-
-        if (keywordGuard.match(ctx.nodeTextForKeywordCheck) != null) return deny(StopReason.KEYWORD_GUARD)
 
         val fg = ctx.foregroundPackage?.takeIf { it.isNotBlank() } ?: return deny(StopReason.UNKNOWN_PACKAGE)
         if (ctx.appWindowPackages.isEmpty()) return deny(StopReason.EMPTY_WINDOWS)
@@ -79,24 +106,50 @@ class AllowlistGuard(
             if (target in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, target)
             if (target in blocked) return deny(StopReason.BLOCKED_APP, target)
             if (target !in allowlist) return deny(StopReason.TARGET_NOT_ALLOWED, target)
-            return GuardDecision.Allowed
+        } else {
+            // 3) 대상 노드 소속 패키지 검사
+            for (pkg in ctx.targetNodePackages) {
+                if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
+                if (pkg in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, pkg)
+                if (pkg in blocked) return deny(StopReason.BLOCKED_APP, pkg)
+                if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
+            }
+            // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
+            if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
         }
 
-        // 3) 대상 노드 소속 패키지 검사
-        for (pkg in ctx.targetNodePackages) {
-            if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
-            if (pkg in cfg.hardBlockedPackages) return deny(StopReason.HARD_BLOCKED, pkg)
-            if (pkg in blocked) return deny(StopReason.BLOCKED_APP, pkg)
-            if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
+        // 5) 민감 키워드(v0.1.12) — 통과한(일반·허용) 앱 화면에서만 문맥을 본다.
+        val scan = keywordScan(ctx)
+        if (scan.matched) {
+            val readOnly = ctx.action == GuardedAction.TREE || ctx.action == GuardedAction.SCREENSHOT
+            val allowsMaskedRead = scan.scope == KeywordScope.PROSE && readOnly
+            if (!allowsMaskedRead) {
+                return GuardDecision.Denied(
+                    reason = StopReason.KEYWORD_GUARD,
+                    detail = GuardDetail(
+                        keywordCategory = scan.categoryKey,
+                        keywordScope = scan.scope.key,
+                        matchedCondition = scan.primaryCondition,
+                        action = ctx.action.key(),
+                    ),
+                )
+            }
         }
-
-        // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
-        if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
 
         return GuardDecision.Allowed
     }
 
     fun isAllowed(ctx: GuardContext): Boolean = decide(ctx) == GuardDecision.Allowed
+
+    /** v0.1.12 — 이 컨텍스트의 키워드 스캔 결과(컨트롤러가 마스킹·진단에 그대로 쓴다). */
+    fun keywordScan(ctx: GuardContext): KeywordScan {
+        val nodes = ctx.keywordNodes.ifEmpty {
+            ctx.nodeTextForKeywordCheck?.takeIf { it.isNotBlank() }
+                ?.let { listOf(KeywordNode(index = 0, text = it)) }
+                ?: emptyList()
+        }
+        return keywordGuard.scan(nodes)
+    }
 
     /**
      * 원점(전경·창) 패키지 판정.
@@ -140,4 +193,16 @@ class AllowlistGuard(
         fun fromJson(jsonText: String, allowlist: Set<String>, launcherPackages: Set<String> = emptySet()): AllowlistGuard =
             AllowlistGuard(BlockedConfigLoader.parse(jsonText).getOrNull(), allowlist, launcherPackages)
     }
+}
+
+/** [GuardedAction] → 요청 메서드 이름(진단 메타데이터용). */
+fun GuardedAction.key(): String = when (this) {
+    GuardedAction.TAP -> "tap"
+    GuardedAction.LONG_PRESS -> "long_press"
+    GuardedAction.SWIPE -> "swipe"
+    GuardedAction.TYPE_TEXT -> "type_text"
+    GuardedAction.KEY -> "key"
+    GuardedAction.OPEN_APP -> "open_app"
+    GuardedAction.SCREENSHOT -> "screenshot"
+    GuardedAction.TREE -> "tree"
 }

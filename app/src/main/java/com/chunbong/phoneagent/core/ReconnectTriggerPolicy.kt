@@ -17,6 +17,12 @@ package com.chunbong.phoneagent.core
  *  · 첫 관측 또는 검증(false→true)이 생겼는데 아직 인증 전이면 → 즉시 재연결(백오프 30초 건너뜀).
  *  · 망 소실(`LOST`) → 아무것도 하지 않는다(다음 AVAILABLE·CAPS 에서 처리).
  *  · 세션 비활성(OFF·STOPPED·화면 꺼짐 대기·잠금 대기) 또는 서비스 사용 불가 → 항상 NONE.
+ *
+ * v0.1.12 — **`onAvailable` 은 언제나 즉시 재연결(백오프 초기화)**:
+ *  · v0.1.9 는 직전 망 키가 있을 때만(previous != null) AVAILABLE 에서 재연결했다 → 망 소실(LOST) 뒤
+ *    previous 가 null 로 비워진 상태에서 망이 돌아오면 AVAILABLE 이 아무것도 하지 않아 백오프(최대 30초)를 기다렸다.
+ *  · 이제 세션이 살아 있으면 직전 키와 무관하게 AVAILABLE → RECONNECT_NOW (ReverseWssClient.doReconnectNow 가
+ *    시도 횟수 attempt=0 으로 지수 백오프를 초기화하고 새 소켓을 연다).
  */
 enum class NetworkChangeEvent { AVAILABLE, CAPABILITIES_CHANGED, LINK_PROPERTIES_CHANGED, LOST }
 
@@ -67,8 +73,8 @@ object ReconnectTriggerPolicy {
         if (!sessionActive || !serviceUsable) return ReconnectAction.NONE
         when (event) {
             NetworkChangeEvent.LOST -> return ReconnectAction.NONE
-            // 기본 네트워크가 새로 바뀜 — 이전 망 위의 소켓은 곧 OS 가 끊는다. 바로 새 소켓을 연다.
-            NetworkChangeEvent.AVAILABLE -> return if (previous != null) ReconnectAction.RECONNECT_NOW else ReconnectAction.NONE
+            // v0.1.12 — 기본 네트워크가 (다시) 사용 가능해짐 → 직전 망 키와 무관하게 즉시 재연결 · 지수 백오프 초기화.
+            NetworkChangeEvent.AVAILABLE -> return ReconnectAction.RECONNECT_NOW
             NetworkChangeEvent.CAPABILITIES_CHANGED,
             NetworkChangeEvent.LINK_PROPERTIES_CHANGED -> Unit
         }

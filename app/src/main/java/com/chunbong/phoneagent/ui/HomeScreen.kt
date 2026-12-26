@@ -54,9 +54,10 @@ import com.chunbong.phoneagent.overlay.island.ActionPhrases
 import com.chunbong.phoneagent.service.AgentAccessibilityService
 import com.chunbong.phoneagent.service.AgentController
 
-fun stateLabel(state: AgentState): String = when (state) {
+fun stateLabel(state: AgentState, standby: Boolean = false): String = when (state) {
     AgentState.OFF -> "꺼짐"
-    AgentState.ARMED -> "대기 (켜짐)"
+    // v0.1.12 — ARMED: 명령 직후 20초 active window 밖이면 「저전력 대기」(화면 유지 해제)
+    AgentState.ARMED -> if (standby) "저전력 대기" else "대기 (켜짐)"
     AgentState.PREVIEW, AgentState.ACTING, AgentState.VERIFYING -> "동작 중"
     AgentState.CONFIRM -> "확인 대기 (CONFIRM)"
     AgentState.ARMED_SCREEN_OFF -> "화면 꺼짐 대기"
@@ -188,7 +189,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold,
                     color = look.inkColor,
                 )
-                Text(text = stateLabel(state), fontSize = 13.sp, color = look.ink2Color)
+                Text(text = stateLabel(state, ui.standby), fontSize = 13.sp, color = look.ink2Color)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -259,7 +260,17 @@ fun HomeScreen(
                     PairingState.AWAITING_VERIFY, PairingState.UNPAIRED -> look.accent4Color
                 },
             )
-            StatusRow("자동 OFF", "${settings.autoOffMinutes}분 무동작", look.inkColor)
+            // v0.1.12 — 저전력 상시 대기: 대기 중에는 화면 유지 0 · WSS 연결/하트비트만 유지.
+            StatusRow(
+                "대기 모드",
+                when {
+                    ui.standby -> "저전력 대기 (화면 유지 꺼짐)"
+                    state == AgentState.ARMED -> "활성 (명령 직후 20초)"
+                    else -> "—"
+                },
+                if (ui.standby) look.upColor else look.inkColor,
+            )
+            StatusRow("자동 OFF", AppSettings.autoOffLabel(settings.autoOffMinutes), look.inkColor)
             StatusRow("허용 앱", "${settings.allowlist.size}개 (기본 0개 = 전부 거부)", look.inkColor)
         }
 

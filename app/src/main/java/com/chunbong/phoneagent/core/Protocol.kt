@@ -21,6 +21,11 @@ data class RpcRequest(
 data class RpcError(
     val code: Int,
     val message: String,
+    /**
+     * v0.1.12 — JSON-RPC 2.0 `error.data`(선택). 키워드 가드 차단 진단 메타데이터만 담는다.
+     * 민감 원문 텍스트는 절대 넣지 않는다 — `keyword_category`·`keyword_scope`·`matched_condition`·`action`.
+     */
+    val data: JsonObject? = null,
 )
 
 @Serializable
@@ -136,8 +141,27 @@ object Protocol {
     fun ok(id: String, result: JsonObject = JsonObject(emptyMap())): RpcResponse =
         RpcResponse(id = id, result = result)
 
-    fun error(id: String, code: Int, message: String): RpcResponse =
-        RpcResponse(id = id, error = RpcError(code, message))
+    fun error(id: String, code: Int, message: String, data: JsonObject? = null): RpcResponse =
+        RpcResponse(id = id, error = RpcError(code, message, data))
+
+    /**
+     * v0.1.12 — 차단 진단 메타데이터를 `error.data` JSON 으로 만든다(원문 텍스트 없음).
+     * 예: `{"reason":"keyword_guard","action":"tree","keyword_category":"payment","keyword_scope":"prose","matched_condition":"keyword_in_prose"}`
+     */
+    fun errorData(reason: StopReason, category: String? = null, scope: String? = null, condition: String? = null, action: String? = null): JsonObject =
+        buildJsonObject {
+            put("reason", JsonPrimitive(reason.key))
+            action?.let { put("action", JsonPrimitive(it)) }
+            category?.let { put("keyword_category", JsonPrimitive(it)) }
+            scope?.let { put("keyword_scope", JsonPrimitive(it)) }
+            condition?.let { put("matched_condition", JsonPrimitive(it)) }
+        }
+
+    /** v0.1.12 — 키워드 가드 차단 응답: `error.message` 는 그대로 `keyword_guard`, `error.data` 에 사유 메타데이터. */
+    fun errorForKeyword(reason: StopReason, id: String, category: String?, scope: String?, condition: String?, action: String?): RpcResponse = when (reason) {
+        StopReason.KEYWORD_GUARD -> error(id, Errors.BLOCKED_SECURITY, reason.key, errorData(reason, category, scope, condition, action))
+        else -> error(id, Errors.BLOCKED_SECURITY, reason.key)
+    }
 
     /** StopReason → JSON-RPC 오류 코드(응답 표준). */
     fun errorFor(reason: StopReason, id: String): RpcResponse = when (reason) {

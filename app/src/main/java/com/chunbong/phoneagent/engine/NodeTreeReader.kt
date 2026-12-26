@@ -3,6 +3,8 @@ package com.chunbong.phoneagent.engine
 import android.view.accessibility.AccessibilityNodeInfo
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.security.KeywordGuard
+import com.chunbong.phoneagent.security.KeywordNode
 
 /**
  * 노드 요약 — 화면 내용은 기본 비저장. 키워드 검사에만 쓰고 로그·아일랜드에 절대 넣지 않는다.
@@ -39,10 +41,26 @@ data class TreeSnapshot(
     fun textForKeywordCheck(): String =
         nodes.joinToString(" ") { "${it.text} ${it.contentDescription} ${it.hint}" }
 
+    /** v0.1.12 — 노드별 문맥 스캔용 입력(인덱스 = `tree` 응답의 `i`). */
+    fun keywordNodes(): List<KeywordNode> = nodes.mapIndexed { i, n ->
+        KeywordNode(
+            index = i,
+            text = n.text,
+            contentDescription = n.contentDescription,
+            hint = n.hint,
+            editable = n.isEditable,
+            password = n.isPassword,
+            clickable = n.clickable,
+        )
+    }
+
     fun hasPasswordField(): Boolean = nodes.any { it.isPassword }
 
-    /** tree 응답용 요약 — 텍스트 대신 번호·클래스·경계만(화면 내용 최소화). */
-    fun toSummaryJson(): String = buildString {
+    /**
+     * tree 응답용 요약 — 텍스트 대신 번호·클래스·경계만(화면 내용 최소화).
+     * v0.1.12 — [redacted] 노드는 `"redacted":"[redacted]"` 표식을 붙인다(키워드 가드 비산문 일치 노드 · 텍스트 자체는 여전히 싣지 않는다).
+     */
+    fun toSummaryJson(redacted: Set<Int> = emptySet()): String = buildString {
         append("[")
         nodes.take(120).forEachIndexed { i, n ->
             if (i > 0) append(",")
@@ -53,6 +71,7 @@ data class TreeSnapshot(
             append(",\"editable\":").append(n.isEditable)
             append(",\"bounds\":[").append(n.bounds.left.toInt()).append(",").append(n.bounds.top.toInt())
                 .append(",").append(n.bounds.right.toInt()).append(",").append(n.bounds.bottom.toInt()).append("]")
+            if (i in redacted) append(",\"redacted\":\"").append(KeywordGuard.REDACTED).append("\"")
             append("}")
         }
         append("]")

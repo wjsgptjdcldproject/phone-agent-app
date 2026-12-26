@@ -23,6 +23,9 @@ import com.chunbong.phoneagent.core.AgentState
 import com.chunbong.phoneagent.core.AgentStateMachine
 import com.chunbong.phoneagent.core.AppSettings
 import com.chunbong.phoneagent.core.AuditLog
+import com.chunbong.phoneagent.core.BootRestorePolicy
+import com.chunbong.phoneagent.core.RedactionPolicy
+import com.chunbong.phoneagent.core.StandbyPolicy
 import com.chunbong.phoneagent.core.ConfirmScreenPolicy
 import com.chunbong.phoneagent.core.ConfirmOperationPolicy
 import com.chunbong.phoneagent.core.ConfirmWatchPolicy
@@ -55,6 +58,7 @@ import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeSnapshot
+import com.chunbong.phoneagent.engine.TreeSnapshot
 import com.chunbong.phoneagent.engine.NodeTarget
 import com.chunbong.phoneagent.engine.PostVerifyPolicy
 import com.chunbong.phoneagent.engine.PreparedAction
@@ -77,6 +81,9 @@ import com.chunbong.phoneagent.security.ApprovalGate
 import com.chunbong.phoneagent.security.GuardContext
 import com.chunbong.phoneagent.security.GuardDecision
 import com.chunbong.phoneagent.security.GuardedAction
+import com.chunbong.phoneagent.security.KeywordScope
+import com.chunbong.phoneagent.security.KeywordScan
+import com.chunbong.phoneagent.security.toGuardJson
 import com.chunbong.phoneagent.security.KeystoreVault
 import com.chunbong.phoneagent.security.KillSwitch
 import com.chunbong.phoneagent.security.RateLimiter
@@ -139,6 +146,13 @@ class AgentController(private val context: Context) {
     /** v0.1.9 A24 — UI(Compose) 가 수집하는 단일 상태 스냅샷. */
     private val _uiState = MutableStateFlow(UiSnapshot())
     val uiState: StateFlow<UiSnapshot> = _uiState
+    /** v0.1.12 — 저전력 상시 대기: 마지막 명령 뒤 active window 만료 시각(SystemClock.uptimeMillis). 0 = 대기. */
+    private var activeUntilMs: Long = 0L
+    private var standbyJob: Job? = null
+    /** v0.1.12 — ON 세션(STOP 창 부착 · FGS · WSS)이 살아 있는가. 화면 꺼짐 대기(ARMED)에서도 유지된다. */
+    private var sessionAlive: Boolean = false
+    /** v0.1.12 — BOOT_COMPLETED 자동 복귀를 접근성 서비스 연결까지 보류 중인가. */
+    private var pendingBootRestore: Boolean = false
     /** v0.1.9 — 접근성 서비스가 마지막으로 끊긴 사유(onUnbind·onDestroy). 연결되면 지운다. */
     @Volatile
     private var lastDisconnectCause: String? = null
@@ -186,11 +200,12 @@ class AgentController(private val context: Context) {
         scope.launch {
             while (isActive) {
                 delay(IDLE_CHECK_INTERVAL_MS)
-                // 설정 「자동 OFF」(5/15/30/60분)를 실제로 적용한다(v0.1.4 후속 — 이전엔 상수 15분만 썼다).
+                // 설정 「자동 OFF」(5/15/30/60분 · v0.1.12 0=항상 대기)를 실제로 적용한다(v0.1.4 후속 — 이전엔 상수 15분만 썼다).
                 if (stateMachine.isIdleTimeoutDue(idleMs = settingsStore.get().autoOffMs)) {
                     stateMachine.onEvent(AgentEvent.IDLE_TIMEOUT)
                     teardownSession()
-                    settingsStore.update { it.copy(agentOn = false) }
+                    // 자동 OFF 로 끝난 세션은 재부팅 자동 복귀 대상이 아니다.
+                    settingsStore.update { it.copy(agentOn = false, resumeAfterBoot = false) }
                     notifyState()
                 }
             }
@@ -230,17 +245,72 @@ class AgentController(private val context: Context) {
             a11yConnected = AgentAccessibilityService.isConnected(),
             pairing = pairingStatus(),
             lastDisconnect = lastDisconnectCause,
+            standby = StandbyPolicy.isStandby(state, SystemClock.uptimeMillis(), activeUntilMs),
         )
     }
 
     /**
-     * v0.1.5 — 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」.
-     * 활성 작동 상태(ON=ARMED · PREVIEW · ACTING · VERIFYING · CONFIRM)에서만 STOP 오버레이 창에
-     * `FLAG_KEEP_SCREEN_ON` 을 켜고, OFF·STOPPED·화면 꺼짐/잠금 대기·서비스 해제 순간에는 즉시 끈다.
+     * 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」.
+     * v0.1.12 — active window(명령 직후 [StandbyPolicy.ACTIVE_WINDOW_MS]) 와 실행 중(PREVIEW~CONFIRM)에만
+     * `FLAG_KEEP_SCREEN_ON` 을 켜고, ARMED 저전력 대기 · OFF · STOPPED · 화면 꺼짐/잠금 대기 · 서비스 해제 순간에는 즉시 끈다.
      */
     private fun applyKeepScreenOn() {
-        val hold = KeepScreenOnPolicy.shouldHold(state, service?.isUsable() ?: false)
+        val hold = KeepScreenOnPolicy.shouldHold(
+            state = state,
+            serviceUsable = service?.isUsable() ?: false,
+            activeWindow = isActiveWindow(),
+        )
         stopWindow?.setKeepScreenOn(hold)
+    }
+
+    // ------------------------------------------------------------ v0.1.12 저전력 상시 대기(Idle Standby ↔ Active)
+    /** 지금 active window 안인가(uptimeMillis 단조 시계). */
+    private fun isActiveWindow(now: Long = SystemClock.uptimeMillis()): Boolean =
+        StandbyPolicy.isActiveWindow(now, activeUntilMs)
+
+    /**
+     * 명령 수신·승인·실행 시작 시 active window 를 [StandbyPolicy.ACTIVE_WINDOW_MS] 만큼 연다.
+     * `status`·`hello`·`stop` 은 깨우지 않는다(조회 폴링으로 화면이 켜지지 않게).
+     * 만료되면 [onActiveWindowExpired] 가 깨어나 화면 유지 플래그를 내리고 저전력 대기로 돌아간다.
+     */
+    private fun touchActiveWindow(now: Long = SystemClock.uptimeMillis()) {
+        if (state != AgentState.ARMED && !state.isRunning && state != AgentState.CONFIRM) return
+        activeUntilMs = StandbyPolicy.activeUntil(now)
+        scheduleStandbyTimer()
+        applyKeepScreenOn()
+        publishUi()
+    }
+
+    private fun scheduleStandbyTimer() {
+        standbyJob?.cancel()
+        standbyJob = null
+        val remain = StandbyPolicy.remainingMs(SystemClock.uptimeMillis(), activeUntilMs)
+        if (remain <= 0L) return
+        standbyJob = scope.launch {
+            delay(remain)
+            onActiveWindowExpired()
+        }
+    }
+
+    /** active window 만료 — 아직 남은 시간이 있으면(명령이 새로 들어왔다) 다시 예약, 아니면 저전력 대기로 복귀. */
+    private fun onActiveWindowExpired() {
+        standbyJob = null
+        val remain = StandbyPolicy.remainingMs(SystemClock.uptimeMillis(), activeUntilMs)
+        if (remain > 0L) {
+            scheduleStandbyTimer()
+            return
+        }
+        activeUntilMs = 0L
+        applyKeepScreenOn()
+        publishUi()
+        notifyState()
+    }
+
+    /** active window 폐기(세션 종료·화면 꺼짐·STOP 등). */
+    private fun clearActiveWindow() {
+        standbyJob?.cancel()
+        standbyJob = null
+        activeUntilMs = 0L
     }
 
     // ------------------------------------------------------------ 수명·연결
@@ -270,6 +340,9 @@ class AgentController(private val context: Context) {
         )
         // 서비스가 새로 연결되면 상태는 OFF 로 시작(폰 ON 스위치를 눌러야 재무장).
         notifyState()
+        // v0.1.12 — BOOT_COMPLETED · 프로세스 재시작 뒤: 사용자가 ON 으로 켜 둔 의도(resumeAfterBoot)가
+        //  남아 있으면 서비스가 연결된 지금 저전력 대기로 자동 복귀한다(잠금·생체인증은 절대 우회 안 함).
+        runCatching { autoRestoreIfWanted() }.onFailure { Log.w(TAG, "autoRestoreIfWanted failed", it) }
     }
 
     fun onAccessibilityDisconnected(reason: String = "onUnbind") {
@@ -325,7 +398,8 @@ class AgentController(private val context: Context) {
             SessionEndPolicy.invalidateInFlight(killSwitch)
             stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
             teardownSession()
-            settingsStore.update { it.copy(agentOn = false) }
+            // v0.1.12 — 사용자가 OFF 로 끈 것이다: 재부팅 자동 복귀 의도도 지운다(절대 스스로 다시 켜지 않음).
+            settingsStore.update { it.copy(agentOn = false, resumeAfterBoot = false) }
             lastTurnOnError = null
             notifyState()
             return true
@@ -337,7 +411,8 @@ class AgentController(private val context: Context) {
         if (settings.pinnedSha256.isEmpty()) return false
         killSwitch.rearm(onPhoneSwitch = true)
         stateMachine.onEvent(AgentEvent.PHONE_TURN_ON)
-        settingsStore.update { it.copy(agentOn = true) }
+        // v0.1.12 — 사용자가 ON 스위치를 켜 둔 의도(resumeAfterBoot)를 저장한다 — 재부팅·프로세스 재시작 뒤 저전력 대기로 복귀.
+        settingsStore.update { it.copy(agentOn = true, resumeAfterBoot = true) }
         stateMachine.markActivity()
         if (state == AgentState.ARMED && !resumeSession(svc)) {
             // v0.1.7 A02 · v0.1.8 A16 — STOP 창 부착·FGS 접수 실패: ON 롤백 + 오류 표시(resumeSession 이 문구를 넣는다).
@@ -356,7 +431,8 @@ class AgentController(private val context: Context) {
         SessionEndPolicy.invalidateInFlight(killSwitch)
         stateMachine.onEvent(AgentEvent.PHONE_TURN_OFF)
         teardownSession()
-        settingsStore.update { it.copy(agentOn = false) }
+        // 시작 실패 — ON 의도도 지운다(다음 재부팅에 실패한 세션을 반복 재시도하지 않는다).
+        settingsStore.update { it.copy(agentOn = false, resumeAfterBoot = false) }
         notifyState()
     }
 
@@ -384,6 +460,7 @@ class AgentController(private val context: Context) {
             lastTurnOnError = ForegroundStartPolicy.FGS_FAILED_MESSAGE
             return false
         }
+        sessionAlive = true
         armForegroundStartWatch()
         return true
     }
@@ -437,6 +514,8 @@ class AgentController(private val context: Context) {
 
     private fun teardownSession() {
         cancelIslandPreview()
+        clearActiveWindow()
+        sessionAlive = false
         // v0.1.8 A12 — 승인 대기 작업은 취소로 확정한다(연결을 끊기 전에 최종 응답을 먼저 보낸다).
         finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
         cancelForegroundStartWatch()
@@ -662,6 +741,8 @@ class AgentController(private val context: Context) {
         cancelConfirmWatch()
         cancelForegroundStartWatch()
         fgsPromoted = false
+        clearActiveWindow()
+        sessionAlive = false
         glass?.hide()
         stopWindow?.hide()
         disconnectWss()
@@ -675,7 +756,8 @@ class AgentController(private val context: Context) {
             // 서비스 해제 경로 — 새 창 addView 금지, 남은 창만 안전 제거
             island?.hideImmediately()
         }
-        settingsStore.update { it.copy(agentOn = false) }
+        // v0.1.12 — STOP 으로 꺼진 세션은 재부팅 자동 복귀 대상이 아니다.
+        settingsStore.update { it.copy(agentOn = false, resumeAfterBoot = false) }
         notifyState()
     }
 
@@ -745,6 +827,16 @@ class AgentController(private val context: Context) {
         // v0.1.7 A01 — 화면 꺼짐도 진행 중 동작을 즉시 무효화한다(재검사 도중 캡처 콜백이 돌아와도 실행 0).
         cancelIslandPreview()
         SessionEndPolicy.abortInFlight(killSwitch)
+        // v0.1.12 — 저전력 상시 대기: ARMED(대기) 중 화면이 저절로 꺼짐 → 세션(STOP 창·FGS·WSS)을 그대로 두고
+        //  화면 유지 플래그만 내린다. 명령은 [handleRequest] 의 isInteractive() 검사로 4006 screen_off 거부 ·
+        //  잠금·생체인증은 열지 않는다(화면이 다시 켜질 때 잠금이면 PAUSED_LOCKED 로 세션을 정리한다).
+        if (StandbyPolicy.keepsSessionOnScreenOff(state)) {
+            clearActiveWindow()
+            applyKeepScreenOn()
+            publishUi()
+            Log.i(TAG, "screen off — ARMED 저전력 대기 유지(STOP 창·FGS·WSS 유지, state=$state sessionAlive=$sessionAlive)")
+            return
+        }
         stateMachine.onEvent(AgentEvent.SCREEN_OFF)
         approvalGate.invalidate()
         pendingConfirmAction = null
@@ -753,6 +845,8 @@ class AgentController(private val context: Context) {
         cancelConfirmWatch()
         cancelForegroundStartWatch()
         fgsPromoted = false
+        clearActiveWindow()
+        sessionAlive = false
         glass?.hide()
         island?.hideImmediately()
         stopWindow?.hide()
@@ -770,10 +864,14 @@ class AgentController(private val context: Context) {
                 // v0.1.7 A01 — 잠금 전이도 진행 중 동작을 무효화.
                 SessionEndPolicy.abortInFlight(killSwitch)
                 stateMachine.onEvent(AgentEvent.LOCKED)
+                // v0.1.12 — 저전력 대기에서 세션을 유지한 채 잠금화면을 만났다: 잠금은 즉시 세션 종료(잠금 우회 0).
+                if (state == AgentState.PAUSED_LOCKED && sessionAlive) suspendSessionForLock()
             }
-            ScreenOnPolicy.Action.RESUME -> if (!resumeSession()) {
-                // v0.1.7 A02 · v0.1.8 A16 — STOP 창 부착·FGS 접수 실패: ON 롤백 + 오류 표시.
-                abortSessionToOff()
+            ScreenOnPolicy.Action.RESUME -> if (!sessionAlive) {
+                if (!resumeSession()) {
+                    // v0.1.7 A02 · v0.1.8 A16 — STOP 창 부착·FGS 접수 실패: ON 롤백 + 오류 표시.
+                    abortSessionToOff()
+                }
             }
             ScreenOnPolicy.Action.NONE -> Unit
         }
@@ -785,12 +883,84 @@ class AgentController(private val context: Context) {
         val before = state
         stateMachine.onEvent(AgentEvent.UNLOCKED)
         // v0.1.7 A08 — 잠금 대기 → ARMED 로 올라온 그 한 번에만 세션을 재개한다(중복 재연결 0).
-        if (UserPresentPolicy.shouldResume(before, state) && service != null) {
+        if (UserPresentPolicy.shouldResume(before, state) && service != null && !sessionAlive) {
             if (!resumeSession()) {
                 abortSessionToOff()
             }
         }
         notifyState()
+    }
+
+    /**
+     * v0.1.12 — 저전력 대기 중 화면이 켜지며 잠금화면을 만났을 때: 세션(STOP 창·WSS)을 정리한다.
+     * 잠금 상태는 절대 우회하지 않는다 — 잠금 해제(USER_PRESENT)가 오면 onUserPresent 가 다시 연다.
+     */
+    private fun suspendSessionForLock() {
+        cancelIslandPreview()
+        clearActiveWindow()
+        glass?.hide()
+        island?.hideImmediately()
+        stopWindow?.hide()
+        disconnectWss()
+        sessionAlive = false
+        Log.i(TAG, "lock screen — 잠금 대기로 세션 정리(PAUSED_LOCKED)")
+    }
+
+    // ------------------------------------------------------------ v0.1.12 재부팅 자동 복귀(BOOT_COMPLETED)
+    /**
+     * v0.1.12 — `BootReceiver` 가 BOOT_COMPLETED 에서 호출한다.
+     *  · 사용자가 ON 으로 켜 둔 의도(resumeAfterBoot=true) · 페어링 자격 · 상태 OFF 일 때만 복귀한다.
+     *  · 접근성 서비스가 아직 안 붙었으면 [pendingBootRestore] 로 보관하고 [onAccessibilityConnected] 에서 이어 간다.
+     *  · 잠금/생체인증은 절대 우회하지 않는다: 잠금화면이면 PAUSED_LOCKED 로 두고 잠금 해제 전까지 세션을 열지 않는다.
+     */
+    fun onBootCompleted(): Boolean {
+        val s = settingsStore.get()
+        if (!BootRestorePolicy.shouldRestore(s.resumeAfterBoot, isPaired(), state)) {
+            pendingBootRestore = false
+            return false
+        }
+        val svc = service
+        if (svc == null || !svc.isUsable()) {
+            pendingBootRestore = true
+            Log.i(TAG, "boot restore deferred — accessibility service not connected yet")
+            return false
+        }
+        pendingBootRestore = false
+        return restoreStandbySession(svc)
+    }
+
+    /** 서비스 재연결 시점에 자동 복귀 조건을 다시 본다(BOOT_COMPLETED 보류분 포함). */
+    private fun autoRestoreIfWanted(): Boolean {
+        val s = settingsStore.get()
+        if (!BootRestorePolicy.shouldRestore(s.resumeAfterBoot, isPaired(), state)) return false
+        val svc = service ?: return false
+        if (!svc.isUsable()) return false
+        pendingBootRestore = false
+        return restoreStandbySession(svc)
+    }
+
+    /**
+     * v0.1.12 — 저전력 대기 복귀: 폰 ON 스위치와 같은 재무장 경로(PHONE_TURN_ON) 후,
+     * 잠금·화면 꺼짐이 아닐 때만 세션(STOP 창·FGS·WSS)을 연다. 복귀 직후는 active window 없음 = 저전력 대기.
+     */
+    private fun restoreStandbySession(svc: AgentAccessibilityService): Boolean {
+        killSwitch.rearm(onPhoneSwitch = true)
+        stateMachine.onEvent(BootRestorePolicy.RESTORE_EVENT)
+        settingsStore.update { it.copy(agentOn = true, resumeAfterBoot = true) }
+        stateMachine.markActivity()
+        // 실제 기기 상태와 상태기계를 맞춘다 — 잠금이면 PAUSED_LOCKED, 화면 꺼짐이면 ARMED_SCREEN_OFF 로 두고 세션은 열지 않는다.
+        if (isKeyguardLocked()) stateMachine.onEvent(AgentEvent.LOCKED)
+        if (!isInteractive()) stateMachine.onEvent(AgentEvent.SCREEN_OFF)
+        clearActiveWindow()
+        if (BootRestorePolicy.mayResumeSession(state) && !sessionAlive) {
+            if (!resumeSession(svc)) {
+                abortSessionToOff()
+                return false
+            }
+        }
+        Log.i(TAG, "boot restore → state=$state (저전력 대기 복귀, 잠금 우회 0)")
+        notifyState()
+        return true
     }
 
     // ------------------------------------------------------------ 페어링·설정·테마
@@ -983,6 +1153,8 @@ class AgentController(private val context: Context) {
         }
         stateMachine.onEvent(AgentEvent.CONFIRM_RESOLVED)
         island?.finishConfirm()
+        // v0.1.12 — 승인 직후 실행이 active window 안에서 이어지게 깨운다.
+        touchActiveWindow()
         val action = pendingConfirmAction
         pendingConfirmAction = null
         // v0.1.8 A12 — 작업을 꺼낸다. 최종 결과는 operation_id 응답(state=executed 또는 거부·취소·만료 상태)으로 보낸다.
@@ -1128,6 +1300,8 @@ class AgentController(private val context: Context) {
         }
         // 응답은 요청이 온 세대의 연결로만 — 세대가 바뀌었으면 버린다(결과 불명).
         reply(epoch, response)
+        // v0.1.12 — 명령이 끝난 시각으로 active window 를 다시 연다(완료 후 무조작 시간이 지나면 저전력 대기로 복귀).
+        if (StandbyPolicy.shouldWake(request.method)) touchActiveWindow()
     }
 
     /**
@@ -1174,6 +1348,10 @@ class AgentController(private val context: Context) {
         if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
         if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
 
+        // v0.1.12 — 실제 명령이 실행되는 순간 Active 로 전환(화면 유지 · 오버레이 활성).
+        //  status·hello·stop 은 깨우지 않는다(StandbyPolicy.NON_WAKING_METHODS).
+        if (StandbyPolicy.shouldWake(req.method)) touchActiveWindow()
+
         // v0.1.6 PA-6 — tree·screenshot 조회도 관찰 활동으로 집계(관찰 중 자동 OFF 방지).
         if (ObservationActivity.countsAsActivity(req.method)) stateMachine.markActivity()
         return dispatchCommand(req, svc, confirmed = false, epoch = epoch)
@@ -1185,17 +1363,23 @@ class AgentController(private val context: Context) {
         val method = req.method
         return when (req.method) {
             "tree" -> {
-                val ctx = collectContext(svc, GuardedAction.TREE)
+                // v0.1.12 — 같은 스냅샷으로 검사·마스킹한다(선택 뒤 화면이 바뀌는 틈 0).
+                svc.refreshWindows()
+                val tree = svc.treeReader.read(svc.rootInActiveWindow)
+                val ctx = collectContext(svc, GuardedAction.TREE, tree = tree)
                 when (val decision = guard().decide(ctx)) {
-                    is GuardDecision.Denied -> Protocol.errorFor(decision.reason, id)
+                    is GuardDecision.Denied -> deniedResponse(id, decision)
                     GuardDecision.Allowed -> {
-                        val tree = svc.treeReader.read(svc.rootInActiveWindow)
+                        val scan = guard().keywordScan(ctx)
+                        // PROSE 일치만 있는 일반 앱 화면 — 일치 노드에만 [redacted] 표식(텍스트 자체는 여전히 싣지 않는다).
+                        val redacted = if (scan.scope == KeywordScope.PROSE) scan.maskedNodeIndices.toSet() else emptySet()
                         val result = buildJsonObject {
                             put("ok", JsonPrimitive(true))
                             put("verified", JsonPrimitive(true))
                             put("evidence", JsonPrimitive("tree"))
-                            put("nodes", JsonPrimitive(tree.toSummaryJson()))
+                            put("nodes", JsonPrimitive(tree.toSummaryJson(redacted)))
                             put("truncated", JsonPrimitive(tree.truncated))
+                            if (redacted.isNotEmpty()) put("keyword_guard", scan.toGuardJson(method))
                         }
                         Protocol.ok(id, result)
                     }
@@ -1205,23 +1389,46 @@ class AgentController(private val context: Context) {
             "screenshot" -> {
                 val settings = settingsStore.get()
                 if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
-                val ctx = collectContext(svc, GuardedAction.SCREENSHOT)
+                svc.refreshWindows()
+                val shotTree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+                val ctx = collectContext(svc, GuardedAction.SCREENSHOT, tree = shotTree)
                 when (val decision = guard().decide(ctx)) {
-                    is GuardDecision.Denied -> Protocol.errorFor(decision.reason, id)
+                    is GuardDecision.Denied -> deniedResponse(id, decision)
                     GuardDecision.Allowed -> {
                         val bmp = svc.screenshotter?.captureOnce()
                         if (bmp == null) {
                             Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
                         } else {
-                            val b64 = encodeJpeg(bmp)
-                            val result = buildJsonObject {
-                                put("ok", JsonPrimitive(true))
-                                put("verified", JsonPrimitive(true))
-                                put("evidence", JsonPrimitive("screenshot"))
-                                put("mime", JsonPrimitive("image/jpeg"))
-                                put("data", JsonPrimitive(b64))
+                            // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
+                            svc.refreshWindows()
+                            val afterTree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+                            val afterCtx = collectContext(svc, GuardedAction.SCREENSHOT, tree = afterTree)
+                            val afterDecision = guard().decide(afterCtx)
+                            if (afterDecision is GuardDecision.Denied) {
+                                bmp.recycle()
+                                return deniedResponse(id, afterDecision)
                             }
-                            Protocol.ok(id, result)
+                            val scan = guard().keywordScan(afterCtx)
+                            val prose = scan.scope == KeywordScope.PROSE
+                            // v0.1.12 — PROSE 일치 노드 영역을 비트맵에서 검게 덮는다. 덮지 못하면 캡처를 내보내지 않는다(fail-closed).
+                            val maskedRegions = if (prose) redactScreenshot(bmp, afterTree, scan, svc) else 0
+                            if (prose && maskedRegions <= 0) {
+                                bmp.recycle()
+                                Protocol.errorForKeyword(
+                                    StopReason.KEYWORD_GUARD, id, scan.categoryKey, scan.scope.key, "redaction_unavailable", method,
+                                )
+                            } else {
+                                val b64 = encodeJpeg(bmp)
+                                val result = buildJsonObject {
+                                    put("ok", JsonPrimitive(true))
+                                    put("verified", JsonPrimitive(true))
+                                    put("evidence", JsonPrimitive("screenshot"))
+                                    put("mime", JsonPrimitive("image/jpeg"))
+                                    put("data", JsonPrimitive(b64))
+                                    if (prose) put("keyword_guard", scan.toGuardJson(method, maskedRegions))
+                                }
+                                Protocol.ok(id, result)
+                            }
                         }
                     }
                 }
@@ -1378,7 +1585,7 @@ class AgentController(private val context: Context) {
             val reason = decision.reason
             val phase = if (reason in setOf(StopReason.KEYWORD_GUARD, StopReason.PASSWORD_FIELD, StopReason.CAPTURE_SECURE, StopReason.BLOCKED_APP, StopReason.HARD_BLOCKED)) ActionPhase.BLOCKED_SECURITY else ActionPhase.NOT_ALLOWED
             onActionEvent(ActionEvent(phase, prepared.kind, prepared.appLabel, prepared.targetPackage, 0L, reason, id))
-            return Protocol.errorFor(reason, id)
+            return deniedResponse(id, decision)
         }
         if (!rateLimiter.tryAcquire()) return Protocol.errorFor(StopReason.RATE_LIMITED, id)
 
@@ -1424,6 +1631,8 @@ class AgentController(private val context: Context) {
         val svc = service ?: return null
         val exec = executor ?: return null
         if (state != AgentState.ARMED) return null
+        // v0.1.12 — 실행 시작 시 active window 연장(화면 유지 · 오버레이 활성).
+        touchActiveWindow()
         stateMachine.onEvent(AgentEvent.COMMAND_ACCEPTED)
         stateMachine.markActivity()
         notifyState()
@@ -1604,30 +1813,63 @@ class AgentController(private val context: Context) {
         )
     }
 
+    private fun deniedResponse(id: String, decision: GuardDecision.Denied): RpcResponse {
+        val det = decision.detail
+        return if (decision.reason == StopReason.KEYWORD_GUARD && det != null) {
+            Protocol.errorForKeyword(decision.reason, id, det.keywordCategory, det.keywordScope, det.matchedCondition, det.action)
+        } else {
+            Protocol.errorFor(decision.reason, id)
+        }
+    }
+
+    /**
+     * v0.1.12 — PROSE 키워드 일치 노드 영역을 비트맵에서 검게 덮는다(반환 = 덮은 사각형 수).
+     *  · 노드 경계는 `tree` 인덱스와 같다 · 축소 비율·여유 계산은 [RedactionPolicy].
+     *  · 비트맵이 변경 불가이거나 기하를 모르면 0 → 호출자가 캡처를 내보내지 않는다(fail-closed).
+     */
+    private fun redactScreenshot(bmp: Bitmap, tree: TreeSnapshot?, scan: KeywordScan, svc: AgentAccessibilityService): Int {
+        if (tree == null || !bmp.isMutable) return 0
+        val g = svc.lastGeometry ?: return 0
+        val bounds = scan.maskedNodeIndices.mapNotNull { idx -> tree.nodes.getOrNull(idx)?.bounds }
+        val boxes = RedactionPolicy.toBitmapBoxes(bounds, g.screenW, g.screenH, bmp.width, bmp.height, g.density)
+        if (boxes.isEmpty()) return 0
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint().apply {
+            color = android.graphics.Color.BLACK
+            style = android.graphics.Paint.Style.FILL
+        }
+        for (b in boxes) {
+            canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), paint)
+        }
+        return boxes.size
+    }
+
     private fun collectContext(
         svc: AgentAccessibilityService,
         action: GuardedAction,
         openAppTarget: String? = null,
         tapX: Int? = null,
         tapY: Int? = null,
+        tree: TreeSnapshot? = null,
     ): GuardContext {
         svc.refreshWindows()
-        val tree = runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
-        val tapTargetText = if (tree != null && tapX != null && tapY != null)
-            TargetIdentityPolicy.labelAt(tree.nodes, tapX, tapY)?.takeIf { it.isNotBlank() } else null
+        val tr = tree ?: runCatching { svc.treeReader.read(svc.rootInActiveWindow) }.getOrNull()
+        val tapTargetText = if (tr != null && tapX != null && tapY != null)
+            TargetIdentityPolicy.labelAt(tr.nodes, tapX, tapY)?.takeIf { it.isNotBlank() } else null
         return GuardContext(
             action = action,
             foregroundPackage = svc.foregroundPackage,
             appWindowPackages = svc.appWindowPackages,
-            targetNodePackages = tree?.packageChain ?: emptyList(),
+            targetNodePackages = tr?.packageChain ?: emptyList(),
             openAppTargetPackage = openAppTarget,
             isKeyguard = isKeyguardLocked(),
             screenInteractive = isInteractive(),
             confirmActive = approvalGate.isPending(),
             rateLimited = false,
-            nodeTextForKeywordCheck = tree?.textForKeywordCheck(),
+            nodeTextForKeywordCheck = tr?.textForKeywordCheck(),
             tapTargetText = tapTargetText,
-            passwordField = tree?.hasPasswordField() ?: false,
+            passwordField = tr?.hasPasswordField() ?: false,
+            keywordNodes = tr?.keywordNodes() ?: emptyList(),
         )
     }
 
@@ -1681,6 +1923,12 @@ class AgentController(private val context: Context) {
             put("blocked_count", JsonPrimitive(blocked?.packages?.size ?: 0))
             put("hard_blocked_count", JsonPrimitive(blocked?.systemHardBlock?.size ?: 0))
             put("keyword_count", JsonPrimitive(blocked?.sensitiveKeywords?.size ?: 0))
+            // v0.1.12 — 저전력 상시 대기 상태 · 화면 유지 플래그 실제 적용 여부 · active window 길이.
+            val now = SystemClock.uptimeMillis()
+            put("standby", JsonPrimitive(if (StandbyPolicy.isStandby(state, now, activeUntilMs)) "idle" else "active"))
+            put("keep_screen_on", JsonPrimitive(stopWindow?.isKeepScreenOnHeld == true))
+            put("active_window_ms", JsonPrimitive(StandbyPolicy.ACTIVE_WINDOW_MS))
+            put("active_window_remaining_ms", JsonPrimitive(StandbyPolicy.remainingMs(now, activeUntilMs)))
         }
     }
 

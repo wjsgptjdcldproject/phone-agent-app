@@ -265,6 +265,8 @@ class StopWindowController(
 
     val isShowing: Boolean get() = attached
 
+    /** v0.1.12 — STOP 창에 `FLAG_KEEP_SCREEN_ON` 이 실제로 적용돼 있는가(진단·저전력 대기 확인용). */
+    val isKeepScreenOnHeld: Boolean get() = attached && keepScreenTracker.applied
     /**
      * v0.1.7 A02 — 부착 결과를 돌려준다.
      * @return 실제로 창이 붙어 있는가. addView 실패·기하 없음·서비스 해제 중이면 false → 호출자가 ON 을 롤백한다.

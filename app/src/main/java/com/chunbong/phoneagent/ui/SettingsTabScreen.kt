@@ -97,11 +97,12 @@ fun SettingsTabScreen(
                 ToggleRow("소리·진동", settings.soundAndVibration) { save(settings.copy(soundAndVibration = it)) }
                 ToggleRow("요청 시 1회성 스크린샷 허용 (캡처 후 즉시 폐기)", settings.oneShotScreenshotAllowed) { save(settings.copy(oneShotScreenshotAllowed = it)) }
                 ToggleRow("감사 로그 기록 (명령 ID·결과만)", settings.auditLogEnabled) { save(settings.copy(auditLogEnabled = it)) }
-                Text("자동 OFF (무동작)", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
+                Text("자동 OFF (무동작) · v0.1.12 「항상」 = 저전력 상시 대기", fontSize = 13.sp, color = LocalAurora.current.ink2Color)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppSettings.AUTO_OFF_CHOICES.forEach { min ->
-                        if (settings.autoOffMinutes == min) Button(onClick = {}) { Text("${min}분") }
-                        else OutlinedButton(onClick = { save(settings.copy(autoOffMinutes = min)) }) { Text("${min}분") }
+                        val label = if (min <= 0) "항상" else "${min}분"
+                        if (settings.autoOffMinutes == min) Button(onClick = {}) { Text(label) }
+                        else OutlinedButton(onClick = { save(settings.copy(autoOffMinutes = min)) }) { Text(label) }
                     }
                 }
             }

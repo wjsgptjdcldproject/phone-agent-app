@@ -1,9 +1,26 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.1.11 (STOP 우측 상단 엣지 숨김형 핸들)
+# 폰-에이전트-앱 (Phone Agent) — v0.1.12 (저전력 상시 대기 + keyword_guard 과차단 개선)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.1.12 (2026-12-26) — 저전력 상시 대기(Idle Standby ↔ Active) + keyword_guard 과차단 개선 (versionCode 13)
+
+혜성 님 지시(`2026-12-26 14:34 KST` · "내가 명령하면 네가 언제든 접속을 했으면 좋겠어, 내 폰에.")와 당근 채팅 목록 실측(`4005 keyword_guard` 과차단 · `work/sm-s928n-v0110-qa-2026-12-26/REPORT.md`)을 반영했다. 상세: `docs/TESTING.md` v0.1.12 절 · 보고서: `work/phone-agent-v0112-release-2026-12-26/REPORT.md`.
+
+- **저전력 상시 대기(`core/StandbyPolicy.kt`)** — 명령이 없는 ARMED 대기에서는 `FLAG_KEEP_SCREEN_ON` 해제 · 지속 폴링 0 — WSS 연결/30초 heartbeat 만 유지한다. 실제 명령(`tree`·`screenshot`·`tap`·`tap_node`·`open_app` 등)이 들어온 순간부터 **20초(`ACTIVE_WINDOW_MS`)** 만 Active(화면 유지 · 오버레이 활성) → 완료 후 무조작이면 다시 저전력 대기. `status`·`hello`·`stop` 은 깨우지 않는다.
+- **화면 꺼짐 대기 유지** — ARMED 대기 중 화면이 저절로 꺼지면 세션(STOP 핸들 창 · FGS · WSS)을 그대로 두고 화면 유지 플래그만 내린다. 명령은 `4006 screen_off` 로 거부 · 화면이 다시 켜질 때 잠금화면이면 `PAUSED_LOCKED` 로 세션을 정리한다(잠금·생체인증 우회 0). 동작·승인 중 화면 꺼짐은 기존대로 중단(`ARMED_SCREEN_OFF` · 연결 종료).
+- **`onAvailable` 즉시 재연결(`core/ReconnectTriggerPolicy.kt`)** — `ConnectivityManager.NetworkCallback.onAvailable` 이 오면 직전 망 키와 무관하게(망 소실 뒤 포함) `reconnectNow()` — 지수 백오프 `attempt=0` 초기화 후 새 소켓.
+- **재부팅 자동 복귀(`core/BootRestorePolicy.kt` · `service/BootReceiver.kt`)** — `BOOT_COMPLETED` 에서 사용자가 ON 스위치로 켜 둔 의도(`AppSettings.resumeAfterBoot`)가 있고 페어링 자격 · 상태 OFF 일 때만 `PHONE_TURN_ON` 경로로 저전력 대기 복귀. OFF·STOP·자동 OFF 로 끈 경우 복귀 0 · 잠금화면이면 `PAUSED_LOCKED` 로 두고 잠금 해제 전에는 세션을 열지 않는다 · 접근성 서비스가 늦게 붙으면 연결 시점에 복귀. 새 권한은 `RECEIVE_BOOT_COMPLETED` 하나.
+- **자동 OFF 「항상」** — `autoOffMinutes = 0` 이면 자동 OFF 없음(저전력 상시 대기). 기본값은 15분 유지. 홈에 「대기 모드(저전력 대기 / 활성)」 표시 · `status` 에 `standby`·`keep_screen_on`·`active_window_ms`·`active_window_remaining_ms` 추가.
+- **`keyword_guard` 과차단 개선(`security/KeywordGuard.kt` · `AllowlistGuard.kt` · `core/RedactionPolicy.kt`)** — 키워드 일치를 노드 문맥으로 나눈다.
+  - **PROSE**(허용된 일반 앱의 편집 불가·비액션 산문 안에서만 일치 — 채팅 목록 미리보기 등) → **읽기 전용 `tree`·`screenshot` 만 허용 + 마스킹** (`tree`: 일치 노드에 `"redacted":"[redacted]"` 표식 · `screenshot`: 일치 노드 영역을 비트맵에서 검게 덮음 · 덮지 못하면 내보내지 않음). `tap`·`long_press`·`swipe`·`type_text`·`key`·`open_app` 은 계속 `4005 keyword_guard` 차단.
+  - **ACTIONABLE**(편집 필드 · 힌트 · 클릭 가능한 짧은 액션 라벨「송금」「결제하기」· 카테고리 미분류) → 읽기 포함 전부 `4005 keyword_guard`(fail-closed).
+  - 민감 앱 패키지(차단 42 · 하드 차단 8)는 패키지 단계에서 먼저 거부(`BLOCKED_APP`/`HARD_BLOCKED`) · 허용 목록 밖은 `NOT_ALLOWLISTED` · `isPassword` 필드는 `PASSWORD_FIELD` 유지.
+  - 차단 응답 `error.data` 에 원문 없이 진단 메타데이터: `reason`·`action`·`keyword_category`(payment · transfer · card · account · certificate · auth · password · identity · other · mixed)·`keyword_scope`(prose · actionable)·`matched_condition`.
+- 검증: **377 Kotlin + 53 브리지 + 28 실행기** 테스트 PASS (신규 35 — `StandbyPolicyTest`·`BootRestorePolicyTest`·`RedactionPolicyTest`·`KeywordGuardV012Test`·`TreeSummaryRedactionTest`·`ProtocolKeywordDataTest`) · lintDebug Error 0 / Warning 78 · validators OK.
+- **릴리스**: 커밋 `(코드 커밋)` · 태그 `v0.1.12` · 빌드·배포 결과는 릴리스 후 갱신.
 
 ## v0.1.11 (2026-12-26) — STOP 우측 상단 엣지 숨김형 핸들 (versionCode 12)
 

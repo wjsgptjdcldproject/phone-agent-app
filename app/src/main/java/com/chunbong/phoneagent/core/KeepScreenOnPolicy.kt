@@ -3,10 +3,13 @@ package com.chunbong.phoneagent.core
 import android.view.WindowManager
 
 /**
- * v0.1.5 — 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」 정책(순수 로직 · 단위 테스트 대상).
+ * 「에이전트가 백그라운드에서 작동할 때 화면이 꺼지지 않게」 정책(순수 로직 · 단위 테스트 대상).
  *
- * 원칙:
- *  · **활성 작동 중에만** 화면 켜짐 유지 — ON(ARMED · 「대기 (켜짐)」) · PREVIEW · ACTING · VERIFYING · CONFIRM.
+ * 원칙 (v0.1.12 — 저전력 상시 대기):
+ *  · **실제 실행 중에만** 화면 켜짐 유지 — PREVIEW · ACTING · VERIFYING · CONFIRM.
+ *  · ARMED(대기)는 **명령 직후 active window([StandbyPolicy.ACTIVE_WINDOW_MS]) 안에서만** 유지한다.
+ *    명령이 없거나 무조작 시간이 지나면 저전력 대기 — `FLAG_KEEP_SCREEN_ON` 해제(화면이 시스템 타임아웃대로 꺼진다).
+ *    (v0.1.5~v0.1.11 은 ARMED 내내 유지해 「대기」 중에도 화면이 계속 켜져 있었다)
  *  · OFF · STOPPED · 화면 꺼짐 대기(ARMED_SCREEN_OFF) · 잠금 대기(PAUSED_LOCKED) ·
  *    접근성 서비스 해제(onUnbind/onDestroy — `serviceUsable=false`)에서는 **즉시 해제**해 대기 중 배터리 소모가 없게 한다.
  *  · 구현은 STOP 오버레이 창(`TYPE_ACCESSIBILITY_OVERLAY`)의 `LayoutParams.flags` 에
@@ -18,11 +21,15 @@ object KeepScreenOnPolicy {
     /** `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` (0x00000080) — 컴파일 타임 상수라 단위 테스트에서도 그대로 쓴다. */
     const val FLAG_KEEP_SCREEN_ON: Int = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 
-    /** 이 상태에서 화면을 붙잡아야 하는가. [serviceUsable] 이 false(해제 중·미연결)면 무조건 false. */
-    fun shouldHold(state: AgentState, serviceUsable: Boolean = true): Boolean {
+    /**
+     * 이 상태에서 화면을 붙잡아야 하는가. [serviceUsable] 이 false(해제 중·미연결)면 무조건 false.
+     * @param activeWindow v0.1.12 — ARMED 대기 중 명령 직후 active window 안인가([StandbyPolicy]).
+     *   ARMED 라도 active window 밖(저전력 대기)이면 false.
+     */
+    fun shouldHold(state: AgentState, serviceUsable: Boolean = true, activeWindow: Boolean = false): Boolean {
         if (!serviceUsable) return false
         return when (state) {
-            AgentState.ARMED,
+            AgentState.ARMED -> activeWindow
             AgentState.PREVIEW,
             AgentState.ACTING,
             AgentState.VERIFYING,
@@ -36,8 +43,8 @@ object KeepScreenOnPolicy {
     }
 
     /** 현재 적용된 유지 여부와 원하는 값이 다를 때만 실제로 플래그를 바꾼다(불필요한 updateViewLayout 0). */
-    fun shouldChange(currentlyHeld: Boolean, state: AgentState, serviceUsable: Boolean = true): Boolean =
-        currentlyHeld != shouldHold(state, serviceUsable)
+    fun shouldChange(currentlyHeld: Boolean, state: AgentState, serviceUsable: Boolean = true, activeWindow: Boolean = false): Boolean =
+        currentlyHeld != shouldHold(state, serviceUsable, activeWindow)
 
     /** `LayoutParams.flags` 에 `FLAG_KEEP_SCREEN_ON` 을 켜거나 끈 새 flags 값. */
     fun withFlag(flags: Int, hold: Boolean): Int =

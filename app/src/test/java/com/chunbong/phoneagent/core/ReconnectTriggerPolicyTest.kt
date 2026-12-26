@@ -69,12 +69,17 @@ class ReconnectTriggerPolicyTest {
     }
 
     @Test
-    fun availableReconnectsOnlyWhenADefaultNetworkWasAlreadyKnown() {
-        // 앱 시작 때 오는 첫 AVAILABLE(직전 망 없음) → 아무것도 안 함(caps 가 이어 온다)
-        assertEquals(ReconnectAction.NONE, decide(NetworkChangeEvent.AVAILABLE, previous = null, current = null))
-        // 기본 네트워크가 새로 바뀜(직전 망 있음) → 즉시 재연결
+    fun v012AvailableAlwaysReconnectsImmediatelyEvenAfterLost() {
+        // v0.1.12 — onAvailable 는 직전 망 키와 무관하게 즉시 재연결(지수 백오프 초기화는 클라이언트 reconnectNow).
+        // 망 소실(LOST) 뒤 previous=null 로 비워진 상태에서도 망이 돌아오면(previous=null) 바로 붙는다.
+        assertEquals(ReconnectAction.RECONNECT_NOW, decide(NetworkChangeEvent.AVAILABLE, previous = null, current = null))
         assertEquals(ReconnectAction.RECONNECT_NOW, decide(NetworkChangeEvent.AVAILABLE, previous = wifi, current = null))
         assertEquals(ReconnectAction.RECONNECT_NOW, decide(NetworkChangeEvent.AVAILABLE, previous = vpnOverWifi, current = null, linkAuthenticated = false))
+        // 이미 인증된 세션이어도 새 기본망이 올라오면 즉시 재연결 시도
+        assertEquals(ReconnectAction.RECONNECT_NOW, decide(NetworkChangeEvent.AVAILABLE, previous = wifi, current = null, linkAuthenticated = true))
+        // 세션 비활성·서비스 해제면 AVAILABLE 이어도 NONE
+        assertEquals(ReconnectAction.NONE, decide(NetworkChangeEvent.AVAILABLE, previous = null, current = null, sessionActive = false))
+        assertEquals(ReconnectAction.NONE, decide(NetworkChangeEvent.AVAILABLE, previous = null, current = null, serviceUsable = false))
     }
 
     @Test

@@ -27,11 +27,14 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.1.11 — STOP 버튼을 우측 상단 엣지 숨김형 핸들로 변경: 평소엔 화면 오른쪽 엣지(상태바·상단 아일랜드 아래)에 얇은 빨간 핸들(18dp×56dp)만 붙어 있고, 1회 탭 또는 왼쪽 스와이프로 빨간 STOP 원(56dp)이 슬라이드되어 나옴 — STOP 탭 즉시 중단 · 접기 띠/바깥 터치/4초 무조작 시 자동 접힘(StopRevealPolicy · StopRevealStateMachine)",
-    "하단 탭바 복원: STOP 이 우측 상단으로 이동해 하단과 겹치지 않으므로 v0.1.10 의 STOP 아래 여유 72dp(총 84dp)를 0dp 로 되돌려 모든 상태에서 탭바 아래 여백 12dp(StopOverlapPolicy) — 탭 폭·글자 그대로",
-    "STOP 이 아일랜드(TOP_RIGHT) 결과 버블·최대 알약(115%) 아래 12dp 에 오도록 y 오프셋 계산(S24U 상태바 120px → 핸들 y 355..565px, 아일랜드 최대 아래 끝 310px 대비 45px 여유) · FLAG_NOT_FOCUSABLE 유지 · 부착 실패 시 ON 롤백(A02) 유지",
-    "테스트 +17 — StopRevealPolicyTest(16) 신규 · StopOverlapPolicyTest(6) 새 기하로 갱신 → 앱 342 + 브리지 53 + 실행기 28",
-    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 12 / 0.1.11",
+    "v0.1.12 — 저전력 상시 대기 모드(Idle Standby ↔ Active Execution): 평소 명령이 없는 대기(ARMED idle)에는 FLAG_KEEP_SCREEN_ON 해제 · 지속 폴링 0 · WSS 연결/하트비트만 저전력으로 유지하고, 실제 명령(open_app·tap_node·tree·screenshot 등)이 들어온 순간부터 20초(StandbyPolicy.ACTIVE_WINDOW_MS)만 Active(화면 유지·오버레이 활성)로 전환한 뒤 무조작이면 다시 저전력 대기로 복귀. status·hello·stop 은 깨우지 않음 · 화면이 꺼진 ARMED 대기는 세션(STOP 핸들·FGS·WSS) 유지(명령은 4006 screen_off 거부)",
+    "네트워크 변경 콜백(onAvailable) 시 직전 망 키와 무관하게 즉시 WSS 재연결 · 지수 백오프 초기화(ReconnectTriggerPolicy v0.1.12 · ReverseWssClient.doReconnectNow attempt=0)",
+    "재부팅 자동 복귀(BOOT_COMPLETED · BootReceiver): 사용자가 에이전트를 ON 으로 켜 둔 상태였다면(resumeAfterBoot) 재부팅 뒤 저전력 대기로 자동 복귀 — OFF·STOP·자동 OFF 로 끈 경우 절대 복귀 안 함 · 잠금화면이면 PAUSED_LOCKED 로 두고 잠금 해제 전까지 세션을 열지 않음(잠금·생체인증 우회 0) · 접근성 서비스가 늦게 붙으면 연결 시점에 복귀",
+    "keyword_guard 과차단 개선(보안선 유지): 일반 앱(허용 목록 안)의 채팅 목록 미리보기 같은 산문 안에서만 민감 키워드가 일치하면 tree·screenshot 읽기 전용 조회를 허용하되 일치 노드를 마스킹(tree: redacted=[redacted] 표식 · screenshot: 일치 노드 영역을 비트맵에서 검게 덮음) — 탭·롱프레스·스와이프·입력·키·open_app 은 계속 4005 keyword_guard 차단",
+    "편집 필드·힌트·짧은 액션 라벨(송금·결제하기 등 버튼)·미분류 키워드는 ACTIONABLE 로 읽기 포함 전부 차단(fail-closed) · 민감 앱 패키지(은행·카드·인증·결제)는 패키지 단계에서 먼저 차단(BLOCKED_APP/HARD_BLOCKED) · 비밀번호 필드는 PASSWORD_FIELD 유지 · 차단 시 원문 없이 진단 메타데이터(error.data: reason·keyword_category·keyword_scope·matched_condition·action) 포함",
+    "자동 OFF 설정에 「항상」(0 = 자동 OFF 없음 · 저전력 상시 대기) 추가 · 홈에 대기 모드(저전력 대기/활성) 표시 · status 응답에 standby·keep_screen_on·active_window_ms·active_window_remaining_ms 추가 · STOP 핸들(우측 상단 엣지 접힘/펼침) 구조 유지",
+    "테스트 +35 — StandbyPolicyTest · BootRestorePolicyTest · RedactionPolicyTest · KeywordGuardV012Test · TreeSummaryRedactionTest · ProtocolKeywordDataTest 신규 → 앱 377 + 브리지 53 + 실행기 28",
+    "package com.chunbong.phoneagent · SYSTEM_ALERT_WINDOW 없음 · 전용 서명 키(4055d388…6fa8) · versionCode 13 / 0.1.12",
 ]
 
 

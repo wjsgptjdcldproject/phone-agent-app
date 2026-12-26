@@ -96,6 +96,8 @@ class AgentStateMachine(
      * v0.1.4 후속: 이전에는 설정값과 무관하게 상수 15분([Guardrails.AUTO_OFF_IDLE_MS])만 썼다.
      */
     fun isIdleTimeoutDue(now: Long = clock(), idleMs: Long = Guardrails.AUTO_OFF_IDLE_MS): Boolean {
+        // v0.1.12 — 0 이하 = 자동 OFF 없음(항상 대기 · 저전력 상시 대기용 설정).
+        if (idleMs <= 0L) return false
         if (state != AgentState.ARMED && state != AgentState.ARMED_SCREEN_OFF &&
             state != AgentState.PAUSED_LOCKED && state != AgentState.STOPPED && state != AgentState.CONFIRM
         ) {

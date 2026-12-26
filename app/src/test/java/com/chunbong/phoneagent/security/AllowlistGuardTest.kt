@@ -36,7 +36,8 @@ class AllowlistGuardTest {
         rateLimited: Boolean = false,
         text: String? = null,
         password: Boolean = false,
-    ) = GuardContext(action, fg, windows, nodes, openAppTarget, keyguard, interactive, confirmActive, rateLimited, text, password)
+        keywordNodes: List<KeywordNode> = emptyList(),
+    ) = GuardContext(action, fg, windows, nodes, openAppTarget, keyguard, interactive, confirmActive, rateLimited, text, password, keywordNodes = keywordNodes)
 
     @Test
     fun jsonDraftLoadsWithFortyTwoBlockedAndEightHardBlocked() {
@@ -183,10 +184,16 @@ class AllowlistGuardTest {
     @Test
     fun keywordGuardStopsSensitiveScreensCaseInsensitively() {
         val g = guard()
-        assertEquals(GuardDecision.Denied(StopReason.KEYWORD_GUARD), g.decide(ctx(text = "인증번호 6자리를 입력하세요")))
-        assertEquals(GuardDecision.Denied(StopReason.KEYWORD_GUARD), g.decide(ctx(text = "otp code")))
-        assertEquals(GuardDecision.Denied(StopReason.KEYWORD_GUARD), g.decide(ctx(text = "카드번호")))
-        assertEquals(GuardDecision.Denied(StopReason.KEYWORD_GUARD), g.decide(ctx(text = "CVC")))
+        // v0.1.12 — 쓰기(탭)는 산문 일치만 있는 화면에서도 계속 차단(KEYWORD_GUARD) + 진단 메타데이터(error.data).
+        for (t in listOf("인증번호 6자리를 입력하세요", "otp code", "카드번호", "CVC")) {
+            val d = g.decide(ctx(text = t))
+            assertTrue("text=$t → $d", d is GuardDecision.Denied)
+            d as GuardDecision.Denied
+            assertEquals(StopReason.KEYWORD_GUARD, d.reason)
+            assertEquals(KeywordScope.PROSE.key, d.detail?.keywordScope)
+            assertEquals(KeywordGuard.CONDITION_PROSE, d.detail?.matchedCondition)
+            assertEquals("tap", d.detail?.action)
+        }
         // 정상 화면 문구는 통과
         assertEquals(GuardDecision.Allowed, g.decide(ctx(text = "메시지 입력 · 친구 목록")))
         // 키워드 가드는 키워드가 하나라도 있으면 정지(오탐보다 안전 우선)

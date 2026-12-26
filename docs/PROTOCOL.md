@@ -15,8 +15,12 @@
 - 폰 검증(`TlsPin.verify`): **SHA-256 지문 고정(상수시간) + DNS SAN 완전 일치 + 호스트 화이트리스트**. TOFU 없음
 - heartbeat: 30초(OkHttp `pingInterval(30s)` / 브리지 ping) — **v0.1.7 A18**: 브리지 ping 에 식별 토큰을 실어 보내고 **pong 수신 시각으로만** `last_seen` 을 갱신한다(10초 안에 그 토큰의 pong 이 없으면 세션 무효화·`4001 pong_timeout`). 이전에는 ping 송신만으로 생존으로 판단했다.
 - 재연결: 폰 주도. 백오프 1→2→4→8→16→30초 상한 (`Guardrails.BACKOFF_SECONDS`)
+- **v0.1.12 — `onAvailable` 즉시 재연결**: `ConnectivityManager.NetworkCallback.onAvailable` 이 오면 직전 망 키와 무관하게(망 소실 `LOST` 뒤 included) `reconnectNow()` — 시도 횟수 `attempt=0` 으로 지수 백오프를 초기화하고 새 소켓을 연다(`ReconnectTriggerPolicy` · `ReverseWssClient.doReconnectNow`).
+- **v0.1.12 — 저전력 상시 대기**: ON 세션은 ① 실행 중(PREVIEW~CONFIRM) ② 명령 직후 active window(20초 · `StandbyPolicy.ACTIVE_WINDOW_MS`)일 때만 Active(화면 유지 `FLAG_KEEP_SCREEN_ON` · 오버레이 활성). 그 밖의 ARMED 대기는 저전력 대기 — 화면 유지 0 · 폴링 0 · WSS 연결/30초 heartbeat 만 유지한다. `status`·`hello`·`stop` 은 깨우지 않는다.
+- **v0.1.12 — 화면 꺼짐 대기(ARMED)**: 대기 중 화면이 저절로 꺼지면 세션(STOP 핸들 창·FGS·WSS)을 유지한다(이전: 즉시 연결 종료). 이때 명령은 `4006 screen_off` 로 거부되고, 화면이 다시 켜질 때 잠금화면이면 `PAUSED_LOCKED` 로 세션을 정리한다(잠금·생체인증 우회 0). 동작·승인 중 화면이 꺼지면 기존대로 중단(`ARMED_SCREEN_OFF` · 연결 종료).
+- **v0.1.12 — 재부팅 자동 복귀**: `BOOT_COMPLETED`(`BootReceiver`) → 사용자가 ON 으로 켜 둔 의도(`resumeAfterBoot`)가 있고 페어링 자격이 있으며 상태 OFF 일 때만 폰 ON 스위치와 같은 `PHONE_TURN_ON` 경로로 저전력 대기 복귀(`BootRestorePolicy`). OFF·STOP·자동 OFF 로 끈 경우 복귀 0 · 잠금화면이면 `PAUSED_LOCKED` 로 두고 잠금 해제 전에는 세션을 열지 않는다 · 접근성 서비스가 아직 없으면 연결 시점에 복귀.
 - 프레임 상한 4MiB (`Guardrails.MAX_FRAME_BYTES`) — 초과 시 close 1009
-- ON 세션(ARMED 계열) 동안만 연결. OFF·화면 꺼짐·잠금·STOP → 즉시 종료
+- ON 세션(ARMED 계열) 동안만 연결. OFF·STOP·동작 중 화면 꺼짐·잠금 → 즉시 종료 (v0.1.12 — ARMED 대기의 화면 꺼짐만 유지)
 
 ## 2. 첫 프레임 인증 (`hello`)
 
@@ -47,9 +51,9 @@
 | method | params | 응답 `result` | 비고 |
 |---|---|---|---|
 | `hello` | version, token, device, caps, (code) | accepted | 인증 |
-| `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count | 상태 |
-| `tree` | — | nodes(요약 JSON 문자열), truncated | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 |
-| `screenshot` | — | mime, data(base64 JPEG ≤720px) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 |
+| `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count, **standby(idle\|active), keep_screen_on, active_window_ms, active_window_remaining_ms** (v0.1.12) | 상태 · 깨우지 않음 |
+| `tree` | — | nodes(요약 JSON 문자열), truncated, **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만) | 허용/차단·창·키워드 검사 통과 필요. 화면 텍스트 대신 번호·클래스·경계 요약 · PROSE 키워드 일치 노드에는 `"redacted":"[redacted]"` 표식 |
+| `screenshot` | — | mime, data(base64 JPEG ≤720px), **keyword_guard**(v0.1.12 · PROSE 마스킹 시에만) | 요청 시 1회성 · 즉시 폐기 · 설정 토글 · PROSE 키워드 일치 노드 영역은 비트맵에서 검게 덮는다(덮지 못하면 내보내지 않음) |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
 | `tap_node` | index (번호 · `tree` 응답의 `i`) 또는 text 또는 x,y | 같음 | **index 우선** → 텍스트(정확→부분 · text/contentDescription) → 좌표(하위 호환). 경계 0 노드·범위 밖 index 는 `node_not_found` (`NodeTarget`) |
 | `long_press` | x, y, duration_ms | 같음 | 엔진(`dispatchCommand`·`AccessibilityBackend.longPress`)에는 있으나 **v1 `Protocol.METHODS`·브리지 `SUPPORTED_METHODS`·실행기에 없음** → 받으면 `-32601 method_not_found`(마스터 플랜 v1 최소 집합 아님 · 예약 — 2026-12-25 문서 정정) |
@@ -76,7 +80,7 @@
 | 4002 | 리플레이 거부 |
 | 4003 | CONFIRM 대기 중 원격 동작 |
 | 4004 | 허용 목록 밖·하드 차단 등 거부 |
-| 4005 | 보안 화면 정지(키워드·비밀번호·차단 앱·캡처 실패) |
+| 4005 | 보안 화면 정지(키워드·비밀번호·차단 앱·캡처 실패) · v0.1.12 `keyword_guard` 차단은 `error.data` 에 진단 메타데이터 |
 | 4006 / 4007 | 화면 꺼짐 / 잠금 |
 | 4008 | 레이트리밋(30회/분) 또는 동작 중 |
 | 4009 | 결과 불명(후검증 불일치) |
@@ -84,6 +88,27 @@
 | 4011 | 프레임 초과 |
 
 `StopReason → 코드` 매핑은 `Protocol.errorFor` (테스트로 전 항목 검증).
+
+### v0.1.12 — `keyword_guard` 진단 메타데이터(`error.data`) · 마스킹
+
+차단 응답(`4005 keyword_guard`)에는 민감 원문 텍스트·일치 키워드 없이 아래만 `error.data` 로 싣는다
+(`Protocol.errorForKeyword` — 예: `{"code":4005,"message":"keyword_guard","data":{"reason":"keyword_guard","action":"tap","keyword_category":"payment","keyword_scope":"prose","matched_condition":"keyword_in_prose"}}`).
+
+| 필드 | 값 |
+|---|---|
+| `reason` | `keyword_guard` |
+| `action` | 요청 메서드(`tree`·`screenshot`·`tap`·`swipe`·`type_text`·`key`·`open_app` …) |
+| `keyword_category` | `payment` · `transfer` · `card` · `account` · `certificate` · `auth` · `password` · `identity` · `other` · 여러 개면 `mixed` |
+| `keyword_scope` | `prose`(일반 앱의 편집 불가·비액션 산문 일치만) · `actionable`(편집 필드·힌트·짧은 액션 라벨·미분류) |
+| `matched_condition` | `keyword_in_prose` · `keyword_in_editable_field` · `keyword_in_password_field` · `keyword_in_hint` · `keyword_in_action_label` · `keyword_category_unclassified` · `redaction_unavailable` |
+
+| 동작 | PROSE (일반 앱 · 산문 일치만) | ACTIONABLE (편집 필드·힌트·짧은 버튼 라벨·미분류) |
+|---|---|---|
+| `tree` · `screenshot` | **허용 + 마스킹** (tree: 일치 노드 `"redacted":"[redacted]"` · screenshot: 일치 노드 영역 검게 덮음) · 결과에 `keyword_guard` 메타 | `4005 keyword_guard` |
+| `tap` · `long_press` · `swipe` · `type_text` · `key` · `open_app` | `4005 keyword_guard` (계속 차단) | `4005 keyword_guard` |
+
+- 민감 앱 패키지(차단 42 · 하드 차단 8)는 패키지 단계에서 먼저 거부(`BLOCKED_APP`/`HARD_BLOCKED`) — 키워드 완화 경로 0 · 허용 목록 밖 앱은 `NOT_ALLOWLISTED` · `isPassword` 필드는 `PASSWORD_FIELD`.
+- 허용된 `tree`/`screenshot` 결과의 `keyword_guard`: `{applied, action, keyword_scope, keyword_category, matched_condition, masked_nodes[], masked_regions?(screenshot), redaction:"[redacted]"}`.
 
 ## 6. 로컬 제어 API (메인 PC, `127.0.0.1:18765`)
 
@@ -112,6 +137,17 @@
 | A15 | 페어링 필드를 설정 레코드 하나로 원자 커밋 · 실패 시 `SAVE_FAILED` | `core/PairingCommitPolicy.kt` · `core/SettingsStore.kt` · `core/SecretVault.kt` |
 | A16 | FGS 접수·승격 결과를 숨기지 않음 — 승격 뒤에만 연결, 실패·3초 초과는 ON 롤백 | `core/ForegroundStartPolicy.kt` · `service/AgentForegroundService.kt` |
 | A17 | 스크린샷 2초·제스처 길이+1.5초 콜백 기한 — 초과 시 결과 불명 | `core/CallbackTimeoutPolicy.kt` · `Screenshotter` · `AccessibilityBackend.dispatch` |
+
+## 7-1. v0.1.12 변경 요약 (저전력 상시 대기 · keyword_guard 과차단 개선)
+
+| 항목 | 내용 | 구현 |
+|---|---|---|
+| Idle Standby ↔ Active | 명령 직후 20초 active window 만 화면 유지 · 그 밖의 ARMED 대기는 `FLAG_KEEP_SCREEN_ON` 해제 · 폴링 0 · WSS heartbeat 만 | `core/StandbyPolicy.kt` · `core/KeepScreenOnPolicy.kt(activeWindow)` · `AgentController.touchActiveWindow/onActiveWindowExpired` |
+| 화면 꺼짐 대기 | ARMED 대기 중 화면 꺼짐 → 세션 유지(명령 4006) · 잠금화면이면 `PAUSED_LOCKED` 정리 | `StandbyPolicy.keepsSessionOnScreenOff` · `AgentController.onScreenOff/onScreenOn/suspendSessionForLock` |
+| onAvailable 재연결 | 네트워크 `AVAILABLE` → 직전 키 무관 즉시 재연결 · 백오프 초기화 | `core/ReconnectTriggerPolicy.kt` · `ReverseWssClient.doReconnectNow(attempt=0)` |
+| 재부팅 자동 복귀 | `BOOT_COMPLETED` → `resumeAfterBoot` 인 경우만 `PHONE_TURN_ON` 저전력 대기 · 잠금 우회 0 · OFF/STOP/자동 OFF 는 복귀 0 | `core/BootRestorePolicy.kt` · `service/BootReceiver.kt` · `AgentController.onBootCompleted` · `AppSettings.resumeAfterBoot` |
+| 자동 OFF 「항상」 | `autoOffMinutes = 0` 이면 자동 OFF 없음(저전력 상시 대기) | `AppSettings.AUTO_OFF_CHOICES` · `AgentStateMachine.isIdleTimeoutDue(idleMs<=0)` |
+| keyword_guard | 문맥(편집 필드·힌트·짧은 액션 라벨·미분류=ACTIONABLE, 산문만=PROSE) · PROSE 읽기 전용 마스킹 · error.data 진단 · 쓰기 계속 차단 | `security/KeywordGuard.kt` · `security/AllowlistGuard.kt` · `core/RedactionPolicy.kt` · `engine/NodeTreeReader.kt` · `core/Protocol.kt` |
 
 ## 8. 시험 기준 대응
 
