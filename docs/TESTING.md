@@ -24,12 +24,15 @@
 | 검증 | 결과 |
 |---|---|
 | `./gradlew testDebugUnitTest` | **497 tests, 0 failed, 0 errors, 0 skipped** (76 XML · v0.2.1 482 + 15) |
-| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 |
 | `python3 -m unittest discover -s bridge/tests` | **73 tests OK** (72 + 1) |
 | `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
 | `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 · 수정 0) |
-| CI · GitHub Release · `/phone-agent/` 배포 | 배포 후 확정 커밋으로 기록 |
-| 실기기(SM_S928N) | 설치 · 브리지 교제 · N-1 연속 screenshot 스모크 결과는 `work/phone-agent-v022-release-2026-12-27/REPORT.md` |
+| 커밋 / 태그 | **`33d34ee`** · **`v0.2.2`** · `versionCode 17` / `versionName 0.2.2` |
+| Actions | `build-phone-agent` **`52044826511`** success(verify + release) · `android-build` `52044826465`(v0.2.2) success · `52044824421`(main 33d34ee) success |
+| GitHub Release | `phone-agent-v0.2.2.apk` **4,519,751 B** · sha256 **`33fce3ee7af328739de6c8838e8e3289a2166d48f7b4ee20272be43cfbe5918a`** · apksigner 인증서 `4055d388…6fa8` |
+| `/phone-agent/` 배포 | deployment **`https://6181548a.ai-chatroom-download.pages.dev`** · 라이브 `0.2.2 · code 17 · released` (번들 sha `f0d5afb3…cf6f` = CI 번들 · index.html `0b754d83…`) · 루트 `/version.json` `2982e222…03c2` 무변동 |
+| 실기기(SM_S928N) | **`adb install -r` Success** · versionCode 17/0.2.2 · base.apk sha256 `33fce3ee…918a` 일치 · 호스트 브리지 v0.2.2(`4a4c6267…d4b5`) 교체·재기동 · **N-1 백투백 screenshot 24/24 ok·error 0**(`capture wait` 22회) · N-2 673ms verified · N-3 첫 tree app_map_tree · N-4 「변화 없음 · 그대로예요」 · N-5 rev 9 유지 · crash/ANR 0 — 상세 `work/phone-agent-v022-release-2026-12-27/REPORT.md` |
 
 > **리퀴드 오로라 디자인 미포함** — 혜성 님 확정 `C · 펄 글래스 오로라` 는 `v0.2.3` 에서 AGSL 로.
 

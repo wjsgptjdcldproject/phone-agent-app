@@ -17,8 +17,9 @@
 - **N-6 AOSP 333ms 경계 여유 확대** — `SAFE_GAP_MS` 350 → **380ms**(`SAFE_MARGIN_MS` 47ms · 실측 skip gap 267~345ms 경계 해소).
 - **가벼운 트리 연산** — `SemanticTreePolicy.toSemantic`: `sortedBy` 정렬·중간 map·O(n²) `in limited` 검사 제거, 한 번의 순회로 보이는 노드/화면 밖 노드를 나눠 담아 기존 stable 정렬과 같은 순서를 유지(“보이는 노드 우선 · 원래 순서 · 캡 200” 계약 불변).
 - **리퀴드 오로라 디자인은 이번 버전에서 건드리지 않았다** — 혜성 님 확정 `C · 펄 글래스 오로라` 는 다음 `v0.2.3` 에 AGSL 로 적용한다(시안: `work/phone-agent-v022-aurora-concepts-2026-12-27/`).
-- **검증**: **497 Kotlin**(v0.2.1 482 + 15) · **73 브리지**(72 + 1) · **32 실행기** PASS · lintDebug Error 0 · validators OK.
-- **실기기(SM_S928N)**: `adb install -r` 설치 · SHA-256 일치 · 호스트 PC 브리지 v0.2.2 교체(18765) · 연속 screenshot 스로틀(N-1) 포함 스모크 검증 결과는 보고서(`work/phone-agent-v022-release-2026-12-27/REPORT.md`).
+- **검증**: **497 Kotlin**(v0.2.1 482 + 15) · **73 브리지**(72 + 1) · **32 실행기** PASS · lintDebug Error 0 / Warning 43 · validators OK.
+- **릴리스**: 커밋 `33d34ee` · 태그 `v0.2.2` · `build-phone-agent` run `52044826511` success(verify + release) · `android-build` `52044826465`(v0.2.2) success → GitHub Release `phone-agent-v0.2.2.apk` 4,519,751 B · sha256 `33fce3ee7af328739de6c8838e8e3289a2166d48f7b4ee20272be43cfbe5918a` · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 `0.2.2 · code 17 · released` (deployment `6181548a.ai-chatroom-download.pages.dev` · 번들 sha256 `f0d5afb3…cf6f` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동 · `check_live_site` ok=25 mismatch=0).
+- **실기기(SM_S928N)**: `adb install -r` Success · `versionCode 17 / 0.2.2` · base.apk sha256 `33fce3ee…918a` 일치 · 호스트 PC 브리지 v0.2.2(`4a4c6267…d4b5`) 교체·재기동(18765) · **N-1 백투백 screenshot 12회×2 = 24/24 ok·error 0**(logcat `capture wait` 22회·`capture throttled` 0) · N-2~N-5 실기기 PASS · crash/ANR 0 · PSS 120,715 KB · 스레드 32 — 상세: `work/phone-agent-v022-release-2026-12-27/REPORT.md` · S9 비접촉.
 
 ## v0.2.1 (2026-12-26) — 심화 QA F1~F5 수정 · 터치 흔적 UX (versionCode 16)
 
