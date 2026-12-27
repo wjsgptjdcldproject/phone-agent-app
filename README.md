@@ -5,6 +5,15 @@
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
 
+## v0.2.4 PR-2 (2026-12-27) — 전경·취소 보강 (격리 브랜치 `feat/v024-pr2-foreground-cancel` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](docs/V024_CONTRACTS.md) §7 · 보고서: `work/phone-agent-v024-pr2-2026-12-27/REPORT.md`.
+
+- **전경 이탈 즉시 ABORT (`foreground_abort`)** — `onWindowChanged` 에서 `expected_package` 이탈 감지 → `session_epoch` 즉시 취소 · `termination_reason="foreground_escaped"` · 4012 `data.epoch_invalidated=true` · 복귀 유예 0(IME 창 예외 · 구형 세션 제한 없음) · `tree`/`screenshot` 직렬화 전 재검사(이탈 시 노드·픽셀 0).
+- **관찰 메타 (X17 · X21)** — `tree`/`screenshot` 응답에 `window_id` · `display_id` · `windows[]` · `doc_generation` 추가 · 동일 앱 복수 창 `ambiguous_window` · 웹뷰 문서 세대 다른 쓰기 `webview_document_unverified` 차단(`multi_window_binding` · `webview_doc_binding`).
+- **잠금 상태 시작 차단 (X25 후반)** · **X30 롱폴 반환 직전 재확인(`progress_lock_recheck`)** — 브리지 `/events` · 컨트롤러 응답 직전 잠금·소유권·세션 재확인, 철회 시 내용 버퍼 폐기·종료 코드만(`content_bytes:0`).
+- **capabilities 활성**: `foreground_abort` · `multi_window_binding` · `webview_doc_binding` · `progress_lock_recheck` = true(나머지 5필수 키는 PR-3).
+
 ## v0.2.4 PR-1 (2026-12-27) — 계약 고정 (격리 브랜치 `feat/v024-pr1-contracts` · **미배포 · 실기기 비접촉**)
 
 계약 정본: [`docs/V024_CONTRACTS.md`](docs/V024_CONTRACTS.md) · 보고서: `work/phone-agent-v024-pr1-2026-12-27/REPORT.md`.

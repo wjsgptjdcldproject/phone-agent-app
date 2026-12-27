@@ -157,9 +157,9 @@ object Protocol {
         RpcResponse(id = id, error = RpcError(code, message, data))
 
     /**
-     * v0.2.4 PR-1 — 전경 이탈 고정 오류 응답(CONTRACTS §3.2): `code=4012`, `message="foreground_escaped"`,
-     * `data={reason, expected[], actual, at_step}`. 원문 화면 텍스트·노드 내용은 넣지 않는다(패키지 이름만).
-     * PR-2 가 세션 epoch 무효화(`epoch_invalidated=true`)와 함께 이 응답을 보낸다.
+     * v0.2.4 PR-1 → PR-2 — 전경 이탈 고정 오류 응답(CONTRACTS §3.2): `code=4012`, `message="foreground_escaped"`,
+     * `data={reason, expected[], actual, at_step, epoch_invalidated}`. 원문 화면 텍스트·노드 내용은 넣지 않는다(패키지 이름만).
+     * PR-2 부터 세션 epoch 무효화(`epoch_invalidated=true`)와 함께 이 응답을 실제 응답 경로에 연결한다.
      */
     fun foregroundEscaped(
         id: String,
@@ -167,6 +167,7 @@ object Protocol {
         actual: String? = null,
         atStep: String? = null,
         reason: String = V024Contract.FOREGROUND_ESCAPED,
+        epochInvalidated: Boolean = false,
     ): RpcResponse = error(
         id = id,
         code = Errors.FOREGROUND_ESCAPED,
@@ -176,6 +177,7 @@ object Protocol {
             put("expected", buildJsonArray { expected.forEach { add(JsonPrimitive(it)) } })
             if (actual != null) put("actual", JsonPrimitive(actual)) else put("actual", JsonNull)
             if (atStep != null) put("at_step", JsonPrimitive(atStep)) else put("at_step", JsonNull)
+            put("epoch_invalidated", JsonPrimitive(epochInvalidated))
         },
     )
 

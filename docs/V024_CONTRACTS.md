@@ -120,3 +120,64 @@
 - 실기기 `SM_S928N`·`S9` 접촉 0 · `adb install` 0 · 브리지 재기동 0 · Release 배포/태그/푸시 0 — 이 브랜치는 로컬 격리 브랜치다.
 - U08(키보드 상승 후 가격 시트 bounds) · U09(정상 필터 요약) · U10(칩 즉시 적용) · U05~U07 은 여전히 [확인 필요].
 - X14/X16/X17/X21/X30 타 앱 실동작은 [미확인] — PR-2~PR-6 의 실기기 재검증은 별도 승인 후.
+
+---
+
+## 7. PR-2 구현 — 전경·취소 보강 (격리 브랜치 `feat/v024-pr2-foreground-cancel`)
+
+> 코드 정본: `core/V024GuardPolicy.kt` · `core/Protocol.kt` · `core/ActivitySessionPolicy.kt` · `service/AgentController.kt` · `service/AgentAccessibilityService.kt` · `bridge/phone_agent_bridge.py`
+> 테스트: `app/src/test/java/com/chunbong/phoneagent/core/ControllerV024Pr2RegressionTest.kt`
+
+### 7.1 전경 이탈 즉시 ABORT (X25 후반 · `foreground_abort`)
+
+- `onWindowChanged(foregroundPackage)` — 진행 세션에 `expected_package` 계약이 있고 그 밖의 창 패키지가 전경이 되면 **즉시 ABORT**:
+  - 우리 오버레이(아일랜드·글래스·STOP · `context.packageName`) 창 이벤트는 이탈이 아니다.
+  - 구형(v0.2.3) 세션(`expected_package` 없음)은 전경 제한 없음(하위 호환).
+  - **IME 창 예외**: 창 종류가 `input_method` 이고 실제 앱 창(`rootInActiveWindow` 우선 · 없으면 포커스 앱 창) 패키지가 허용 목록 안일 때만 `allow_ime_window` — 키보드 패키지를 허용 목록에 넣지 않는다.
+  - 이탈 확정: `session_epoch` 즉시 취소(종료 사유 `foreground_escaped` · `termination_reason="foreground_escaped"`) · 진행 동작 무효화(`abortInFlight`) · CONFIRM 대기 취소.
+  - **복귀 유예 0** — 이탈 확정 뒤 같은 epoch 의 모든 UI·관찰 명령(`tree`·`screenshot`·`tap`·`tap_node`·`type_text`·`swipe`·`key`·`open_app`·`stream_start`)은 `Protocol.Errors.FOREGROUND_ESCAPED(4012)` · `data{reason, expected[], actual, at_step, epoch_invalidated:true}` 로 거부된다. 허용: `session_start`(새 epoch · 차단 해제)·`session_end`(차단 해제)·`session_status`·`status`·`stop`·`hello`·`stream_state`·`stream_stop`.
+- **직렬화 전 재검사** — `handleTree`: 읽기 전 + `summaryJson` 직렬화 직전 2회 검사. `handleScreenshot`: 캡처(`peekSemanticTree`) 전 + `encodeJpeg` 직전 2회 검사(이탈 시 비트맵 `recycle` · 픽셀 0). 이탈 시 노드·픽셀 직렬화 0.
+- **명령 준비 직전 검사** — `handleRequest` 에서 `beginCommandSession`(세션 자동 시작·touch)보다 앞서 전경 → 창 → (쓰기 명령) 문서 세대 순으로 검사.
+
+### 7.2 관찰 메타 (X17 · X21) — `tree`·`screenshot` 응답 추가
+
+| 키 | 타입 | 의미 |
+|---|---|---|
+| `window_id` | int | 활성 창 id(`rootInActiveWindow.windowId`, 없으면 포커스 앱 창, -1) |
+| `display_id` | int | 그 창의 디스플레이 id(`AccessibilityWindowInfo.displayId`, API 30+) |
+| `windows` | array | `{window_id, display_id, package, type: application\|input_method\|overlay, focused}` — 접근성 창 스냅샷 |
+| `doc_generation` | str \| null | 웹뷰 트리일 때만 문서 세대 `doc-<SHA-256 앞 16자>`(구조·텍스트 다이제스트 · 원문 텍스트는 payload 에 새로 싣지 않는다). 네이티브 트리는 `null` |
+
+- **X21 `multi_window_binding`** — 애플리케이션 창 후보(`type=application` + 패키지 있음 · IME·오버레이 제외)가 정확히 1개일 때 첫 관찰에서 `(window_id, display_id)` 를 결합한다. 2개 이상인데 결합이 없거나, 결합한 창과 정확히 1개가 일치하지 않으면 `ambiguous_window`(오류 `code 4004 NOT_ALLOWED` · `message="ambiguous_window"`)로 동작·직렬화를 차단한다.
+- **X17 `webview_doc_binding`** — 세션 첫 웹뷰 관찰에서 `doc_generation` 을 승인·고정한다. 이후 쓰기 명령(`tap`·`tap_node`·`type_text`·`swipe`·`key`) 시 현재 트리가 웹뷰이고 문서 세대가 승인 값과 다르거나 없으면 `webview_document_unverified`(4004)로 쓰기를 차단한다. 네이티브 검색창은 문서 세대 없이 허용(양성 대조).
+
+### 7.3 잠금 상태 시작 차단 (X25 후반)
+
+- `V024GuardPolicy.sessionStartBlockCode(locked, interactive)` — 잠금이면 `locked`(4007) · 화면 꺼짐이면 `screen_off`(4006). `handleRequest` 의 `session_start` 분기에서 세션·epoch 를 만들지 않고 거절한다.
+
+### 7.4 X30 롱폴 반환 직전 재확인 (`progress_lock_recheck`) — 4012 `epoch_invalidated`
+
+- **브리지 `/events` 롱폴**: 입구에서 진행 스트림 소유 연결(`session_id`)과 활동 세션 상태를 묶고(`bind_progress_owner`), 반환 직전 `ui_poll_termination` 으로 같은 우선순위(`locked` → `owner_revoked` → `session_changed` — `poll_termination_code`)를 재확인한다. 철회면 `discard_ui_buffer()` 로 내용 버퍼를 폐기하고 **종료 코드만** 돌려준다: `{"ok":true,"terminated":true,"termination":"locked|owner_revoked|session_changed","events":[],"count":0,"content_bytes":0}`. 폰 연결·활동 세션이 없던 입구(구형 폴링)는 종료 판정을 하지 않는다(기존 `/events` 동작 유지).
+- **컨트롤러 응답 반환 직전**: `handleFrame` 이 `reply` 전에 `terminateReplyIfRevoked` 로 잠금·소유권(연결 세대 `isCurrentEpoch`)·세션(`activitySession.active`)을 재확인한다. 철회면 내용 응답(ok)을 폐기하고 `error{code(locked=4007|owner_revoked=4001|session_changed=4004), message=종료 코드, data{termination, content_bytes:0, buffer_discarded:true}}` 만 돌려준다. 이미 오류(4012 등)인 응답은 그대로 보낸다.
+- `Protocol.foregroundEscaped(...)` 에 `epoch_invalidated`(기본 false) 추가 — PR-2 응답 경로는 항상 `true` 로 싣는다.
+
+### 7.5 capabilities 활성 (PR-2)
+
+`V024Contract.IMPLEMENTED_CAPABILITIES` = **`foreground_abort` · `multi_window_binding` · `webview_doc_binding` · `progress_lock_recheck`** (실제 구현·테스트 통과 키만).
+나머지 필수 5키(`targeted_type_text`·`fresh_target_resolution`·`actionable_node_ranking`·`compound_field_guard`·`sheet_context_verification`)와 선택 2키는 `false` 유지 — 호스트 `missingRequiredCapabilities` 는 위 5키를 누락으로 보고한다(PR-3 대상).
+
+### 7.6 PR-2 가 하지 않은 것 (PR-3~PR-6 인계점)
+
+| 항목 | 남은 일 |
+|---|---|
+| BOOTSTRAP 전이(X25 전반) | 세션 시작 → 승인 `open_app(expected)` 1회 → ACTIVE 전이·`bootstrap_violation`·`foreground_unknown`(3회 재관찰). 정책 함수 `V024GuardPolicy.evaluateForeground(phase=BOOTSTRAP …)` 는 고정·테스트됨 — 컨트롤러/호스트 루프 연결은 PR-3·PR-5 |
+| PR-3 | `tap_node` prefer/exact · `type_text` 대상 지정(필드 역할·expected_rev) · `key enter` · X14 복합 필드 · X16 시트 문맥 · X15·X18 · 호스트 루프의 `approved_doc_generation` 승인(검색 진입 시점) 비교 |
+| PR-4 | 가격 파서·칩·결과 카드 |
+| PR-5 | 실행기 상주 모드 · T14 임차 기한 · T06 응답 귀속 · 202/502/504 원장 |
+| PR-6 | 통합·지연 실측 · 실기기 재검증(별도 승인) |
+
+### 7.7 PR-2 미검증
+
+- **실기기 동작 0** — `SM_S928N` 비접촉 유지. 전경 이탈·IME 창 예외·복수 창·웹뷰 문서 세대·잠금 시작 차단·롱폴 철회는 **JVM 단위 테스트 + 브리지 파이썬 테스트 + 소스 대조**까지만 검증(실기기 RPC 왕복·타 앱 실동작은 [미확인]).
+- `doc_generation` 은 실기기 WebView 문서 세대 API 가 없어 **구조·텍스트 SHA-256 다이제스트**로 근사한다 — 같은 문서면 같고 문서가 바뀌면 달라지지만, 표시 텍스트·구조가 완전히 같은 다른 문서는 구분하지 못한다([추정] 합성 기준).
+- `windows[]`/`display_id` 는 접근성 창 목록(`AccessibilityWindowInfo.displayId` · API 30+) 기반이다 — 분할 화면·외부 디스플레이의 실제 동작은 [미확인].

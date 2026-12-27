@@ -242,6 +242,17 @@
 - **T14 임차 기한 · T06 응답 귀속 확정 문구**: `V024Contract.LEASE_DEADLINE_CONTRACT` · `RESPONSE_ATTRIBUTION_CONTRACT` + 순수 판정 `leaseDeadline`·`mayStartAfterLeaseWait`·`mayReacquire`·`attributeResponse`.
 - **신규 RPC 메서드 0** — `Protocol.METHODS` 17개 불변 · `shell` 없음 · 버전 `versionCode 18 / 0.2.3` 불변(릴리즈는 PR-6 이후).
 
+## 7-7. v0.2.4 PR-2 변경 요약 (전경·취소 보강 — 격리 브랜치 `feat/v024-pr2-foreground-cancel` · 미배포)
+
+전문: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §7 · 코드 정본 `core/V024GuardPolicy.kt`.
+
+- **4012 실제 응답 경로 연결**: `Protocol.foregroundEscaped(...)` 에 `epoch_invalidated` 추가(기본 false · PR-2 경로는 true). `session_start {expected_package, on_foreground_escape="abort"}` 세션에서 전경 이탈(창 변경·직렬화 전 재검사) 시 `session_epoch` 즉시 취소 · `termination_reason="foreground_escaped"` · 이후 같은 epoch UI 명령 0(복귀 유예 0 · 4012). IME 창은 실제 앱 창이 허용 패키지일 때만 통과(`allow_ime_window`). 구형(v0.2.3) 세션은 전경 제한 없음.
+- **`tree`·`screenshot` 응답 관찰 메타**: `window_id` · `display_id` · `windows[]{window_id, display_id, package, type: application|input_method|overlay, focused}`(X21) · `doc_generation`(웹뷰 문서 세대 `doc-…` · 네이티브면 null)(X17).
+- **차단 오류(의미 코드 · `message`)**: `ambiguous_window`(4004 · 동일 앱 복수 창 결합 불가/창 세대 변경) · `webview_document_unverified`(4004 · 승인 도큐먼트 세대와 다른 웹뷰 쓰기).
+- **잠금 상태 시작 차단**: `session_start` 는 잠금 4007 `locked` · 화면 꺼짐 4006 `screen_off` 로 거절(세션·epoch 미생성).
+- **X30 롱폴 반환 직전 재확인**: 브리지 `GET /events` 는 철회(잠금·소유권 회수·세션 종료) 시 내용 버퍼 폐기 후 `{terminated:true, termination:"locked|owner_revoked|session_changed", events:[], count:0, content_bytes:0}` 만 반환. 폰 컨트롤러는 `handleFrame` 응답 송신 직전 같은 재확인으로 내용 응답을 `error.message=종료 코드 · error.data{termination, content_bytes:0, buffer_discarded:true}` 로 대체.
+- **capabilities 활성(PR-2)**: `foreground_abort` · `multi_window_binding` · `webview_doc_binding` · `progress_lock_recheck` = true. 나머지 5필수 키는 PR-3 전까지 false.
+
 ## 8. 시험 기준 대응
 | 기준 | 구현·테스트 |
 |---|---|

@@ -1954,5 +1954,206 @@ class BridgeV020WsNotificationTest(unittest.IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
 
+class BridgeV024Pr2TerminationPureTest(unittest.TestCase):
+    """v0.2.4 PR-2 — X30 롱폴 반환 직전 재확인 정책(순수)."""
+
+    def test_poll_termination_code_priority(self):
+        self.assertEqual(("locked", "owner_revoked", "session_changed"), bridge.PROGRESS_TERMINATION_CODES)
+        self.assertIsNone(bridge.poll_termination_code(False, True, True))
+        self.assertEqual("locked", bridge.poll_termination_code(True, True, True))
+        self.assertEqual("locked", bridge.poll_termination_code(True, False, False))
+        self.assertEqual("owner_revoked", bridge.poll_termination_code(False, False, True))
+        self.assertEqual("owner_revoked", bridge.poll_termination_code(False, False, False))
+        self.assertEqual("session_changed", bridge.poll_termination_code(False, True, False))
+
+    def test_ui_poll_termination_states(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            clock = FakeClock()
+            core = bridge.BridgeCore(Path(tmp.name), clock=clock)
+            # 결합된 진행 스트림이 없으면(구형 폴링) 종료 판정 없음
+            self.assertIsNone(core.ui_poll_termination(None, False))
+            owner, was_active = core.bind_progress_owner()
+            self.assertIsNone(owner)
+            self.assertFalse(was_active)
+            self.assertIsNone(core.ui_poll_termination(owner, was_active))
+            # 세션 연결 → 소유 결합
+            code, _ = core.new_pair_code()
+            core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+            ok, reason = core.register_session("ab" * 32, "Galaxy", [].append)
+            self.assertTrue(ok, reason)
+            owner, was_active = core.bind_progress_owner()
+            self.assertIsNotNone(owner)
+            self.assertFalse(was_active)
+            self.assertIsNone(core.ui_poll_termination(owner, was_active))          # 정상
+            # 인증 실패 잠금(5회) → locked
+            for _ in range(bridge.AUTH_MAX_FAILURES):
+                core.record_token_failure()
+            self.assertEqual("locked", core.ui_poll_termination(owner, was_active))
+            clock.t += bridge.AUTH_LOCKOUT_SECONDS + 1
+            self.assertIsNone(core.ui_poll_termination(owner, was_active))          # 잠금 해제 후 정상
+            # 다른 세션으로 교체 → owner_revoked
+            old = core.session
+            core.unregister_session(old.session_id, "replaced")
+            ok, reason = core.register_session("ab" * 32, "Galaxy", [].append)
+            self.assertTrue(ok, reason)
+            self.assertEqual("owner_revoked", core.ui_poll_termination(owner, was_active))
+            # 연결 끊김 → session_changed
+            core.unregister_session(core.session.session_id, "client_closed")
+            self.assertEqual("session_changed", core.ui_poll_termination(owner, was_active))
+        finally:
+            tmp.cleanup()
+
+    def test_discard_ui_buffer_clears_events_and_keeps_rev(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name), clock=FakeClock())
+            core.note_ui_diff({"rev": 4, "pkg": "com.a", "added": [{"i": 1, "t": "x"}], "changed": [], "removed": []})
+            core.note_ui_diff({"rev": 5, "pkg": "com.a", "added": [], "changed": [], "removed": []})
+            self.assertEqual(2, len(core.ui_events))
+            self.assertEqual(2, core.discard_ui_buffer())
+            self.assertEqual(0, len(core.ui_events))
+            self.assertEqual([], core.ui_events_since(0))
+            self.assertEqual(5, core.ui_rev)   # rev 는 되돌리지 않는다(재재생 금지)
+        finally:
+            tmp.cleanup()
+
+
+class BridgeV024Pr2EventsLongPollTest(unittest.IsolatedAsyncioTestCase):
+    """v0.2.4 PR-2 — GET /events 롱폴 반환 직전 잠금·소유권·세션 재확인(X30 · 내용 버퍼 폐기 · 본문 0바이트)."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _http(self, method, path, token=None, body=b""):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+        writer.write(head.encode("ascii") + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _connect(self):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+        return self.core.session
+
+    def _event(self, rev):
+        return {"rev": rev, "pkg": "com.towneers.www", "added": [{"i": 1, "t": "검색"}], "changed": [], "removed": []}
+
+    async def test_events_long_poll_returns_locked_termination_and_discards_buffer(self):
+        self._connect()
+        status, _ = self.core.submit_command("stream_start", {})
+        self.assertEqual(202, status)
+        self.assertTrue(self.core.activity_session["active"])
+        task = asyncio.create_task(self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token))
+        await asyncio.sleep(0.05)
+        # 대기 중 잠금(인증 실패 5회 → 잠금)
+        for _ in range(bridge.AUTH_MAX_FAILURES):
+            self.core.record_token_failure()
+        self.core.note_ui_diff(self._event(7))          # 이벤트가 도착해 깨어나도 철회가 우선
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertTrue(body["terminated"])
+        self.assertEqual("locked", body["termination"])
+        self.assertEqual([], body["events"])
+        self.assertEqual(0, body["count"])
+        self.assertEqual(0, body["content_bytes"])
+        self.assertNotIn("pkg", body)
+        # 내용 버퍼 폐기 · rev 는 되돌리지 않는다
+        self.assertEqual(0, len(self.core.ui_events))
+        self.assertEqual(7, self.core.ui_rev)
+
+    async def test_events_long_poll_returns_owner_revoked_when_session_replaced(self):
+        old = self._connect()
+        self.core.submit_command("stream_start", {})
+        task = asyncio.create_task(self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token))
+        await asyncio.sleep(0.05)
+        self.core.unregister_session(old.session_id, "replaced")
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+        self.assertNotEqual(old.session_id, self.core.session.session_id)
+        self.core.note_ui_diff(self._event(3))
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertTrue(body["terminated"])
+        self.assertEqual("owner_revoked", body["termination"])
+        self.assertEqual([], body["events"])
+        self.assertEqual(0, body["content_bytes"])
+        self.assertEqual(0, len(self.core.ui_events))
+
+    async def test_events_long_poll_returns_session_changed_when_phone_disconnects(self):
+        sess = self._connect()
+        self.core.submit_command("stream_start", {})
+        task = asyncio.create_task(self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token))
+        await asyncio.sleep(0.05)
+        self.core.unregister_session(sess.session_id, "client_closed")
+        self.core.note_ui_diff(self._event(4))
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertTrue(body["terminated"])
+        self.assertEqual("session_changed", body["termination"])
+        self.assertEqual([], body["events"])
+        self.assertEqual(0, body["content_bytes"])
+
+    async def test_events_long_poll_returns_session_changed_when_activity_session_ends(self):
+        self._connect()
+        self.core.submit_command("stream_start", {})
+        self.assertTrue(self.core.activity_session["active"])
+        task = asyncio.create_task(self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token))
+        await asyncio.sleep(0.05)
+        self.core.submit_command("session_end", {})
+        self.assertFalse(self.core.activity_session["active"])
+        self.core.note_ui_diff(self._event(5))
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertTrue(body["terminated"])
+        self.assertEqual("session_changed", body["termination"])
+        self.assertEqual([], body["events"])
+        self.assertEqual(0, body["content_bytes"])
+
+    async def test_bound_poll_returns_events_when_not_revoked(self):
+        self._connect()
+        self.core.submit_command("stream_start", {})
+        task = asyncio.create_task(self._http("GET", "/events?since=0&timeout_ms=1000", token=self.token))
+        await asyncio.sleep(0.05)
+        self.core.note_ui_diff(self._event(9))
+        status, body = await asyncio.wait_for(task, timeout=2)
+        self.assertEqual(200, status)
+        self.assertNotIn("terminated", body)
+        self.assertFalse(body["timeout"])
+        self.assertEqual(1, body["count"])
+        self.assertEqual(9, body["rev"])
+        self.assertEqual("검색", body["events"][0]["added"][0]["t"])
+
+    async def test_unbound_poll_keeps_legacy_timeout_without_termination(self):
+        # 폰 연결·활동 세션 없이 들어온 폴링 — 구형 동작 유지(timeout:true · terminated 없음)
+        status, body = await self._http("GET", "/events?since=0&timeout_ms=30", token=self.token)
+        self.assertEqual(200, status)
+        self.assertTrue(body["timeout"])
+        self.assertNotIn("terminated", body)
+        self.assertEqual([], body["events"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -50,10 +50,20 @@ object V024Contract {
     val ALL_CAPABILITIES: List<String> = REQUIRED_CAPABILITIES + OPTIONAL_CAPABILITIES
 
     /**
-     * PR-1 시점 구현 완료 키 집합 — **비어 있음**(새 기능 전부 기본 비활성).
-     * PR-2~PR-5 가 각 가드를 실제로 구현·검증한 뒤 해당 키만 여기에 추가한다.
+     * 구현 완료 키 집합 — PR-1 시점엔 비어 있었다(새 기능 전부 기본 비활성).
+     * PR-2 가 **실제로 구현·테스트 통과한 가드**만 이 집합에 올린다(구현 안 된 키는 넣지 않는다):
+     *  · `foreground_abort` — `onWindowChanged` 이탈 즉시 ABORT · `tree`/`screenshot` 직렬화 전 재검사 · 4012 · 복귀 유예 0
+     *  · `multi_window_binding` — payload `windows[]`/`window_id`/`display_id` · 동일 앱 복수 창 `ambiguous_window` 차단
+     *  · `webview_doc_binding` — payload `doc_generation` 세션 승인·고정 · 다른 문서 쓰기 `webview_document_unverified` 차단
+     *  · `progress_lock_recheck` — 브리지 `/events` 롱폴 + 컨트롤러 응답 반환 직전 잠금·소유권·세션 재확인(X30 · 내용 0바이트)
+     * 나머지 5필수 키(`targeted_type_text`·`fresh_target_resolution`·`actionable_node_ranking`·`compound_field_guard`·`sheet_context_verification`)는 PR-3.
      */
-    val IMPLEMENTED_CAPABILITIES: Set<String> = emptySet()
+    val IMPLEMENTED_CAPABILITIES: Set<String> = linkedSetOf(
+        "foreground_abort",
+        "multi_window_binding",
+        "webview_doc_binding",
+        "progress_lock_recheck",
+    )
 
     /** `session_start`·`session_status` 응답의 `capabilities` 객체 — 11키 전부, 구현된 키만 `true`. */
     fun sessionCapabilities(implemented: Set<String> = IMPLEMENTED_CAPABILITIES): Map<String, Boolean> =

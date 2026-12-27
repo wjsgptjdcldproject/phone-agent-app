@@ -190,7 +190,11 @@ class AgentAccessibilityService : AccessibilityService() {
             if (!pkg.isNullOrBlank()) {
                 // 새 창이 올라오면 그 패키지를 전경 후보로 반영(다음 refreshWindows 가 확정).
                 foregroundProbabilityHint(pkg)
-                PhoneAgentApp.from(this).controller.onWindowChanged(pkg)
+                // v0.2.4 PR-2 — 전경 이탈 판정은 **창 전환**(WINDOW_STATE_CHANGED · WINDOWS_CHANGED)에만 통지한다.
+                //  콘텐츠 변경(CONTENT_CHANGED)은 다른 패키지(시스템 UI·키보드·오버레이 등)에서도 오므로 오탐이 된다.
+                if (type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                    PhoneAgentApp.from(this).controller.onWindowChanged(pkg)
+                }
             }
         }
         val cfg = streamConfig
@@ -483,6 +487,37 @@ class AgentAccessibilityService : AccessibilityService() {
 
     /** v0.1.8 A06 — 활성 루트 창 id. 활성 루트가 없으면 null. */
     fun rootWindowId(): Int? = runCatching { rootInActiveWindow?.windowId }.getOrNull()
+
+    /** v0.2.4 PR-2 — 활성 루트(`rootInActiveWindow`)의 패키지. 읽지 못하면 null. */
+    fun rootWindowPackage(): String? = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * v0.2.4 PR-2 — 접근성 창 목록 스냅샷(X21 · tree/screenshot payload `windows[]` · IME 창 예외 판정).
+     *  · `window_id` · `display_id`(API 30+) · `package`(창 루트 패키지) · `type`(application|input_method|overlay) · `focused`.
+     *  · 창 루트 패키지 조회는 창당 1회(Binder) — 이탈 후보·관찰 응답 시에만 불린다.
+     */
+    fun windowSnapshot(): List<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta> {
+        val wins = runCatching { windows }.getOrNull().orEmpty()
+        val out = ArrayList<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta>(wins.size)
+        for (w in wins) {
+            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull().orEmpty()
+            val type = when (w.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_APPLICATION
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_INPUT_METHOD
+                else -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_OVERLAY
+            }
+            out.add(
+                com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta(
+                    windowId = w.id,
+                    displayId = w.displayId,
+                    packageName = pkg,
+                    type = type,
+                    focused = w.isFocused,
+                ),
+            )
+        }
+        return out
+    }
 
     /** v0.1.8 A06 — 현재 화면 회전(Display rotation). 읽지 못하면 -1. */
     fun displayRotation(): Int = runCatching { display?.rotation ?: -1 }.getOrDefault(-1)

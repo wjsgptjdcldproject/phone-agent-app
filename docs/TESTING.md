@@ -1,5 +1,26 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.4 PR-2 — 전경·취소 보강 (2026-12-27 · 격리 브랜치 `feat/v024-pr2-foreground-cancel` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §7 · 보고서: `work/phone-agent-v024-pr2-2026-12-27/REPORT.md`.
+
+### 코드 변경
+- `core/V024GuardPolicy.kt` (신규) — `evaluateForeground`(expected·IME 예외·BOOTSTRAP) · `WindowMeta`/`windowsJson`/`appWindows`/`bindWindow`/`windowBindingVerdict`(X21) · `DocNode`/`isWebview`/`docGeneration`/`webviewWriteVerdict`(X17) · `sessionStartBlockCode`(X25 후반) · `ForegroundGuard`(세션 epoch 별 이탈 차단 · 창 결합 · 문서 세대 승인).
+- `core/Protocol.kt` — `foregroundEscaped(..., epochInvalidated)` → `data.epoch_invalidated`. `core/ActivitySessionPolicy.kt` — `SessionEndReason.FOREGROUND_ESCAPED("foreground_escaped")`.
+- `core/V024Contract.kt` — `IMPLEMENTED_CAPABILITIES` = `foreground_abort` · `multi_window_binding` · `webview_doc_binding` · `progress_lock_recheck`(실제 구현·검증 키만).
+- `service/AgentAccessibilityService.kt` — `windowSnapshot()`(접근성 창 목록: window_id·display_id·package·type·focused) · `rootWindowPackage()`.
+- `service/AgentController.kt` — `onWindowChanged` 이탈 즉시 ABORT · `handleTree`/`handleScreenshot` 직렬화 전 재검사(이탈 시 노드·픽셀 0 · 비트맵 recycle) · `handleRequest` 명령 준비 직전 검사(이탈 차단 → 전경 → 창 → 웹뷰 문서 세대) · `session_start` 잠금 시작 차단 · 관찰 메타(`window_id`·`display_id`·`windows[]`·`doc_generation`) · `handleFrame` 응답 반환 직전 X30 재확인(`terminateReplyIfRevoked`).
+- `bridge/phone_agent_bridge.py` — `poll_termination_code` · `bind_progress_owner` · `ui_poll_termination` · `discard_ui_buffer` · `/events` 롱폴 반환 직전 재확인(`terminated`·`termination`·`content_bytes:0`).
+
+### 테스트 (신규 `ControllerV024Pr2RegressionTest` · 기존 515 + PR-1 22 유지)
+| 검증 | 결과 |
+|---|---|
+| `./gradlew :app:testDebugUnitTest` | **561 tests, 0 failed, 0 errors, 0 skipped** (80 XML = 기존 515/78 + PR-1 22/1 + PR-2 `ControllerV024Pr2RegressionTest` 24/1) |
+| `./gradlew :app:lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 (기준선 43 그대로 · 신규 파일 지적 0) |
+| `python3 -m unittest discover -s bridge/tests` | **82 tests OK** (기존 73 + PR-2 9: `poll_termination_code` 우선순위 · `ui_poll_termination` 상태 · 내용 버퍼 폐기 · `/events` 롱폴 locked·owner_revoked·session_changed·정상·구형 타임아웃) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** (변경 0) |
+| 실기기 · 배포 | **0건** — `SM_S928N` 비접촉 · `adb install` 0 · 브리지 재기동 0 · Release/태그/푸시/`/phone-agent/` 배포 0 |
+
 ## v0.2.4 PR-1 — 계약 고정 (2026-12-27 · 격리 브랜치 `feat/v024-pr1-contracts` · **미배포 · 실기기 비접촉**)
 
 계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) (기준선 `work/phone-agent-v024-prep-2026-12-27/CONTRACTS.md` · 감사 `V024_AUDIT_EDGE30.md` §6.1) · 보고서: `work/phone-agent-v024-pr1-2026-12-27/REPORT.md`.

@@ -140,6 +140,8 @@ enum class SessionEndReason(val key: String) {
     OFF("off"),
     SERVICE_LOST("service_lost"),
     ERROR("error"),
+    /** v0.2.4 PR-2 — `expected_package` 이탈 즉시 ABORT(복귀 유예 0 · epoch 무효화). `termination_reason` 에 그대로 싣는다. */
+    FOREGROUND_ESCAPED("foreground_escaped"),
 }
 
 /**

@@ -125,13 +125,14 @@ class ControllerV024RegressionTest {
 
     @Test
     fun pr1CapabilitiesReportAllElevenKeysFalseSoHostRefusesNewMissions() {
-        assertTrue("PR-1 은 새 기능 기본 비활성", V024Contract.IMPLEMENTED_CAPABILITIES.isEmpty())
-        val caps = V024Contract.sessionCapabilities()
-        assertEquals(V024Contract.ALL_CAPABILITIES, caps.keys.toList())
-        assertEquals(11, caps.size)
-        assertTrue("PR-1 기본값은 전부 false", caps.values.all { !it })
+        // v0.2.4 PR-2 가 실제 구현·검증한 가드 키만 IMPLEMENTED_CAPABILITIES 에 올렸다 — PR-1 기준선(구현 키 0 → 전부 false)은
+        // '빈 구현 집합'으로 재현해 검증한다(규칙 자체는 그대로: 구현 안 된 키는 false · 호스트는 capability_missing 으로 거절).
+        val pr1Baseline = V024Contract.sessionCapabilities(emptySet())
+        assertEquals(V024Contract.ALL_CAPABILITIES, pr1Baseline.keys.toList())
+        assertEquals(11, pr1Baseline.size)
+        assertTrue("PR-1 기준선(구현 키 0)은 전부 false", pr1Baseline.values.all { !it })
         // 호스트 판정: 필수 9키 전부 누락 → capability_missing (open_app 조차 보내지 않는다)
-        assertEquals(V024Contract.REQUIRED_CAPABILITIES, V024Contract.missingRequiredCapabilities(caps))
+        assertEquals(V024Contract.REQUIRED_CAPABILITIES, V024Contract.missingRequiredCapabilities(pr1Baseline))
         // 구형(v0.2.3) 폰 — capabilities 자체가 없음
         assertEquals(V024Contract.REQUIRED_CAPABILITIES, V024Contract.missingRequiredCapabilities(emptyMap()))
     }

@@ -207,6 +207,24 @@ def rpc_error(req_id: str, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+# v0.2.4 PR-2 — X30: 진행 이벤트 롱폴 반환 직전 재확인 종료 코드(폰 V024Contract.pollTerminationCode 와 같은 우선순위)
+PROGRESS_TERMINATION_CODES = ("locked", "owner_revoked", "session_changed")
+
+
+def poll_termination_code(locked: bool, ownership_valid: bool, session_active: bool) -> Optional[str]:
+    """X30 — 잠금 → 소유권 회수 → 세션 종료 우선순위. 철회가 없으면 None(정상 반환).
+
+    철회가 있으면 호출자는 내용 버퍼를 폐기하고 이 코드만 돌려준다(본문 0바이트).
+    """
+    if locked:
+        return "locked"
+    if not ownership_valid:
+        return "owner_revoked"
+    if not session_active:
+        return "session_changed"
+    return None
+
+
 def pending_operation_of(reply: Any) -> Optional[Dict[str, Any]]:
     """v0.1.8 A12 — 폰의 승인 대기 중간 응답인가(순수 함수 · 테스트 대상).
 
@@ -700,6 +718,42 @@ class BridgeCore:
         finally:
             if fut in self._ui_waiters:
                 self._ui_waiters.remove(fut)
+
+    # ---- v0.2.4 PR-2 X30 — 진행 이벤트 롱폴 반환 직전 잠금·소유권·세션 재확인
+    def bind_progress_owner(self) -> Tuple[Optional[str], bool]:
+        """롱폴 입구 — 진행 이벤트 스트림의 소유 연결(session_id)과 활동 세션 상태를 캐처한다."""
+        sess = self.session
+        owner = sess.session_id if (sess is not None and sess.alive) else None
+        was_active = bool(self.activity_session.get("active"))
+        return owner, was_active
+
+    def ui_poll_termination(self, owner_session_id: Optional[str], was_active: bool) -> Optional[str]:
+        """X30 — `/events` 롱폴 반환 직전 재확인.
+
+        · 폰 연결·활동 세션이 없던 입구(구형 폴링 · 기존 테스트)는 종료 판정을 하지 않는다(None).
+        · 반등 중 잠금(인증 실패 잠금) → `locked`
+        · 소유 연결이 다른 세션으로 교체됨 → `owner_revoked`
+        · 연결 끊김 · 활동 세션 종료 → `session_changed`
+        """
+        if owner_session_id is None and not was_active:
+            return None
+        sess = self.session
+        alive_now = bool(sess is not None and sess.alive)
+        locked = self.auth_locked()
+        ownership_valid = True
+        if owner_session_id is not None and alive_now and sess.session_id != owner_session_id:
+            ownership_valid = False
+        if owner_session_id is not None and not alive_now:
+            session_active = False
+        else:
+            session_active = alive_now and (bool(self.activity_session.get("active")) if was_active else True)
+        return poll_termination_code(locked=locked, ownership_valid=ownership_valid, session_active=session_active)
+
+    def discard_ui_buffer(self) -> int:
+        """X30 — 철회된 진행 롱폴의 내용 버퍼를 폐기한다(남은 이벤트 0). ui_rev 는 되돌리지 않는다(재재생 금지)."""
+        n = len(self.ui_events)
+        self.ui_events.clear()
+        return n
 
     # ---- app-map 캐시(힌트)
     def _app_maps_dir(self) -> Path:
@@ -1583,7 +1637,25 @@ class BridgeServer:
                 except (TypeError, ValueError):
                     await self._respond(writer, 400, {"ok": False, "error": "invalid_timeout"}); return
                 timeout_ms = max(0, min(timeout_ms, EVENTS_MAX_TIMEOUT_MS))
+                # v0.2.4 PR-2 — X30: 입구에서 진행 스트림 소유를 묶고, 반환 직전 잠금·소유권·세션을 재확인한다.
+                owner_sid, was_active = self.core.bind_progress_owner()
                 timed_out, events = await self.core.wait_ui_event(since, timeout_ms)
+                termination = self.core.ui_poll_termination(owner_sid, was_active)
+                if termination is not None:
+                    # 철회 — 내용 버퍼 폐기 · 종료 코드만(본문 0바이트).
+                    self.core.discard_ui_buffer()
+                    await self._respond(writer, 200, {
+                        "ok": True,
+                        "since": since,
+                        "rev": self.core.ui_rev,
+                        "timeout": False,
+                        "terminated": True,
+                        "termination": termination,
+                        "events": [],
+                        "count": 0,
+                        "content_bytes": 0,
+                    })
+                    return
                 await self._respond(writer, 200, {
                     "ok": True,
                     "since": since,

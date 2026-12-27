@@ -70,6 +70,8 @@ import com.chunbong.phoneagent.core.SessionStartPolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.core.V024Contract
+import com.chunbong.phoneagent.core.V024GuardPolicy
+import com.chunbong.phoneagent.core.ForegroundGuard
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.TreeSnapshot
@@ -177,6 +179,8 @@ class AgentController(private val context: Context) {
     private val activeUntilMs: Long get() = if (activitySession.active) activitySession.idleUntilMs else 0L
     /** v0.1.13 — 작업 세션(상시 아일랜드 수명) — 명령·session_start 로 시작, session_end·유휴 60초·STOP·연결 단절 시 종료. */
     private val activitySession = ActivitySession()
+    /** v0.2.4 PR-2 — 전경 계약 상태(foreground_abort · multi_window_binding · webview_doc_binding). 세션 epoch 별. */
+    private val foregroundGuard = ForegroundGuard()
     private var sessionTimerJob: Job? = null
     private var sessionTickJob: Job? = null
     /** v0.1.13 — 아일랜드에 표시 중인 마지막 명령 메서드(진단용). */
@@ -442,6 +446,8 @@ class AgentController(private val context: Context) {
                 expectedPackage = valid?.expectedPackage ?: emptyList(),
                 onForegroundEscape = valid?.onForegroundEscape,
             )
+            // v0.2.4 PR-2 — 새 epoch 전경 계약 시작(이전 이탈 차단 해제 · 창·문서 세대 결합 초기화).
+            foregroundGuard.onSessionStart(epoch = activitySession.epoch, expectedPackage = activitySession.expectedPackage)
             currentCommandLabel = CommandLabelPolicy.sessionStartLabel(activitySession.label)
             Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms fast=$fast started=$started epoch=${activitySession.epoch} legacy=${valid?.legacy}")
             island?.showSessionWaiting(currentCommandLabel)
@@ -522,6 +528,9 @@ class AgentController(private val context: Context) {
         lastSessionEndReason = reason.key
         sessionCommandInFlight = null
         currentCommandLabel = ""
+        // v0.2.4 PR-2 — 전경 이탈 종료(FOREGROUND_ESCAPED)가 아니면 이탈 차단·창·문서 결합을 해제한다.
+        //  (이탈 종료는 새 session_start·session_end 까지 차단을 유지한다 — 복귀 유예 0)
+        if (reason != SessionEndReason.FOREGROUND_ESCAPED) foregroundGuard.onSessionEnd()
         activitySession.end()
         // v0.2.0 — 이벤트 스트림 구독은 세션 동안만 — 세션이 끝나면 비용 0 상태로 돌린다.
         service?.stopStream()
@@ -667,6 +676,209 @@ class AgentController(private val context: Context) {
             lastForegroundPackage = foregroundPackage
             // 화면 내용 변경 → CONFIRM 대기 항목은 화면 지문 대조에서 걸러진다(ApprovalGate).
         }
+        // v0.2.4 PR-2 — **전경 계약(foreground_abort)**: expected_package 이탈 감지 시 session_epoch 즉시 취소.
+        //  · 우리 오버레이(아일랜드·글래스·STOP) 창 이벤트는 이탈이 아니다.
+        //  · 구형(v0.2.3) 세션(예상 패키지 없음)은 전경 제한 없음(하위 호환).
+        //  · IME 창은 실제 앱 창(active) 패키지가 허용 목록 안일 때만 `allow_ime_window`(오탐 제외).
+        //  · 이탈 확정 뒤 추가 UI 명령 0 — 복귀 유예 0(새 session_start 전까지 FOREGROUND_ESCAPED 고정).
+        val pkg = foregroundPackage ?: return
+        if (pkg == context.packageName) return
+        if (!activitySession.active) return
+        val expected = activitySession.expectedPackage
+        if (expected.isEmpty()) return
+        if (pkg in expected) return
+        val svc = service ?: return
+        val wins = svc.windowSnapshot()
+        val imeWin = wins.firstOrNull { it.type == V024GuardPolicy.WINDOW_TYPE_INPUT_METHOD && it.packageName == pkg }
+        val probe = if (imeWin != null) {
+            val rootPkg = svc.rootWindowPackage()
+            val activeApp = rootPkg ?: wins.firstOrNull { it.isAppWindow && it.focused }?.packageName
+            ForegroundProbe(actual = pkg, windowKind = V024GuardPolicy.WINDOW_KIND_IME, activeAppPackage = activeApp)
+        } else {
+            // 실제 앱·시스템 창 이벤트 — 이벤트 패키지가 곳 전경이다(전환 경합에서도 이탈을 놓치지 않는다).
+            ForegroundProbe(actual = pkg, windowKind = V024GuardPolicy.WINDOW_KIND_APP, activeAppPackage = null)
+        }
+        val verdict = V024GuardPolicy.evaluateForeground(expected, probe.actual, probe.windowKind, probe.activeAppPackage)
+        if (verdict.abort) abortForegroundEscape(actual = verdict.actual ?: pkg, atStep = AT_STEP_WINDOW_CHANGED)
+    }
+
+    // ------------------------------------------------------------ v0.2.4 PR-2 전경·창·문서 가드
+    /** 전경 재판정 입력: 지금 화면 후보 패키지·창 종류(IME 예외)·실제 앱 창 패키지. */
+    private data class ForegroundProbe(val actual: String?, val windowKind: String, val activeAppPackage: String?)
+
+    /**
+     * 지금 화면의 전경 후보를 접근성 창 목록으로 판정한다.
+     *  · 최상위 후보가 IME 창이면 `windowKind=ime` + 실제 앱 창 패키지(`rootInActiveWindow` 우선, 없으면 포커스 앱 창).
+     *  · 아니면 `rootInActiveWindow` 패키지(없으면 이벤트 힌트 `foregroundPackage`).
+     */
+    private fun probeForeground(svc: AgentAccessibilityService, windows: List<V024GuardPolicy.WindowMeta> = svc.windowSnapshot()): ForegroundProbe {
+        val wins = windows
+        val rootPkg = svc.rootWindowPackage()
+        val candidate = svc.foregroundPackage?.takeIf { it.isNotBlank() }
+        val imeWin = wins.firstOrNull {
+            it.type == V024GuardPolicy.WINDOW_TYPE_INPUT_METHOD && candidate != null && it.packageName == candidate
+        }
+        if (imeWin != null) {
+            val activeApp = rootPkg ?: wins.firstOrNull { it.isAppWindow && it.focused }?.packageName
+            return ForegroundProbe(actual = imeWin.packageName, windowKind = V024GuardPolicy.WINDOW_KIND_IME, activeAppPackage = activeApp)
+        }
+        val activeApp = wins.firstOrNull { it.isAppWindow && it.focused }?.packageName ?: rootPkg
+        return ForegroundProbe(actual = rootPkg ?: candidate, windowKind = V024GuardPolicy.WINDOW_KIND_APP, activeAppPackage = activeApp)
+    }
+
+    /**
+     * v0.2.4 PR-2 — 전경 계약 검사: 이탈이면 epoch 취소 후 FOREGROUND_ESCAPED 응답(내용은 직렬화 전이라 0), 허용·구형 세션이면 null.
+     *  · 이미 이탈 확정된 epoch 은 같은 FOREGROUND_ESCAPED 응답을 그대로 돌려준다(복귀 유예 0).
+     *  · `expected_package` 가 없는 구형(v0.2.3) 세션·비활성 세션은 검사하지 않는다(하위 호환).
+     */
+    private fun foregroundAbortResponse(
+        id: String,
+        svc: AgentAccessibilityService,
+        atStep: String,
+        windows: List<V024GuardPolicy.WindowMeta>? = null,
+    ): RpcResponse? {
+        foregroundGuard.escape?.let { esc ->
+            return Protocol.foregroundEscaped(id, esc.expected, esc.actual, esc.atStep, epochInvalidated = true)
+        }
+        val expected = activitySession.expectedPackage
+        if (!activitySession.active || expected.isEmpty()) return null
+        val probe = if (windows != null) probeForeground(svc, windows) else probeForeground(svc)
+        val verdict = V024GuardPolicy.evaluateForeground(expected, probe.actual, probe.windowKind, probe.activeAppPackage)
+        if (!verdict.abort) return null
+        val esc = abortForegroundEscape(actual = verdict.actual, atStep = atStep)
+        return Protocol.foregroundEscaped(id, esc.expected, esc.actual, esc.atStep, epochInvalidated = true)
+    }
+
+    /**
+     * v0.2.4 PR-2 — 전경 이탈 확정: epoch 즉시 무효화(`session_epoch` 취소 · 종료 사유 `foreground_escaped`) 후
+     * 세션을 내리고 진행 중 동작을 무효화한다. 이 epoch 의 추가 UI 명령은 0(복귀 유예 0).
+     */
+    private fun abortForegroundEscape(actual: String?, atStep: String): ForegroundGuard.Escape {
+        val epoch = activitySession.epoch
+        val expected = activitySession.expectedPackage.ifEmpty { foregroundGuard.expectedPackage }
+        val esc = foregroundGuard.recordEscape(epoch, expected, actual, atStep)
+        Log.i(TAG, "foreground escaped — epoch=$epoch expected=$expected actual=$actual at_step=$atStep → epoch 취소(복귀 유예 0)")
+        SessionEndPolicy.abortInFlight(killSwitch)
+        approvalGate.invalidate()
+        pendingConfirmAction = null
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
+        cancelConfirmWatch()
+        glass?.hide()
+        sweep?.cancel("foreground_escaped")
+        discardPendingSweep()
+        endSession(SessionEndReason.FOREGROUND_ESCAPED, immediate = true)
+        return esc
+    }
+
+    /**
+     * v0.2.4 PR-2 — X21 동일 앱 복수 창 모호성 차단: 첫 관찰에서 단일 앱 창을 결합하고,
+     * 결합이 모호해졌거나 여러 창이면 `ambiguous_window` 오류(동작·직렬화 0). 허용이면 null.
+     */
+    private fun windowAmbiguityResponse(id: String, windows: List<V024GuardPolicy.WindowMeta>): RpcResponse? {
+        foregroundGuard.bindWindowIfNeeded(windows)
+        val verdict = foregroundGuard.windowVerdict(windows)
+        if (verdict == null) return null
+        Log.i(TAG, "window binding ambiguous — windows=${V024GuardPolicy.appWindows(windows).size} bound=${foregroundGuard.boundWindow} → 동작 차단")
+        return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, verdict)
+    }
+
+    /** 의미 트리 노드 → X17 문서 세대 다이제스트 입력(원문 텍스트는 다이제스트에만 섞고 payload 에 새로 싣지 않는다). */
+    private fun docNodesOf(tree: TreeSnapshot): List<V024GuardPolicy.DocNode> = tree.nodes.map { n ->
+        V024GuardPolicy.DocNode(
+            className = n.className,
+            viewId = n.viewId,
+            bounds = listOf(n.bounds.left.toInt(), n.bounds.top.toInt(), n.bounds.right.toInt(), n.bounds.bottom.toInt()),
+            depth = n.depth,
+            text = if (n.isPassword) "" else n.text,
+            description = n.contentDescription,
+        )
+    }
+
+    /**
+     * v0.2.4 PR-2 — 명령 입구(명령 준비 직전) 검사: 이탈 확정 차단(복귀 유예 0) → 전경 재확인 → 창 결합 → (쓰기 명령) 웹뷰 문서 세대.
+     *  · `expected_package` 가 없는 구형(v0.2.3) 세션은 전경 검사를 하지 않는다.
+     */
+    private fun foregroundCommandGuardResponse(id: String, method: String, svc: AgentAccessibilityService): RpcResponse? {
+        if (method !in ForegroundGuard.UI_COMMAND_METHODS) return null
+        foregroundGuard.escape?.let { esc ->
+            return Protocol.foregroundEscaped(id, esc.expected, esc.actual, esc.atStep, epochInvalidated = true)
+        }
+        val expected = activitySession.expectedPackage
+        if (!activitySession.active || expected.isEmpty()) return null
+        val windows = svc.windowSnapshot()
+        foregroundAbortResponse(id, svc, method, windows)?.let { return it }
+        windowAmbiguityResponse(id, windows)?.let { return it }
+        if (method in ForegroundGuard.WRITE_METHODS && foregroundGuard.approvedDocGeneration != null) {
+            // X17 — 세션에서 승인한 웹뷰 문서 세대와 현재 문서가 다르면 쓰기 비활성(webview_document_unverified).
+            val reuse = currentTiming().reuseSnapshotMs
+            val tree = runCatching { svc.readSemanticTree(fresh = false, maxAgeMs = maxOf(reuse, 120L)) }.getOrNull()
+            if (tree != null) {
+                val verdict = foregroundGuard.docWriteVerdict(docNodesOf(tree))
+                if (verdict != null) {
+                    Log.i(TAG, "webview doc binding — approved=${foregroundGuard.approvedDocGeneration} current=${V024GuardPolicy.docGeneration(docNodesOf(tree))} → write blocked")
+                    return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, verdict)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * v0.2.4 PR-2 — tree/screenshot 응답의 관찰 메타(X17 · X21): `window_id` · `display_id` · `windows[]` · `doc_generation`.
+     *  · `doc_generation` 은 웹뷰가 아니면 JsonNull(네이티브 검색창은 문서 세대 없음).
+     *  · 세션 첫 웹뷰 관찰에서 이 세대를 승인·고정한다(이후 다른 문서는 쓰기 차단).
+     */
+    private fun observationMetaJson(
+        svc: AgentAccessibilityService,
+        windows: List<V024GuardPolicy.WindowMeta>,
+        docGeneration: String?,
+    ): JsonObject {
+        val rootWinId = svc.rootWindowId() ?: -1
+        val activeWin = windows.firstOrNull { it.windowId == rootWinId }
+            ?: windows.firstOrNull { it.isAppWindow && it.focused }
+        return buildJsonObject {
+            put("window_id", JsonPrimitive(activeWin?.windowId ?: rootWinId))
+            put("display_id", JsonPrimitive(activeWin?.displayId ?: -1))
+            put("windows", V024GuardPolicy.windowsJson(windows))
+            if (docGeneration != null) put("doc_generation", JsonPrimitive(docGeneration)) else put("doc_generation", JsonNull)
+        }
+    }
+
+    /**
+     * v0.2.4 PR-2 — X30 롱폴·응답 반환 직전 재확인: 잠금(잠금·화면 꺼짐) · 소유권(연결 세대) · 세션.
+     * 철회가 없으면 null.
+     */
+    private fun controllerTerminationCode(epoch: Long): String? = V024Contract.pollTerminationCode(
+        locked = isKeyguardLocked() || !isInteractive(),
+        ownershipValid = isCurrentEpoch(epoch),
+        sessionActive = activitySession.active,
+    )
+
+    /**
+     * v0.2.4 PR-2 — X30: 내용 응답을 돌려주기 직전 잠금·소유권·세션을 다시 본다. 철회면 내용 버퍼를 버리고 종료 코드만.
+     *  · 이미 오류(FOREGROUND_ESCAPED 등)인 응답은 건드리지 않는다.
+     *  · 내용 응답(ok)은 폐기하고 `error.data{termination, content_bytes:0, buffer_discarded:true}` 만 돌려준다.
+     */
+    private fun terminateReplyIfRevoked(request: RpcRequest, epoch: Long, response: RpcResponse): RpcResponse {
+        if (request.method !in ForegroundGuard.UI_COMMAND_METHODS) return response
+        if (response.result == null) return response
+        val termination = controllerTerminationCode(epoch) ?: return response
+        Log.i(TAG, "reply suppressed by termination=$termination method=${request.method} — 내용 버퍼 폐기(본문 0)")
+        val code = when (termination) {
+            "locked" -> Protocol.Errors.LOCKED
+            "owner_revoked" -> Protocol.Errors.UNAUTHENTICATED
+            else -> Protocol.Errors.NOT_ALLOWED
+        }
+        return Protocol.error(
+            request.id,
+            code,
+            termination,
+            buildJsonObject {
+                put("termination", JsonPrimitive(termination))
+                put("content_bytes", JsonPrimitive(0))
+                put("buffer_discarded", JsonPrimitive(true))
+            },
+        )
     }
 
     /** v0.2.0 — `ui_diff` 알림 프레임(JSON-RPC notification · id 없음)을 인증된 현재 연결로 푸시한다. */
@@ -1619,10 +1831,12 @@ class AgentController(private val context: Context) {
             recoverAfterInternalError()
             Protocol.error(request.id, Protocol.Errors.INTERNAL_ERROR, "internal_error")
         }
+        // v0.2.4 PR-2 (X30) — 응답을 돌려주기 직전 잠금·소유권(연결 세대)·세션을 재확인한다. 철회면 내용을 버리고 종료 코드만.
+        val gated = terminateReplyIfRevoked(request, epoch, response)
         // 응답은 요청이 온 세대의 연결로만 — 세대가 바뀌었으면 버린다(결과 불명).
-        reply(epoch, response)
+        reply(epoch, gated)
         // v0.1.13 — 명령 완료: 세션 유휴 마감을 완료 시각으로 연장하고 아일랜드를 대기 문구(또는 오류)로 돌린다.
-        if (ActivitySessionPolicy.isSessionCommand(request.method)) completeCommandSession(request.method, response)
+        if (ActivitySessionPolicy.isSessionCommand(request.method)) completeCommandSession(request.method, gated)
     }
 
     /**
@@ -1690,6 +1904,15 @@ class AgentController(private val context: Context) {
         if (req.method == "session_start" && V024Contract.parseSessionStart(req.params) is V024Contract.SessionStartParse.Invalid) {
             return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "invalid_params")
         }
+        // v0.2.4 PR-2 (X25 후반) — 잠금 상태 시작 차단: 잠금·화면 꺼짐이면 세션을 시작하지 않는다(epoch 시작 0).
+        if (req.method == "session_start") {
+            when (V024GuardPolicy.sessionStartBlockCode(locked = isKeyguardLocked(), interactive = isInteractive())) {
+                V024GuardPolicy.CODE_LOCKED -> return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+                V024GuardPolicy.CODE_SCREEN_OFF -> return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+            }
+        }
+        // v0.2.4 PR-2 — 명령 준비 직전 전경·창·문서 세대 검사(이탈 확정 뒤 추가 UI 명령 0 · 복귀 유예 0).
+        foregroundCommandGuardResponse(id, req.method, svc)?.let { return it }
         // v0.1.13 — 실제 명령이 실행되는 순간 세션 자동 시작(또는 연장) + 아일랜드에 이 동작 한 줄 표시.
         //  status·hello·stop·session_status 는 시작·연장하지 않는다(ActivitySessionPolicy.NON_SESSION_METHODS).
         // v0.2.0 — stream_state·stream_stop 도 세션을 열지 않는다(스트림 해제가 새 세션을 만드는 역전 방지).
@@ -1796,6 +2019,8 @@ class AgentController(private val context: Context) {
      *  · hybrid — 트리로 텍스트를 못 읽는 예외 화면(WebView·Canvas 등)이면 `needs_screenshot:true` 로 알리고 `read_mode` 를 밝힌다.
      */
     private fun handleTree(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
+        // v0.2.4 PR-2 — 직렬화 전 전경 재검사(이탈 확정·이탈 시 노드 직렬화 0 · FOREGROUND_ESCAPED).
+        foregroundAbortResponse(id, svc, "tree")?.let { return it }
         val hintObj = (params?.get("hint") as? JsonObject) ?: (params?.get("app_map_hint") as? JsonObject)
         val parsedHint = HybridReadPolicy.parseHint(hintObj)
         // v0.2.1 (F4) — 받은 힌트는 자기 패키지 키로만 캐시한다(다른 앱 화면에 붙지 않는다).
@@ -1813,6 +2038,13 @@ class AgentController(private val context: Context) {
         }
         val scan = guard().keywordScan(ctx)
         val labels = scan.hits.groupBy { it.nodeIndex }.toSortedMap().mapValues { it.value.first().category.key }
+        // v0.2.4 PR-2 — 직렬화 직전 재검사(그 사이 전경 이탈·복수 창 모호성 → 노드 직렬화 0 · FOREGROUND_ESCAPED/ambiguous_window).
+        val windows = svc.windowSnapshot()
+        foregroundAbortResponse(id, svc, "tree", windows)?.let { return it }
+        windowAmbiguityResponse(id, windows)?.let { return it }
+        val docNodes = docNodesOf(tree)
+        val docGen = V024GuardPolicy.docGeneration(docNodes)
+        foregroundGuard.bindDocGenerationIfNeeded(docGen)
         // v0.2.1 (F4) — **전경 패키지 대조 필수**: 브리지가 보낸 스테일 힌트(예: 당근)가 다른 앱(픽클·카톡) 화면에 붙지 않는다.
         val foreground = svc.foregroundPackage?.takeIf { it.isNotBlank() } ?: tree.rootPackage
         val hint = HybridReadPolicy.resolveHint(parsedHint, appMapCache.get(foreground), foreground)
@@ -1820,6 +2052,7 @@ class AgentController(private val context: Context) {
         val sem = svc.lastSemantic()
         val needsShot = HybridReadPolicy.needsScreenshot(sem?.textNodeCount ?: 0, sem?.nodes?.size ?: tree.nodes.size)
         val readMode = HybridReadPolicy.chooseMode(svc.streamConfig != null, match != null, needsShot)
+        val meta = observationMetaJson(svc, windows, docGen)
         val result = buildJsonObject {
             put("ok", JsonPrimitive(true))
             put("verified", JsonPrimitive(true))
@@ -1834,6 +2067,8 @@ class AgentController(private val context: Context) {
             put("read_mode", JsonPrimitive(readMode.key))
             match?.let { put("app_map", it.toJson()) }
             if (scan.matched) put("keyword_guard", scan.toGuardJson("tree", tier = "L1"))
+            // v0.2.4 PR-2 — 관찰 메타(X21 창 세대 · X17 웹뷰 문서 세대).
+            for ((k, v) in meta) put(k, v)
             put("timings", timingsJson(t0))
         }
         return Protocol.ok(id, result)
@@ -1846,6 +2081,10 @@ class AgentController(private val context: Context) {
      *  · L1 — 일치 노드 중 보이는 것만 검게 덮는다(화면 밖·0크기는 건너뜀). 덮을 수 없으면 **캡처를 버리지 않고 텍스트 모드**로 강등한다(4005·데드엔드 금지).
      */
     private suspend fun handleScreenshot(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
+        // v0.2.4 PR-2 — 캐처·픽셀 직렬화 전 전경 재검사(이탈 시 픽셀 직렬화 0 · FOREGROUND_ESCAPED).
+        val preWindows = svc.windowSnapshot()
+        foregroundAbortResponse(id, svc, "screenshot", preWindows)?.let { return it }
+        windowAmbiguityResponse(id, preWindows)?.let { return it }
         val settings = settingsStore.get()
         if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
         val ifNoneMatch = str(params, "if_none_match")
@@ -1930,6 +2169,13 @@ class AgentController(private val context: Context) {
             return Protocol.ok(id, textMode)
         }
         val frameHash = svc.screenshotter?.lastFrameHash ?: 0L
+        // v0.2.4 PR-2 — 픽셀 직렬화(encodeJpeg) 직전 재검사: 그 사이 전경 이탈·창 모호성 → 비트맵 폐기·픽셀 0.
+        val shotWindows = svc.windowSnapshot()
+        foregroundAbortResponse(id, svc, "screenshot", shotWindows)?.let { bmp.recycle(); return it }
+        windowAmbiguityResponse(id, shotWindows)?.let { bmp.recycle(); return it }
+        val shotDocGen = V024GuardPolicy.docGeneration(docNodesOf(afterTree))
+        foregroundGuard.bindDocGenerationIfNeeded(shotDocGen)
+        val shotMeta = observationMetaJson(svc, shotWindows, shotDocGen)
         val b64 = encodeJpeg(bmp, quality)
         val result = buildJsonObject {
             put("ok", JsonPrimitive(true))
@@ -1940,6 +2186,7 @@ class AgentController(private val context: Context) {
             put("rev", JsonPrimitive(svc.currentRev()))
             put("frame_hash", JsonPrimitive(FrameHashPolicy.hexOf(frameHash)))
             if (scan.matched && plan != null) put("keyword_guard", scan.toGuardJson("screenshot", plan.maskedRegions, plan.invisible, tier = "L1"))
+            for ((k, v) in shotMeta) put(k, v)
             put("timings", timingsJson(t0))
         }
         return Protocol.ok(id, result)
@@ -2644,6 +2891,8 @@ class AgentController(private val context: Context) {
 
     companion object {
         private const val TAG = "AgentController"
+        /** v0.2.4 PR-2 — FOREGROUND_ESCAPED `error.data.at_step` — `onWindowChanged` 전경 이탈 감지 지점. */
+        private const val AT_STEP_WINDOW_CHANGED = "window_changed"
         private const val PREFS = "phone_agent_pairing"
         private const val KEY_PAIR_TOKEN = "pair_token_enc_v1"
         private const val KEY_PAIR_CODE = "pending_pair_code_enc_v1"
