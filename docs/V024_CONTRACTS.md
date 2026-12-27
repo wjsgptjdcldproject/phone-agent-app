@@ -181,3 +181,86 @@
 - **실기기 동작 0** — `SM_S928N` 비접촉 유지. 전경 이탈·IME 창 예외·복수 창·웹뷰 문서 세대·잠금 시작 차단·롱폴 철회는 **JVM 단위 테스트 + 브리지 파이썬 테스트 + 소스 대조**까지만 검증(실기기 RPC 왕복·타 앱 실동작은 [미확인]).
 - `doc_generation` 은 실기기 WebView 문서 세대 API 가 없어 **구조·텍스트 SHA-256 다이제스트**로 근사한다 — 같은 문서면 같고 문서가 바뀌면 달라지지만, 표시 텍스트·구조가 완전히 같은 다른 문서는 구분하지 못한다([추정] 합성 기준).
 - `windows[]`/`display_id` 는 접근성 창 목록(`AccessibilityWindowInfo.displayId` · API 30+) 기반이다 — 분할 화면·외부 디스플레이의 실제 동작은 [미확인].
+
+---
+
+## 8. PR-3 구현 — 대상·입력 (격리 브랜치 `feat/v024-pr3-target-input`)
+
+> 코드 정본: `core/V024TargetPolicy.kt` · `core/V024BootstrapPolicy.kt` · `core/V024Contract.kt` · `service/AgentController.kt` · `engine/NodeTreeReader.kt` · `engine/AccessibilityBackend.kt` · `engine/ActionExecutor.kt` · `bridge/phone_agent_bridge.py`
+> 테스트: `app/src/test/java/com/chunbong/phoneagent/core/ControllerV024Pr3RegressionTest.kt` · 실측 픽스처 `app/src/test/resources/v024/dg_tree_{price,search,after_type,used,filtered}.json`
+
+### 8.1 `tap_node` 확장 — `prefer=actionable` 정본 (`actionable_node_ranking` · `fresh_target_resolution`)
+
+- 요청: `tap_node {index?, text?, desc?, exact=false, prefer="actionable", exclude?, fresh=true, expected_rev?, expected_rev}` — 확장 파라미터(`prefer`·`exact`·`exclude`·`fresh`·`expected_rev`·`desc`) 중 하나라도 있으면 새 정책, 없으면 구형(v0.2.3) `NodeTarget.resolve` 그대로(하위 호환 — 입력 칸 텍스트 선택 유지).
+- `prefer`: `actionable`(실행 가능 clickable·Button·결과행·칩 우선 · editable 기본 제외) / `editable`(입력 칸 의도 · 기본 제외 대체) / `exact_only`(정확 일치만).
+- `exclude`: 기본 `["editable"]`(actionable·exact_only) · `prefer=editable` 는 기본 제외 없음. `index` 경로는 **명시한 경우에만** 적용.
+- `exact=true`: 부분 매칭 금지 → 정확 후보 없으면 `node_not_found`. 정확 후보가 모두 비클릭이면 가격 TextView 라벨 예외(연결 클릭 컨트롤 · 48×48px 미만이면 **라벨 중심** 터치 · `matched_by="label_text_exact"` · 연결 컨트롤 없으면 `target_not_actionable`).
+- 점수식: `100×exact + 60×clickable + 40×button + 30×의도된 설명 액션 + 20×같은 패키지 − 200×editable(actionable)` · 동점 → `ambiguous_target`.
+- 유효 후보: 너비>0 · 높이>0 · OFFSCREEN/PASSWORD 제외 · 뷰포트 교차.
+- `expected_rev` ≠ 현재 `rev` → `stale_snapshot` · 범위 밖·유효하지 않은 `index` → `target_changed` · 실측 B-3 `{"text":"노트북","exact":true}` → i=5 Button(d=노트북) [60,322,1263,495] center (661,408) `content_description_exact`(v0.2.3 은 i=1 EditText 를 골랐다 — 재현 테스트 포함) · B-4 `'가격'` → i=20 CheckBox(label i=19) center (1153,656).
+- 응답 확장(원문 텍스트 없음): `selected_index` · `matched_by` · `score` · `candidates` · `label_index?`.
+
+### 8.2 `type_text` 확장 — 대상 지정 입력 (`targeted_type_text`)
+
+- 요청: `type_text {index?, text, clear=false, submit=false, field_role?, fresh=true, expected_rev?}` — 확장 파라미터 중 하나라도 있으면 대상 지정 경로, 없으면 구형(v0.2.3) 포커스 입력.
+- `field_role ∈ {search_query, min_price, max_price}`. 역할은 입력 직전 최신 관찰에서 재해석한다(키보드 상승 재배치 · 색인 교체 대응 · 읽기 순서 위→아래·왼쪽→오른쪽).
+- `search_query` → X14 `composite_field_blocked` 검사 · `min_price`/`max_price` → X16 `sheet_context_unverified` 검사 · `submit=true` 는 검색 전용(`submit_not_allowed`).
+- `expected_rev` 불일치 `stale_snapshot` · 안전 검사 `sensitive_field`(비밀번호) · `field_not_editable` · `target_obscured`.
+- 포커스가 없으면 최신 좌표로 1회 탭 → **연속 2회 동일 (색인·경계·포커스)** 까지 최대 4회 재관찰(아니면 `bounds_unstable`) → `focused_editables` 유일성(0 → `no_focused_editable` · 2+ → `editable_ambiguous` · 대상과 다른 칸 → `focus_mismatch`).
+- 입력 뒤 fresh 재관찰 후검증: 대상 값 불일치 `typed_mismatch` · 다른 칸 값 변경 `other_field_changed`.
+- 응답 확장: `typed_into{i, bounds, before_text_len}` · `value_verified` · `other_fields_unchanged` · `field_role?` · (submit 시) `submitted:true`.
+- `clear=false` 는 기존 값 뒤에 덧붙임(신규 미션은 `clear=true` 전체 대체).
+
+### 8.3 `key enter` — 검색 전용 IME 제출
+
+- `key {key:"enter"}` — 검색 전용 제출 의미만 허용. 가격 시트·가격 칸·메시지 작성 칸 → `submit_not_allowed` · X14 복합 편집기 → `composite_field_blocked` · 포커스 칸 없음/복수 → `no_focused_editable` / `editable_ambiguous`.
+- IME 제출 액션 우선순위 상수: `IME_ACTION_SEARCH(3) → IME_ACTION_DONE(6) → IME_ACTION_GO(2)` (`V024TargetPolicy.IME_SUBMIT_ACTION_PRIORITY` · `chooseImeSubmitAction`). Android 접근성에서는 `ACTION_IME_ENTER`(API 30+) 제공 노드에만 1회 수행(노드 `hasImeEnterAction` · `AccessibilityBackend.performImeEnter`). 미지원 → `ime_action_unsupported`(다음 계획에서만 폴백 · 즉시 재시도 없음). 실행 뒤 화면 전환 미확인 → `submit_unverified`.
+- `ActionKind.KEY_ENTER("key_enter")` · `ActionExecutor` → `backend.performImeEnter()` · 사후 검증 `UI_CHANGED`.
+
+### 8.4 X14 복합 편집기 차단 (`compound_field_guard`) — `composite_field_blocked`
+
+- 허용 = 발송·작성 표지(`메시지 입력`·`메시지를 입력`·`메시지 보내기`·`채팅 입력`·`답장`·`보내기`·`전송`) 없음 **AND** 검색 전용 증거(viewId 에 `search` 또는 설명·id 에 `검색`). IME 액션 지원은 역할 증거가 아니다.
+- 위반 → `composite_field_blocked`(4004) — `type_text`(search_query 포함) · `key enter` 모두 차단. 실측 B-2 검색창(`search-focusable-input`)은 양성 대조로 통과.
+
+### 8.5 X16 가격 시트 문맥 검증 (`sheet_context_verification`) — `sheet_context_unverified`
+
+- 가격 칸 `type_text`(min_price/max_price)는 **직전 '가격' 필터 라벨 탭 → 가격 시트 관찰** 진입 증거(`V024TargetState.priceFilterEntryVerified`)가 있어야 하고, 쿠폰·포인트·할인·주문·결제·적립·배송비·캐시 표지가 있으면 입력 전 차단 → `sheet_context_unverified`(4004).
+- 진입 증거는 세션 한정 · 가격 시트가 아닌 화면을 관찰하면 해제한다.
+
+### 8.6 BOOTSTRAP 전이 (X25 전반)
+
+- `session_start expected_package` 뒤 현재 전경이 허용 패키지가 아니면 `session_phase="BOOTSTRAP"`: 승인된 `open_app(expected)` **1회만** 허용, 그 밖 UI 조작(`tap`·`tap_node`·`long_press`·`type_text`·`swipe`·`key`)은 `bootstrap_violation`(4004).
+- BOOTSTRAP 의 `tree` 는 비내용 최소 응답(`evidence:"tree_bootstrap"` · `nodes:"[]"` · `count:0` · `bootstrap:true` — 런처·타 앱 노드 직렬화 0), `screenshot` 은 캡처 전 `bootstrap_wait` 거절(픽셀 0).
+- `open_app` 뒤 제한 재관찰 3회(`MAX_BOOTSTRAP_READS`) 안에 대상 앱이 전경이 아니면 `foreground_unknown` ABORT(종료 사유 `foreground_unknown` · epoch 무효화 · 이후 같은 epoch UI 명령 4012).
+- 대상 앱(또는 대상 앱 위 IME 창 `allow_ime_window`)이 전경이 되면 ACTIVE 전이(창·문서 결합 새로 시작) · 이미 대상 앱이 전경이면 `session_start` 즉시 ACTIVE(open_app 0회) · 구형 세션은 ACTIVE(전경 제한 없음).
+- 브리지 `/session/start` — `expected_package` + `on_foreground_escape="abort"` passthrough(위반 400 `-32602 invalid_params` · 명령 전송 0) · 세션 사본 `expected_package`·`on_foreground_escape` 노출.
+- `session_start`/`session_status` 응답에 `session_phase` · `bootstrap_opened` · `bootstrap_reads` 추가(추가 키만).
+
+### 8.7 capabilities 활성 (PR-3)
+
+`V024Contract.IMPLEMENTED_CAPABILITIES` = PR-2 4키 + **`targeted_type_text` · `fresh_target_resolution` · `actionable_node_ranking` · `compound_field_guard` · `sheet_context_verification`** = 필수 9키 전부 `true`(호스트 `missingRequiredCapabilities` 0 — 신규 미션 열기 가능).
+선택 2키(`ime_enter` · `typed_target_evidence`)는 brief 지시("나머지 5 필수 capability 키만 활성화")대로 `false` 유지(구현·테스트는 별도 — `ime_enter` 는 `IMPLEMENTED_CAPABILITIES` 한 줄로 켤 수 있다).
+
+### 8.8 오류 숫자 매핑 (PR-3 의미 코드)
+
+| 의미 코드 | 숫자 코드 |
+|---|---|
+| `invalid_params` · `missing_text` · `bad_key` · `stale_snapshot` · `target_changed` · `node_not_found` · `ambiguous_target` · `target_not_actionable` · `search_field_not_found` | `-32602 INVALID_PARAMS` |
+| `sensitive_field` | `4005 BLOCKED_SECURITY` |
+| `bootstrap_violation` · `foreground_unknown` · `composite_field_blocked` · `sheet_context_unverified` · `no_focused_editable` · `editable_ambiguous` · `focus_mismatch` · `bounds_unstable` · `target_obscured` · `field_not_editable` · `typed_mismatch` · `other_field_changed` · `submit_not_allowed` · `ime_action_unsupported` · `submit_unverified` | `4004 NOT_ALLOWED` (`error.message` = 의미 코드 정본) |
+
+### 8.9 PR-3 가 하지 않은 것 (PR-4~PR-6 인계점)
+
+| 항목 | 남은 일 |
+|---|---|
+| PR-4 | 가격 파서 ε=0 · 정확 칩 우선 · 필터 검증·복원 · 결과 카드 파서 · X05·X07·X19·X20·T05·T10 |
+| PR-5 | `exec/phone_agent_exec.py` 상주 모드에 `PhoneAgentLoop` 연결 · T14 임차 기한 · T06 응답 귀속 · 202/502/504 원장 · 호스트 루프의 `approved_doc_generation` 승인 비교 |
+| PR-6 | 통합·지연 실측 · G01~G12 · 실기기 재검증(별도 승인) · 선택 capabilities 최종 확정(`ime_enter`·`typed_target_evidence`) |
+| X15·X18·X22 | 권한 안내창·웹뷰 표시값 원복·회전 좌표계 — PR-4/6 체크포인트 |
+
+### 8.10 PR-3 미검증
+
+- **실기기 동작 0** — `SM_S928N` 비접촉 유지. `tap_node prefer` · `type_text` 대상 지정(포커스 탭·화면 안정화·값 후검증) · `key enter`(ACTION_IME_ENTER) · X14/X16 · BOOTSTRAP 은 **JVM 단위 테스트(실측 픽스처 B-1~B-5 + 합성 반례) + 브리지 파이썬 테스트 + 소스 대조**까지만 검증(실기기 RPC 왕복·타 앱 실동작은 [미확인]).
+- 화면 안정화 비교는 휴대폰 `rev` 가 fresh 읽기마다 +1 이므로 `(색인·경계·포커스)` 로 한다(프로토타입의 `(rev, bounds, focused)` 와 등가의 안정성 신호).
+- 키보드 상승 뒤 가격 시트 세로 재배치 기하(U08)는 **합성 가정** — 실기기 확인 전까지 기하 정본 아님.
+- `ACTION_IME_ENTER` 실제 검색 제출(U06)은 플랫폼·컴포넌트 의존 — [확인 필요].

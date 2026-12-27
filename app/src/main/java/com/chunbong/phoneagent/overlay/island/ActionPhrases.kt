@@ -44,6 +44,7 @@ object ActionPhrases {
         ActionKind.KEY_BACK.key to "뒤로 가는 중…",
         ActionKind.KEY_HOME.key to "홈으로 가는 중…",
         ActionKind.KEY_RECENTS.key to "최근 앱 여는 중…",
+        ActionKind.KEY_ENTER.key to "검색 실행 중…",
         ActionKind.OPEN_APP.key to "{앱} 여는 중…",
         ActionKind.SCREENSHOT.key to "화면 확인하는 중…",
     )
@@ -131,6 +132,7 @@ object ActionPhrases {
             ActionKind.KEY_BACK -> Phrase(text = text.ifEmpty { "뒤로 가는 중…" }, title = "뒤로 가는 중", subtitle = target)
             ActionKind.KEY_HOME -> Phrase(text = text.ifEmpty { "홈으로 가는 중…" }, title = "홈으로 가는 중", subtitle = target)
             ActionKind.KEY_RECENTS -> Phrase(text = text.ifEmpty { "최근 앱 여는 중…" }, title = "최근 앱 여는 중", subtitle = target)
+            ActionKind.KEY_ENTER -> Phrase(text = text.ifEmpty { "검색 실행 중…" }, title = "검색 실행 중", subtitle = target)
 
             ActionKind.OPEN_APP -> Phrase(
                 text = text.ifEmpty { "여는 중…" },

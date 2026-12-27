@@ -35,6 +35,9 @@ data class NodeSnapshot(
     val isLongClickable: Boolean = false,
     /** 뷰포트 밖(0크기 또는 화면 밖) — 의미 트리 정렬용(원본 필드 아님). */
     val offscreen: Boolean = false,
+    // ---- v0.2.4 PR-3 ----
+    /** `key enter` 용 — 노드가 ACTION_IME_ENTER(API 30+) 를 제공하는가. */
+    val hasImeEnterAction: Boolean = false,
 )
 
 data class TreeSnapshot(
@@ -158,6 +161,7 @@ class NodeTreeReader {
             maxTextLength = runCatching { node.maxTextLength }.getOrDefault(-1),
             isScrollable = runCatching { node.isScrollable }.getOrDefault(false),
             isLongClickable = runCatching { node.isLongClickable }.getOrDefault(false),
+            hasImeEnterAction = runCatching { node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id } }.getOrDefault(false),
         )
     }
 }

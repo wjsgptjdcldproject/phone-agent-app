@@ -56,13 +56,24 @@ object V024Contract {
      *  · `multi_window_binding` — payload `windows[]`/`window_id`/`display_id` · 동일 앱 복수 창 `ambiguous_window` 차단
      *  · `webview_doc_binding` — payload `doc_generation` 세션 승인·고정 · 다른 문서 쓰기 `webview_document_unverified` 차단
      *  · `progress_lock_recheck` — 브리지 `/events` 롱폴 + 컨트롤러 응답 반환 직전 잠금·소유권·세션 재확인(X30 · 내용 0바이트)
-     * 나머지 5필수 키(`targeted_type_text`·`fresh_target_resolution`·`actionable_node_ranking`·`compound_field_guard`·`sheet_context_verification`)는 PR-3.
+     * PR-3 이 **실제 구현·테스트 통과한 나머지 필수 5키**를 올렸다(선택 2키 `ime_enter`·`typed_target_evidence` 는 브리프 지시대로 `false` 유지):
+     *  · `targeted_type_text` — `type_text` index·clear·field_role·expected_rev 대상 지정 입력 · 포커스 유일성 · 값·다른 칸 보존 후검증
+     *  · `fresh_target_resolution` — `expected_rev` 불일치 `stale_snapshot` · `fresh` 최신 관찰 · 입력 직전 재탐색
+     *  · `actionable_node_ranking` — `tap_node prefer=actionable` · exact 그룹 · 점수식 · 가격 라벨 예외
+     *  · `compound_field_guard` — X14 복합 편집기 `composite_field_blocked` · `key enter` 검색 전용
+     *  · `sheet_context_verification` — X16 가격 시트 진입 문맥 `sheet_context_unverified`
      */
     val IMPLEMENTED_CAPABILITIES: Set<String> = linkedSetOf(
         "foreground_abort",
         "multi_window_binding",
         "webview_doc_binding",
         "progress_lock_recheck",
+        // v0.2.4 PR-3 — 나머지 필수 5키(실제 구현·테스트 통과분만)
+        "targeted_type_text",
+        "fresh_target_resolution",
+        "actionable_node_ranking",
+        "compound_field_guard",
+        "sheet_context_verification",
     )
 
     /** `session_start`·`session_status` 응답의 `capabilities` 객체 — 11키 전부, 구현된 키만 `true`. */

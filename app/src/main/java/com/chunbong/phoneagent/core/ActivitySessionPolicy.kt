@@ -142,6 +142,8 @@ enum class SessionEndReason(val key: String) {
     ERROR("error"),
     /** v0.2.4 PR-2 — `expected_package` 이탈 즉시 ABORT(복귀 유예 0 · epoch 무효화). `termination_reason` 에 그대로 싣는다. */
     FOREGROUND_ESCAPED("foreground_escaped"),
+    /** v0.2.4 PR-3 (X25 전반) — BOOTSTRAP `open_app` 뒤 제한 재관찰(3회) 안에 대상 앱이 전경이 아니면 `foreground_unknown` ABORT. */
+    FOREGROUND_UNKNOWN("foreground_unknown"),
 }
 
 /**

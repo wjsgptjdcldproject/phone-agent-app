@@ -88,7 +88,7 @@ object PostVerifyPolicy {
         ActionKind.TYPE_TEXT -> VerifyBasis.FOCUSED_TEXT
         ActionKind.KEY_HOME -> VerifyBasis.HOME_PACKAGE
         ActionKind.TAP, ActionKind.LONG_PRESS, ActionKind.SWIPE, ActionKind.KEY_BACK, ActionKind.KEY_RECENTS,
-        ActionKind.CURSOR_MOVE -> VerifyBasis.UI_CHANGED
+        ActionKind.KEY_ENTER, ActionKind.CURSOR_MOVE -> VerifyBasis.UI_CHANGED
         ActionKind.SCREENSHOT -> VerifyBasis.NONE
     }
 

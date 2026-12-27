@@ -303,6 +303,12 @@ class ForegroundGuard {
     fun windowVerdict(windows: List<V024GuardPolicy.WindowMeta>): String? =
         V024GuardPolicy.windowBindingVerdict(windows, boundWindow)
 
+    /** v0.2.4 PR-3 — BOOTSTRAP → ACTIVE 전이 뒤 창·문서 결합을 새로 시작한다(런처 관찰로 결합된 값이 없도록 초기화). */
+    fun restartBindings() {
+        boundWindow = null
+        approvedDocGeneration = null
+    }
+
     /** X17 — 세션 첫 웹뷰 관찰에서 문서 세대를 승인·고정한다(이후 값이 달라도 재승인하지 않는다). */
     fun bindDocGenerationIfNeeded(docGeneration: String?): String? {
         if (docGeneration != null && approvedDocGeneration == null) approvedDocGeneration = docGeneration

@@ -26,6 +26,13 @@ interface ActionBackend {
     /** 민감 입력은 ApprovalGate 통과 뒤에만 호출된다. */
     suspend fun typeText(text: String): ActionResult
     suspend fun pressKey(key: Key): ActionResult
+
+    /**
+     * v0.2.4 PR-3 — 검색 전용 IME 제출(`key enter` · ACTION_IME_ENTER).
+     * 기본 구현은 미지원 — [AccessibilityBackend] 만 실제 노드 액션으로 수행한다.
+     */
+    suspend fun performImeEnter(): ActionResult = ActionResult(false, evidence = "ime_action_unsupported", error = "ime_action_unsupported")
+
     suspend fun openApp(packageName: String): ActionResult
 
     /** 요청 시 1회성 · 즉시 폐기(호출자가 사용 후 recycle). */

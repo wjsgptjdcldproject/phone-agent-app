@@ -2155,5 +2155,111 @@ class BridgeV024Pr2EventsLongPollTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], body["events"])
 
 
+class BridgeV024Pr3SessionExpectedPackageTest(unittest.IsolatedAsyncioTestCase):
+    """v0.2.4 PR-3 (X25 전반) — /session/start 전경 계약 passthrough · /command 확장 파라미터 passthrough."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _http(self, method, path, token=None, body=b""):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+        writer.write(head.encode("ascii") + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _connect(self):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def test_session_start_forwards_expected_package_and_abort(self):
+        self._connect()
+        body_req = {"label": "research:노트북:150000-300000", "expected_package": ["com.towneers.www"],
+                    "on_foreground_escape": "abort"}
+        status, body = await self._http("POST", "/session/start", token=self.token,
+                                        body=json.dumps(body_req).encode())
+        self.assertEqual(202, status)
+        self.assertTrue(body["ok"] and body["accepted"])
+        # 폰으로 나간 session_start 봉투에 계약이 그대로 실린다
+        env = json.loads(self.sent[-1])
+        self.assertEqual("session_start", env["method"])
+        self.assertEqual(["com.towneers.www"], env["params"]["expected_package"])
+        self.assertEqual("abort", env["params"]["on_foreground_escape"])
+        # 브리지 세션 사본에도 남는다
+        self.assertEqual(["com.towneers.www"], body["session"]["expected_package"])
+        self.assertEqual("abort", body["session"]["on_foreground_escape"])
+        status, snap = await self._http("GET", "/session/status", token=self.token)
+        self.assertEqual(200, status)
+        self.assertEqual(["com.towneers.www"], snap["session"]["expected_package"])
+        # session_end → 전경 계약 해제
+        status, end = await self._http("POST", "/session/end", token=self.token, body=b"{}")
+        self.assertEqual(202, status)
+        self.assertEqual([], end["session"]["expected_package"])
+        self.assertIsNone(end["session"]["on_foreground_escape"])
+
+    async def test_session_start_rejects_invalid_expected_package_contract(self):
+        self._connect()
+        bad_bodies = [
+            {"expected_package": ["com.towneers.www"]},                          # on_foreground_escape 없음
+            {"expected_package": ["com.towneers.www"], "on_foreground_escape": "ignore"},
+            {"expected_package": [], "on_foreground_escape": "abort"},           # 빈 배열
+            {"expected_package": "com.towneers.www", "on_foreground_escape": "abort"},
+            {"expected_package": ["", "  "], "on_foreground_escape": "abort"},   # 빈 패키지
+            {"expected_package": [123], "on_foreground_escape": "abort"},
+        ]
+        for bad in bad_bodies:
+            status, body = await self._http("POST", "/session/start", token=self.token,
+                                            body=json.dumps(bad).encode())
+            self.assertEqual(400, status, bad)
+            self.assertEqual(-32602, body["error"]["code"], bad)
+        self.assertEqual(0, self.core.forwarded_commands)
+
+    async def test_command_forwards_pr3_target_input_params_untouched(self):
+        self._connect()
+        tap_params = {"text": "노트북", "exact": True, "prefer": "actionable", "exclude": ["editable"],
+                      "fresh": True, "expected_rev": 68}
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-tap", "method": "tap_node", "params": tap_params}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("tap_node", env["method"])
+        for k, v in tap_params.items():
+            self.assertEqual(v, env["params"][k], k)
+        type_params = {"index": 3, "text": "300000", "clear": True, "submit": False, "fresh": True,
+                       "expected_rev": 88, "field_role": "max_price"}
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-type", "method": "type_text", "params": type_params}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("type_text", env["method"])
+        for k, v in type_params.items():
+            self.assertEqual(v, env["params"][k], k)
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-enter", "method": "key", "params": {"key": "enter"}}).encode())
+        self.assertEqual(202, status)
+        self.assertEqual("enter", json.loads(self.sent[-1])["params"]["key"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

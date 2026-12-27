@@ -425,6 +425,8 @@ class BridgeCore:
         self.activity_session: Dict[str, Any] = {
             "active": False, "label": "", "started_at": None, "last_command_at": None,
             "last_method": None, "command_count": 0, "idle_timeout_ms": SESSION_IDLE_TIMEOUT_MS,
+            # v0.2.4 PR-3 — session_start 전경 계약 사본(§3.1 expected_package · on_foreground_escape)
+            "expected_package": [], "on_foreground_escape": None,
         }
         # v0.2.0 — AccessiblityEvent 스트림(변화 diff): 링 버퍼 · 최신 rev · 롱폴 대기자 · app-map 캐시 힌트
         self.ui_events: "deque[Dict[str, Any]]" = deque(maxlen=MAX_UI_EVENTS)
@@ -609,6 +611,8 @@ class BridgeCore:
             s["active"] = False
             s["last_command_at"] = t
             s["last_method"] = method
+            s["expected_package"] = []
+            s["on_foreground_escape"] = None
             return
         if method in NON_ACTIVITY_METHODS:
             return
@@ -619,8 +623,14 @@ class BridgeCore:
                 s["started_at"] = t
                 s["command_count"] = 0
                 s["label"] = ""
+                s["expected_package"] = []
+                s["on_foreground_escape"] = None
             if "label" in params:
                 s["label"] = sanitize_session_label(params.get("label"))
+            # v0.2.4 PR-3 — 전경 계약이 실린 session_start 면 브리지 사본에도 남긴다(새 계약 = 새 목록).
+            if "expected_package" in params:
+                s["expected_package"] = list(params.get("expected_package") or [])
+                s["on_foreground_escape"] = params.get("on_foreground_escape")
             s["last_command_at"] = t
             s["last_method"] = method
             s["command_count"] += 1
@@ -658,6 +668,9 @@ class BridgeCore:
             "command_count": int(s["command_count"]),
             "idle_timeout_ms": idle_ms,
             "idle_remaining_ms": remaining_ms,
+            # v0.2.4 PR-3 — 전경 계약 사본(활성일 때만 · 구형 세션은 빈 목록)
+            "expected_package": list(s.get("expected_package") or []) if active else [],
+            "on_foreground_escape": (s.get("on_foreground_escape") if active else None),
         }
 
     def connection_snapshot(self) -> Dict[str, Any]:
@@ -1723,6 +1736,17 @@ class BridgeServer:
                         if not isinstance(payload.get("fast_mode"), bool):
                             await self._respond(writer, 400, rpc_error("", -32602, "invalid_fast_mode")); return
                         params["fast_mode"] = payload.get("fast_mode")
+                    # v0.2.4 PR-3 (X25 전반) — 전경 계약 passthrough: expected_package[] + on_foreground_escape="abort".
+                    #  폰 V024Contract.parseSessionStart 와 같은 규칙 — 위반은 400 invalid_params · 명령 전송 0.
+                    if "expected_package" in payload:
+                        exp = payload.get("expected_package")
+                        if (not isinstance(exp, list) or not exp
+                                or any(not isinstance(p, str) or not p.strip() for p in exp)):
+                            await self._respond(writer, 400, rpc_error("", -32602, "invalid_params")); return
+                        if payload.get("on_foreground_escape") != "abort":
+                            await self._respond(writer, 400, rpc_error("", -32602, "invalid_params")); return
+                        params["expected_package"] = [p.strip() for p in exp]
+                        params["on_foreground_escape"] = "abort"
                 command_id = uuid.uuid4().hex
                 status, res = self.core.submit_command(name, params, req_id=command_id)
                 if status != 202:

@@ -1,5 +1,27 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.4 PR-3 — 대상·입력 (2026-12-27 · 격리 브랜치 `feat/v024-pr3-target-input` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §8 · 보고서: `work/phone-agent-v024-pr3-2026-12-27/REPORT.md`.
+
+### 코드 변경
+- `core/V024TargetPolicy.kt` (신규) — `resolveTapNode`(prefer=actionable · exact · exclude · 점수식 · 가격 라벨 예외 · stale_snapshot) · `focusedEditables` · `priceSheetFields` · `resolveFieldRole` · `fieldValues` · `requireSafeEditable` · `searchFieldRoleVerdict`(X14 `composite_field_blocked`) · `verifyPriceSheetContext`(X16 `sheet_context_unverified`) · `chooseImeSubmitAction`(IME_ACTION_SEARCH→DONE→GO) · `V024TargetState`(가격 필터 진입 증거).
+- `core/V024BootstrapPolicy.kt` (신규) — `BootstrapGate`(승인 open_app 1회 · `bootstrap_violation` · 3회 재관찰 `foreground_unknown` · ACTIVE 전이).
+- `core/V024Contract.kt` — `IMPLEMENTED_CAPABILITIES` += `targeted_type_text` · `fresh_target_resolution` · `actionable_node_ranking` · `compound_field_guard` · `sheet_context_verification`(필수 9키 전부 true · 선택 2키 false 유지). `core/ActivitySessionPolicy.kt` — `SessionEndReason.FOREGROUND_UNKNOWN`. `core/ActionEvent.kt` — `ActionKind.KEY_ENTER`. `core/V024GuardPolicy.kt` — `ForegroundGuard.restartBindings()`.
+- `engine/NodeTreeReader.kt` — `NodeSnapshot.hasImeEnterAction`(ACTION_IME_ENTER 제공 여부). `engine/ActionBackend.kt` · `AccessibilityBackend.kt` — `performImeEnter()`(ACTION_IME_ENTER 1회 · 미지원 `ime_action_unsupported`). `engine/ActionExecutor.kt` · `PostVerifyPolicy.kt` · `overlay/island/ActionPhrases.kt` · `core/CommandLabelPolicy.kt` — KEY_ENTER 배선.
+- `service/AgentController.kt` — `handleTapNode`(확장/구형 분기 · 응답 확장 · '가격' 라벨 탭 → 진입 증거) · `handleTargetedTypeText`(역할 재해석 · X14/X16 · 포커스 탭 · 화면 안정화 · 유일성 · 후검증 · 응답 확장) · `handleKeyEnter`/`performImeSubmit` · `bootstrapCommandGuardResponse` · `abortBootstrapForegroundUnknown` · `bootstrapTreeResponse` · BOOTSTRAP 분기(handleRequest · foregroundAbortResponse · foregroundCommandGuardResponse · handleTree · handleScreenshot · onWindowChanged · beginCommandSession/clearActivitySession · open_app).
+- `bridge/phone_agent_bridge.py` — `/session/start` `expected_package`·`on_foreground_escape` passthrough(위반 400 -32602) · 세션 사본 노출·해제.
+- 테스트 픽스처: `app/src/test/resources/v024/dg_tree_{price,search,after_type,used,filtered}.json` (실측 B-1~B-5 원문 복사).
+
+### 테스트 (신규 `ControllerV024Pr3RegressionTest` · 기존 515 + PR-1 22 + PR-2 24 유지)
+| 검증 | 결과 |
+|---|---|
+| `./gradlew :app:testDebugUnitTest` | **587 tests, 0 failed, 0 errors, 0 skipped** (81 XML = 기존 515/78 + PR-1 22/1 + PR-2 24/1 + PR-3 `ControllerV024Pr3RegressionTest` 26/1) |
+| `./gradlew :app:lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 (기준선 43 그대로 · 신규 파일 지적 0) |
+| `python3 -m unittest discover -s bridge/tests` | **85 tests OK** (기존 82 + PR-3 3: `/session/start` expected_package passthrough · 계약 위반 거부 · `/command` 확장 파라미터 통과) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** (변경 0) |
+| 실기기 · 배포 | **0건** — `SM_S928N` 비접촉 · `adb install` 0 · 브리지 재기동 0 · Release/태그/푸시/`/phone-agent/` 배포 0 |
+
 ## v0.2.4 PR-2 — 전경·취소 보강 (2026-12-27 · 격리 브랜치 `feat/v024-pr2-foreground-cancel` · **미배포 · 실기기 비접촉**)
 
 계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §7 · 보고서: `work/phone-agent-v024-pr2-2026-12-27/REPORT.md`.

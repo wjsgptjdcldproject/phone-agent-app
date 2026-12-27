@@ -411,15 +411,12 @@ class ControllerV024Pr2RegressionTest {
 
     @Test
     fun pr2ActivatesOnlyImplementedCapabilityKeys() {
-        val impl = V024Contract.IMPLEMENTED_CAPABILITIES
-        assertEquals(
-            linkedSetOf("foreground_abort", "multi_window_binding", "webview_doc_binding", "progress_lock_recheck"),
-            impl,
-        )
-        val caps = V024Contract.sessionCapabilities()
+        // v0.2.4 PR-3 이 나머지 필수 5키를 활성화했으므로 PR-2 시점 스냅샷(구현 키 4개)은 sessionCapabilities(pr2Impl) 로 재현한다.
+        val pr2Impl = linkedSetOf("foreground_abort", "multi_window_binding", "webview_doc_binding", "progress_lock_recheck")
+        val caps = V024Contract.sessionCapabilities(pr2Impl)
         assertEquals(11, caps.size)
-        for (k in impl) assertEquals("구현 키 $k = true", true, caps[k])
-        // PR-3 대상 키는 아직 false — 구현 안 한 키를 올리지 않는다
+        for (k in pr2Impl) assertEquals("구현 키 $k = true", true, caps[k])
+        // PR-3 대상 키는 PR-2 시점 false — 구현 안 한 키를 올리지 않는다
         for (k in listOf(
             "targeted_type_text", "fresh_target_resolution", "actionable_node_ranking",
             "compound_field_guard", "sheet_context_verification", "ime_enter", "typed_target_evidence",
@@ -434,6 +431,8 @@ class ControllerV024Pr2RegressionTest {
             ),
             V024Contract.missingRequiredCapabilities(caps),
         )
+        // 현재 구현 집합은 PR-2 의 4키를 그대로 포함한다(PR-3 활성화는 이 4키를 되돌리지 않는다).
+        assertTrue(V024Contract.IMPLEMENTED_CAPABILITIES.containsAll(pr2Impl))
     }
 
     // ── 7. 컨트롤러 · 서비스 · 브리지 배선 (소스 대조) ───────────────────────

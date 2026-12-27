@@ -72,6 +72,9 @@ import com.chunbong.phoneagent.core.UserPresentPolicy
 import com.chunbong.phoneagent.core.V024Contract
 import com.chunbong.phoneagent.core.V024GuardPolicy
 import com.chunbong.phoneagent.core.ForegroundGuard
+import com.chunbong.phoneagent.core.V024TargetPolicy
+import com.chunbong.phoneagent.core.V024TargetState
+import com.chunbong.phoneagent.core.BootstrapGate
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.TreeSnapshot
@@ -181,6 +184,10 @@ class AgentController(private val context: Context) {
     private val activitySession = ActivitySession()
     /** v0.2.4 PR-2 — 전경 계약 상태(foreground_abort · multi_window_binding · webview_doc_binding). 세션 epoch 별. */
     private val foregroundGuard = ForegroundGuard()
+    /** v0.2.4 PR-3 — BOOTSTRAP 전이(X25 전반) 상태(승인 open_app 1회 · 제한 재관찰 3회 · foreground_unknown). */
+    private val bootstrapGate = BootstrapGate()
+    /** v0.2.4 PR-3 — X16 가격 필터 진입 증거 추적(세션 한정). */
+    private val v024TargetState = V024TargetState()
     private var sessionTimerJob: Job? = null
     private var sessionTickJob: Job? = null
     /** v0.1.13 — 아일랜드에 표시 중인 마지막 명령 메서드(진단용). */
@@ -448,6 +455,15 @@ class AgentController(private val context: Context) {
             )
             // v0.2.4 PR-2 — 새 epoch 전경 계약 시작(이전 이탈 차단 해제 · 창·문서 세대 결합 초기화).
             foregroundGuard.onSessionStart(epoch = activitySession.epoch, expectedPackage = activitySession.expectedPackage)
+            // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 상태 결정: 현재 전경이 이미 대상 앱이면 ACTIVE(open_app 0회), 아니면 BOOTSTRAP.
+            val initialProbe = probeForeground(svc)
+            val initialForeground = if (initialProbe.windowKind == V024GuardPolicy.WINDOW_KIND_IME) {
+                initialProbe.activeAppPackage ?: initialProbe.actual
+            } else initialProbe.actual
+            val wasBootstrap = bootstrapGate.isBootstrapping()
+            bootstrapGate.onSessionStart(activitySession.expectedPackage, initialForeground)
+            v024TargetState.onSessionStart()
+            if (wasBootstrap && !bootstrapGate.isBootstrapping()) foregroundGuard.restartBindings()
             currentCommandLabel = CommandLabelPolicy.sessionStartLabel(activitySession.label)
             Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms fast=$fast started=$started epoch=${activitySession.epoch} legacy=${valid?.legacy}")
             island?.showSessionWaiting(currentCommandLabel)
@@ -531,6 +547,9 @@ class AgentController(private val context: Context) {
         // v0.2.4 PR-2 — 전경 이탈 종료(FOREGROUND_ESCAPED)가 아니면 이탈 차단·창·문서 결합을 해제한다.
         //  (이탈 종료는 새 session_start·session_end 까지 차단을 유지한다 — 복귀 유예 0)
         if (reason != SessionEndReason.FOREGROUND_ESCAPED) foregroundGuard.onSessionEnd()
+        // v0.2.4 PR-3 — 세션 종료 시 BOOTSTRAP 상태·가격 필터 진입 증거도 해제한다.
+        bootstrapGate.onSessionEnd()
+        v024TargetState.onSessionEnd()
         activitySession.end()
         // v0.2.0 — 이벤트 스트림 구독은 세션 동안만 — 세션이 끝나면 비용 0 상태로 돌린다.
         service?.stopStream()
@@ -699,6 +718,15 @@ class AgentController(private val context: Context) {
             ForegroundProbe(actual = pkg, windowKind = V024GuardPolicy.WINDOW_KIND_APP, activeAppPackage = null)
         }
         val verdict = V024GuardPolicy.evaluateForeground(expected, probe.actual, probe.windowKind, probe.activeAppPackage)
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP: 대상 앱이 전경이 되면 ACTIVE 전이, 다른 창(런처·시스템) 전환은 이탈이 아니다.
+        if (bootstrapGate.isBootstrapping()) {
+            val activeApp = probe.activeAppPackage
+            if (probe.actual in expected || (probe.windowKind == V024GuardPolicy.WINDOW_KIND_IME && activeApp != null && activeApp in expected)) {
+                bootstrapGate.markTargetForeground()
+                foregroundGuard.restartBindings()
+            }
+            return
+        }
         if (verdict.abort) abortForegroundEscape(actual = verdict.actual ?: pkg, atStep = AT_STEP_WINDOW_CHANGED)
     }
 
@@ -743,6 +771,15 @@ class AgentController(private val context: Context) {
         val expected = activitySession.expectedPackage
         if (!activitySession.active || expected.isEmpty()) return null
         val probe = if (windows != null) probeForeground(svc, windows) else probeForeground(svc)
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP: 승인된 open_app 전에는 대상 앱이 전경이 아니어도 ABORT 하지 않는다(비내용 관찰).
+        //  open_app 뒤 제한 재관찰(3회) 안에 대상 앱이 전경이 아니면 foreground_unknown 으로 ABORT(epoch 무효화).
+        if (bootstrapGate.isBootstrapping()) {
+            val bootVerdict = bootstrapGate.evaluateForeground(probe.actual, probe.windowKind, probe.activeAppPackage)
+            if (!bootstrapGate.isBootstrapping()) foregroundGuard.restartBindings()
+            if (!bootVerdict.abort) return null
+            abortBootstrapForegroundUnknown(bootVerdict.actual, atStep)
+            return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, BootstrapGate.CODE_FOREGROUND_UNKNOWN)
+        }
         val verdict = V024GuardPolicy.evaluateForeground(expected, probe.actual, probe.windowKind, probe.activeAppPackage)
         if (!verdict.abort) return null
         val esc = abortForegroundEscape(actual = verdict.actual, atStep = atStep)
@@ -805,6 +842,8 @@ class AgentController(private val context: Context) {
         }
         val expected = activitySession.expectedPackage
         if (!activitySession.active || expected.isEmpty()) return null
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 구간은 창·문서 결합을 대상 앱 확인(ACTIVE) 뒤부터 건다.
+        if (bootstrapGate.isBootstrapping()) return null
         val windows = svc.windowSnapshot()
         foregroundAbortResponse(id, svc, method, windows)?.let { return it }
         windowAmbiguityResponse(id, windows)?.let { return it }
@@ -879,6 +918,387 @@ class AgentController(private val context: Context) {
                 put("buffer_discarded", JsonPrimitive(true))
             },
         )
+    }
+
+    // ------------------------------------------------------------ v0.2.4 PR-3 대상·입력 가드 (tap_node · type_text · key enter · X14 · X16 · BOOTSTRAP)
+    /** 서버 지오메트리 기반 뷰포트(px) — 못 읽으면 SM_S928N 실측 기본값(1440×3120). */
+    private fun viewportOf(svc: AgentAccessibilityService): Pair<Int, Int> {
+        val g = svc.lastGeometry
+        return (g?.screenW?.takeIf { it > 0 } ?: V024TargetPolicy.DEFAULT_VIEWPORT_W) to
+            (g?.screenH?.takeIf { it > 0 } ?: V024TargetPolicy.DEFAULT_VIEWPORT_H)
+    }
+
+    /** v0.2.4 PR-3 — X16 가격 필터 진입 증거: 매 관찰을 추적한다(가격 시트면 승격 · 다른 화면이면 해제). */
+    private fun noteTargetObservation(tree: TreeSnapshot, svc: AgentAccessibilityService) {
+        val (vw, vh) = viewportOf(svc)
+        v024TargetState.observe(tree, vw, vh)
+    }
+
+    /** v0.2.4 PR-3 — 의미 오류 코드를 숫자 코드와 함께 응답한다(매핑은 V024TargetPolicy.errorCode 단일 출처). */
+    private fun semanticError(id: String, code: String): RpcResponse =
+        Protocol.error(id, V024TargetPolicy.errorCode(code), code)
+
+    /**
+     * v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 명령 가드: 승인된 `open_app(expected)` 1회 외 UI 조작 금지(`bootstrap_violation`).
+     * 관찰(tree·screenshot)은 허용하고 전경 평가는 handleTree·handleScreenshot 이 1회만 한다(재관찰 3회 이중 계산 금지).
+     */
+    private fun bootstrapCommandGuardResponse(id: String, req: RpcRequest, svc: AgentAccessibilityService): RpcResponse? {
+        if (!bootstrapGate.isBootstrapping()) return null
+        val pkg = str(req.params, "package")
+        val violation = bootstrapGate.commandViolation(req.method, pkg)
+        if (violation != null) {
+            Log.i(TAG, "bootstrap guard — method=${req.method} → $violation")
+            return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, violation)
+        }
+        return null
+    }
+
+    /**
+     * v0.2.4 PR-3 (X25 전반) — BOOTSTRAP `foreground_unknown` ABORT: epoch 무효화(복귀 유예 0) · 세션 종료 사유 foreground_unknown.
+     *  · 종료 뒤 같은 epoch UI 명령은 PR-2 이탈 차단(FOREGROUND_ESCAPED · epoch_invalidated)으로 거절된다.
+     */
+    private fun abortBootstrapForegroundUnknown(actual: String?, atStep: String) {
+        val epoch = activitySession.epoch
+        val expected = activitySession.expectedPackage.ifEmpty { foregroundGuard.expectedPackage }
+        Log.i(TAG, "bootstrap foreground unknown — epoch=$epoch expected=$expected actual=$actual at_step=$atStep → ABORT")
+        SessionEndPolicy.abortInFlight(killSwitch)
+        approvalGate.invalidate()
+        pendingConfirmAction = null
+        finishPendingOperation(ConfirmOperationPolicy.FinalState.CANCELLED)
+        cancelConfirmWatch()
+        glass?.hide()
+        sweep?.cancel(BootstrapGate.CODE_FOREGROUND_UNKNOWN)
+        discardPendingSweep()
+        endSession(SessionEndReason.FOREGROUND_UNKNOWN, immediate = true)
+        // 종료 경로가 가드를 해제한 뒤 — 이 epoch 의 추가 UI 명령 0(복귀 유예 0)으로 고정한다.
+        foregroundGuard.recordEscape(epoch, expected, actual, atStep)
+    }
+
+    /** v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 비내용 관찰 응답: 대상 앱 확인 전 런처·타 앱 노드를 직렬화하지 않는다(내용 0 · 메타만). */
+    private fun bootstrapTreeResponse(id: String, svc: AgentAccessibilityService, t0: Long): RpcResponse {
+        val windows = svc.windowSnapshot()
+        val probe = probeForeground(svc, windows)
+        val meta = observationMetaJson(svc, windows, null)
+        val result = buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("verified", JsonPrimitive(true))
+            put("evidence", JsonPrimitive("tree_bootstrap"))
+            put("nodes", JsonPrimitive("[]"))
+            put("truncated", JsonPrimitive(false))
+            put("count", JsonPrimitive(0))
+            put("text_nodes", JsonPrimitive(0))
+            put("rev", JsonPrimitive(svc.currentRev()))
+            put("package", JsonPrimitive(probe.actual ?: ""))
+            put("needs_screenshot", JsonPrimitive(false))
+            put("read_mode", JsonPrimitive("light_tree"))
+            put("bootstrap", JsonPrimitive(true))
+            put("session_phase", JsonPrimitive(bootstrapGate.phase))
+            put("bootstrap_opened", JsonPrimitive(bootstrapGate.opened))
+            put("bootstrap_reads", JsonPrimitive(bootstrapGate.bootstrapReads))
+            for ((k, v) in meta) put(k, v)
+            put("timings", timingsJson(t0))
+        }
+        return Protocol.ok(id, result)
+    }
+
+    private fun centerOf(n: NodeSnapshot): Pair<Int, Int>? {
+        val b = V024TargetPolicy.iBounds(n)
+        return if (b.width > 0 && b.height > 0) b.center() else null
+    }
+
+    /**
+     * v0.2.4 PR-3 — 화면 안정화 키(연속 2회 동일 확인용).
+     *  · 휴대폰 `rev` 는 fresh 트리 읽기마다 +1 되므로(관찰 세대) 안정화 비교에는 대상 색인·경계·포커스만 쓴다.
+     */
+    private fun stableKey(index: Int, n: NodeSnapshot): String {
+        val b = V024TargetPolicy.iBounds(n)
+        return "$index:${b.left},${b.top},${b.right},${b.bottom}:${n.isFocused}"
+    }
+
+    /**
+     * v0.2.4 PR-3 — `tap_node` — 확장 파라미터(prefer=actionable · exact · exclude · fresh · expected_rev · desc)가 있으면
+     * `V024TargetPolicy.resolveTapNode`(Button·결과행·칩 우선 · editable 기본 제외 · 가격 라벨 예외),
+     * 없으면 구형(v0.2.3) `NodeTarget.resolve` 그대로(하위 호환 — 입력 칸 텍스트 선택 유지).
+     */
+    private suspend fun handleTapNode(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, confirmed: Boolean, epoch: Long, t0: Long,
+    ): RpcResponse {
+        val index = num(params, "index")?.toInt()
+        val text = str(params, "text")
+        if (!V024TargetPolicy.isExtendedTapRequest(params)) {
+            // 구형(v0.2.3) 경로 — 번호(index · tree 응답의 i) 우선 → 텍스트(정확 → 부분) → 좌표(하위 호환)
+            if (index != null || !text.isNullOrBlank()) {
+                val reuse = currentTiming().reuseSnapshotMs
+                val tree = svc.readSemanticTree(fresh = reuse <= 0L, maxAgeMs = reuse)
+                val node = NodeTarget.resolve(tree, index, text) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                val point = NodeTarget.center(node) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+                val prepared = buildPrepared(id, ActionKind.TAP, point.first, point.second, params, sourceIndex = index, sourceText = text, resolvedNode = node, tree = tree)
+                return executePrepared(id, svc, prepared, confirmed, "tap_node", epoch, t0)
+            }
+            val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
+            return executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, "tap_node", epoch, t0)
+        }
+        // v0.2.4 PR-3 — 확장 tap_node: prefer=actionable · exact · exclude · fresh · expected_rev · index
+        val fresh = bool(params, "fresh") ?: true
+        val reuse = currentTiming().reuseSnapshotMs
+        val tree = svc.readSemanticTree(fresh = fresh || reuse <= 0L, maxAgeMs = if (fresh) 0L else reuse)
+        noteTargetObservation(tree, svc)
+        val expectedRev = num(params, "expected_rev")?.toLong()
+        val (vw, vh) = viewportOf(svc)
+        val res = V024TargetPolicy.resolveTapNode(
+            tree = tree,
+            index = index,
+            text = text,
+            desc = str(params, "desc"),
+            exact = bool(params, "exact") ?: false,
+            prefer = str(params, "prefer") ?: V024TargetPolicy.PREFER_ACTIONABLE,
+            exclude = V024TargetPolicy.parseExclude(params),
+            expectedRev = expectedRev,
+            currentRev = svc.currentRev(),
+            viewportW = vw,
+            viewportH = vh,
+        )
+        if (!res.ok) return semanticError(id, res.reason)
+        val node = tree.nodes.getOrNull(res.index) ?: return semanticError(id, V024TargetPolicy.NODE_NOT_FOUND)
+        val prepared = buildPrepared(id, ActionKind.TAP, res.tapX, res.tapY, params, sourceIndex = res.index, sourceText = text, resolvedNode = node, tree = tree)
+        val response = executePrepared(id, svc, prepared, confirmed, "tap_node", epoch, t0)
+        val base = response.result
+        if (base != null && bool(base, "ok") == true && res.matchedBy.startsWith("label_text") && res.labelText == V024TargetPolicy.PRICE_FILTER_LABEL) {
+            // X16 — 결과 화면 '가격' 필터 라벨(연결 체크박스) 탭 성공 → 다음 관찰이 가격 시트면 진입 증거로 승격.
+            v024TargetState.noteTapOnPriceFilterLabel()
+        }
+        if (base == null) return response
+        val merged = buildJsonObject {
+            for ((k, v) in base) put(k, v)
+            put("selected_index", JsonPrimitive(res.index))
+            put("matched_by", JsonPrimitive(res.matchedBy))
+            put("score", JsonPrimitive(res.score))
+            put("candidates", JsonPrimitive(res.candidates))
+            res.labelIndex?.let { put("label_index", JsonPrimitive(it)) }
+        }
+        return Protocol.ok(id, merged)
+    }
+
+    /**
+     * v0.2.4 PR-3 — `type_text` 대상 지정 입력(§3.5 · §3.4):
+     *  · 확장 파라미터 index · text · clear · submit · field_role · fresh · expected_rev
+     *  · 입력 직전 최신 관찰에서 역할 재해석 · expected_rev 불일치 stale_snapshot · X14(search_query) · X16(min/max_price)
+     *  · 안전한 편집 대상(비밀번호 sensitive_field · 읽기 전용 field_not_editable · 화면 밖 target_obscured)
+     *  · 포커스가 없으면 최신 좌표로 1회 탭 → 연속 2회 동일 경계·포커스 확인(최대 4회 · bounds_unstable)
+     *  · focused_editables 유일성(0 → no_focused_editable · 2+ → editable_ambiguous · 다른 칸 → focus_mismatch)
+     *  · 값 후검증(typed_mismatch) · 다른 칸 보존(other_field_changed) · 응답 typed_into · value_verified · other_fields_unchanged
+     */
+    private suspend fun handleTargetedTypeText(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, text: String,
+        confirmed: Boolean, epoch: Long, t0: Long,
+    ): RpcResponse {
+        val (vw, vh) = viewportOf(svc)
+        val expectedRev = num(params, "expected_rev")?.toLong()
+        val fieldRoleParam = str(params, "field_role")
+        if (fieldRoleParam != null && fieldRoleParam !in V024TargetPolicy.FIELD_ROLES) {
+            return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "invalid_params")
+        }
+        val submit = bool(params, "submit") == true
+        val clear = bool(params, "clear") ?: false
+        val fresh = bool(params, "fresh") ?: true
+        var targetIdx: Int? = num(params, "index")?.toInt()
+        val reuse = currentTiming().reuseSnapshotMs
+        val tree = svc.readSemanticTree(fresh = fresh || reuse <= 0L, maxAgeMs = if (fresh) 0L else reuse)
+        noteTargetObservation(tree, svc)
+        if (expectedRev != null && expectedRev != svc.currentRev()) return semanticError(id, V024TargetPolicy.STALE_SNAPSHOT)
+
+        // 1) 대상 역할 · 노드 결정 — 입력 직전 최신 관찰에서 다시 해석한다.
+        var role: String? = fieldRoleParam
+        if (role == null && targetIdx != null) role = V024TargetPolicy.roleOfNode(tree, targetIdx, vw, vh)
+        val isPriceRole = role == V024TargetPolicy.ROLE_MIN_PRICE || role == V024TargetPolicy.ROLE_MAX_PRICE
+        if (role == V024TargetPolicy.ROLE_SEARCH_QUERY) {
+            val fieldIdx = V024TargetPolicy.findSearchFieldIndex(tree) ?: return semanticError(id, V024TargetPolicy.SEARCH_FIELD_NOT_FOUND)
+            if (targetIdx != null && targetIdx != fieldIdx) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
+            targetIdx = fieldIdx
+            val field = tree.nodes.getOrNull(fieldIdx) ?: return semanticError(id, V024TargetPolicy.SEARCH_FIELD_NOT_FOUND)
+            // X14 — 검색·발송 복합 편집기 차단(입력·Enter 모두 · IME 액션 지원은 역할 증거가 아니다).
+            V024TargetPolicy.searchFieldRoleVerdict(tree, field)?.let { return semanticError(id, it) }
+            V024TargetPolicy.requireSafeEditable(field, vw, vh)?.let { return semanticError(id, it) }
+        } else if (isPriceRole) {
+            // X16 — 가격 시트 문맥 검증(직전 '가격' 필터 진입 증거 + 할인·쿠폰 표지 없음).
+            V024TargetPolicy.verifyPriceSheetContext(tree, v024TargetState.priceFilterEntryVerified, vw, vh)?.let {
+                return semanticError(id, it)
+            }
+            if (submit) return semanticError(id, V024TargetPolicy.SUBMIT_NOT_ALLOWED)
+            val roleIdx = V024TargetPolicy.resolveFieldRole(tree, role!!, vw, vh) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            if (targetIdx != null && targetIdx != roleIdx) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
+            targetIdx = roleIdx
+            val node = tree.nodes.getOrNull(roleIdx) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            V024TargetPolicy.requireSafeEditable(node, vw, vh)?.let { return semanticError(id, it) }
+        } else {
+            // field_role 이 없는 일반 편집기 — 검색 역할 증거가 없으면 X14 로 차단한다(발송·작성 오전환 금지).
+            val idx = targetIdx ?: run {
+                val focusedNow = V024TargetPolicy.focusedEditables(tree, vw, vh)
+                if (focusedNow.isEmpty()) return semanticError(id, V024TargetPolicy.NO_FOCUSED_EDITABLE)
+                if (focusedNow.size > 1) return semanticError(id, V024TargetPolicy.EDITABLE_AMBIGUOUS)
+                focusedNow[0].first
+            }
+            val node = tree.nodes.getOrNull(idx) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            V024TargetPolicy.requireSafeEditable(node, vw, vh)?.let { return semanticError(id, it) }
+            V024TargetPolicy.searchFieldRoleVerdict(tree, node)?.let { return semanticError(id, it) }
+            if (submit) return semanticError(id, V024TargetPolicy.SUBMIT_NOT_ALLOWED)
+            targetIdx = idx
+        }
+        val targetIndex = targetIdx ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+        val targetNode0 = tree.nodes.getOrNull(targetIndex) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+
+        // 2) 포커스 확보 — 대상이 포커스가 아니면 최신 좌표로 1회 탭.
+        var prevKey: String? = if (targetNode0.isFocused) stableKey(targetIndex, targetNode0) else null
+        if (!targetNode0.isFocused) {
+            val center = centerOf(targetNode0) ?: return semanticError(id, V024TargetPolicy.TARGET_OBSCURED)
+            val focusPrepared = buildPrepared(id, ActionKind.TAP, center.first, center.second, params, sourceIndex = targetIndex, sourceText = null, resolvedNode = targetNode0, tree = tree)
+            val focusResp = executePrepared(id, svc, focusPrepared, confirmed, "type_text", epoch, t0)
+            if (focusResp.error != null) return focusResp
+            val focusBase = focusResp.result
+            if (focusBase == null || bool(focusBase, "ok") != true) return focusResp
+            prevKey = null
+        }
+
+        // 3) 화면 안정화 — 연속 2회 동일 대상·경계·포커스(최대 4회 재관찰 · 아니면 bounds_unstable).
+        var stableTree: TreeSnapshot? = null
+        var stableNode: NodeSnapshot? = null
+        for (round in 0 until V024TargetPolicy.MAX_STABLE_READS) {
+            val t = svc.readSemanticTree(fresh = true)
+            noteTargetObservation(t, svc)
+            if (isPriceRole && !V024TargetPolicy.isPriceSheet(t, vw, vh)) return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            val idxNow = when (role) {
+                V024TargetPolicy.ROLE_SEARCH_QUERY -> V024TargetPolicy.findSearchFieldIndex(t)
+                V024TargetPolicy.ROLE_MIN_PRICE, V024TargetPolicy.ROLE_MAX_PRICE -> V024TargetPolicy.resolveFieldRole(t, role, vw, vh)
+                else -> targetIndex
+            } ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            val n = t.nodes.getOrNull(idxNow) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            val key = stableKey(idxNow, n)
+            if (prevKey != null && key == prevKey) {
+                stableTree = t
+                stableNode = n
+                targetIdx = idxNow
+                break
+            }
+            prevKey = key
+        }
+        val sTree = stableTree ?: return semanticError(id, V024TargetPolicy.BOUNDS_UNSTABLE)
+        val sNode = stableNode ?: return semanticError(id, V024TargetPolicy.BOUNDS_UNSTABLE)
+        val stableIdx = targetIdx ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+
+        // 4) 포커스 유일성 · 역할 일치.
+        val focused = V024TargetPolicy.focusedEditables(sTree, vw, vh)
+        if (focused.isEmpty()) return semanticError(id, V024TargetPolicy.NO_FOCUSED_EDITABLE)
+        if (focused.size > 1) return semanticError(id, V024TargetPolicy.EDITABLE_AMBIGUOUS)
+        val focusIdx = focused[0].first
+        if (focusIdx != stableIdx) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
+        if (role != null && V024TargetPolicy.roleOfNode(sTree, focusIdx, vw, vh) != role) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
+
+        // 5) 입력 전 값 스냅샷 — 다른 칸 보존 확인용(원문은 응답에 싣지 않는다).
+        val beforeValues = V024TargetPolicy.fieldValues(sTree, vw, vh)
+        val otherRole = when (role) {
+            V024TargetPolicy.ROLE_MIN_PRICE -> V024TargetPolicy.ROLE_MAX_PRICE
+            V024TargetPolicy.ROLE_MAX_PRICE -> V024TargetPolicy.ROLE_MIN_PRICE
+            else -> null
+        }
+        val otherBefore = otherRole?.let { beforeValues?.get(it) }
+        val beforeText = sNode.text
+        val beforeLen = beforeText.length
+        val finalText = if (clear) text else beforeText + text
+        if (finalText.isEmpty()) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
+
+        // 6) 실제 입력(기존 ActionExecutor 경로 — 가드 · 상태기계 · 후검증 그대로).
+        val prepared = buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = finalText, sourceIndex = stableIdx, resolvedNode = sNode, tree = sTree)
+        val response = executePrepared(id, svc, prepared, confirmed, "type_text", epoch, t0)
+        if (response.error != null) return response
+        val base = response.result ?: return response
+        if (bool(base, "ok") != true) return response
+
+        // 7) 입력 직후 재관찰 후검증 — 값 일치(typed_mismatch) · 다른 칸 보존(other_field_changed).
+        val after = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(after, svc)
+        if (isPriceRole) {
+            if (!V024TargetPolicy.isPriceSheet(after, vw, vh)) return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            val afterValues = V024TargetPolicy.fieldValues(after, vw, vh) ?: return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+            if ((afterValues.get(role!!) ?: "").trim() != finalText.trim()) return semanticError(id, V024TargetPolicy.TYPED_MISMATCH)
+            if (otherRole != null && (afterValues.get(otherRole) ?: "") != (otherBefore ?: "")) {
+                return semanticError(id, V024TargetPolicy.OTHER_FIELD_CHANGED)
+            }
+        } else {
+            val afterIdx = V024TargetPolicy.findSearchFieldIndex(after) ?: stableIdx
+            val afterNode = after.nodes.getOrNull(afterIdx)
+            if (afterNode == null || afterNode.text.trim() != finalText.trim()) return semanticError(id, V024TargetPolicy.TYPED_MISMATCH)
+        }
+        val typedInto = buildJsonObject {
+            put("i", JsonPrimitive(stableIdx))
+            put("bounds", buildJsonArray { V024TargetPolicy.iBounds(sNode).toList().forEach { add(JsonPrimitive(it)) } })
+            put("before_text_len", JsonPrimitive(beforeLen))
+        }
+        val typedResult = buildJsonObject {
+            for ((k, v) in base) put(k, v)
+            put("typed_into", typedInto)
+            put("value_verified", JsonPrimitive(true))
+            put("other_fields_unchanged", JsonPrimitive(true))
+            role?.let { put("field_role", JsonPrimitive(it)) }
+        }
+        if (submit && role == V024TargetPolicy.ROLE_SEARCH_QUERY) {
+            // 검색 전용 submit=true — 「대상 검증 입력 → 값 후검증 → 제출 수단 재검사 → 제출 → 화면 전환 검증」 순차 실행.
+            val submitResp = performImeSubmit(id, svc, confirmed, epoch, t0)
+            val submitBase = submitResp.result
+            if (submitResp.error != null || submitBase == null) return submitResp
+            if (bool(submitBase, "ok") != true) return submitResp
+            val merged = buildJsonObject {
+                for ((k, v) in submitBase) put(k, v)
+                put("typed_into", typedInto)
+                put("value_verified", JsonPrimitive(true))
+                put("other_fields_unchanged", JsonPrimitive(true))
+                put("submitted", JsonPrimitive(true))
+                put("field_role", JsonPrimitive(V024TargetPolicy.ROLE_SEARCH_QUERY))
+            }
+            return Protocol.ok(id, merged)
+        }
+        return Protocol.ok(id, typedResult)
+    }
+
+    /**
+     * v0.2.4 PR-3 — `key enter`: 검색 전용 IME 제출(§3.6).
+     *  · 가격 칸·메시지 작성 칸 → submit_not_allowed · X14 복합 편집기 → composite_field_blocked
+     *  · 포커스 편집 칸 유일성(0 → no_focused_editable · 2+ → editable_ambiguous)
+     *  · ACTION_IME_ENTER 미지원 → ime_action_unsupported · 화면 전환 미확인 → submit_unverified
+     */
+    private suspend fun handleKeyEnter(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, confirmed: Boolean, epoch: Long, t0: Long,
+    ): RpcResponse = performImeSubmit(id, svc, confirmed, epoch, t0)
+
+    /** 검색 전용 IME 제출 1회 — 최신 관찰에서 검색 역할을 재확인하고 ACTION_IME_ENTER 를 1회 수행한다. */
+    private suspend fun performImeSubmit(
+        id: String, svc: AgentAccessibilityService, confirmed: Boolean, epoch: Long, t0: Long,
+    ): RpcResponse {
+        val (vw, vh) = viewportOf(svc)
+        val tree = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(tree, svc)
+        // 가격 칸·가격 시트에서 key enter 는 제출 금지(submit_not_allowed).
+        if (V024TargetPolicy.isPriceSheet(tree, vw, vh)) return semanticError(id, V024TargetPolicy.SUBMIT_NOT_ALLOWED)
+        val focused = V024TargetPolicy.focusedEditables(tree, vw, vh)
+        if (focused.isEmpty()) return semanticError(id, V024TargetPolicy.NO_FOCUSED_EDITABLE)
+        if (focused.size > 1) return semanticError(id, V024TargetPolicy.EDITABLE_AMBIGUOUS)
+        val fieldIdx = focused[0].first
+        val field = focused[0].second
+        val priceRole = V024TargetPolicy.nodeRole(tree, fieldIdx, vw, vh)
+        if (priceRole != null) return semanticError(id, V024TargetPolicy.SUBMIT_NOT_ALLOWED)
+        // X14 — 복합 편집기(검색=발송) · 검색 역할 증거 없음 → composite_field_blocked(Enter 0회).
+        V024TargetPolicy.searchFieldRoleVerdict(tree, field)?.let { return semanticError(id, it) }
+        // IME 제출 액션 지원 확인 — ACTION_IME_ENTER 미지원 노드는 ime_action_unsupported(다음 계획에서만 폴백).
+        if (!field.hasImeEnterAction) return semanticError(id, V024TargetPolicy.IME_ACTION_UNSUPPORTED)
+        val prepared = buildPrepared(id, ActionKind.KEY_ENTER, 0, 0, null, sourceIndex = fieldIdx, resolvedNode = field, tree = tree)
+        val resp = executePrepared(id, svc, prepared, confirmed, "key", epoch, t0)
+        val base = resp.result ?: return resp
+        if (bool(base, "ok") != true) return resp
+        if (bool(base, "verified") != true) return semanticError(id, V024TargetPolicy.SUBMIT_UNVERIFIED)
+        return Protocol.ok(id, buildJsonObject {
+            for ((k, v) in base) put(k, v)
+            put("ime_action", JsonPrimitive("ACTION_IME_ENTER"))
+            put("submitted", JsonPrimitive(true))
+        })
     }
 
     /** v0.2.0 — `ui_diff` 알림 프레임(JSON-RPC notification · id 없음)을 인증된 현재 연결로 푸시한다. */
@@ -1911,6 +2331,8 @@ class AgentController(private val context: Context) {
                 V024GuardPolicy.CODE_SCREEN_OFF -> return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
             }
         }
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP: 승인된 open_app 1회 외 UI 조작 금지(bootstrap_violation).
+        bootstrapCommandGuardResponse(id, req, svc)?.let { return it }
         // v0.2.4 PR-2 — 명령 준비 직전 전경·창·문서 세대 검사(이탈 확정 뒤 추가 UI 명령 0 · 복귀 유예 0).
         foregroundCommandGuardResponse(id, req.method, svc)?.let { return it }
         // v0.1.13 — 실제 명령이 실행되는 순간 세션 자동 시작(또는 연장) + 아일랜드에 이 동작 한 줄 표시.
@@ -1952,24 +2374,8 @@ class AgentController(private val context: Context) {
                 executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch, t0)
             }
 
-            "tap_node" -> {
-                // 번호(index · tree 응답의 i) 우선 → 텍스트(정확 → 부분) → 좌표(하위 호환)
-                val index = num(params, "index")?.toInt()
-                val text = str(params, "text")
-                if (index != null || !text.isNullOrBlank()) {
-                    // v0.2.0 — 요청당 스냅샷 1개: 여기서 읽은 의미 트리를 buildPrepared · collectContext 가 그대로 쓴다.
-                    val reuse = currentTiming().reuseSnapshotMs
-                    val tree = svc.readSemanticTree(fresh = reuse <= 0L, maxAgeMs = reuse)
-                    val node = NodeTarget.resolve(tree, index, text) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                    val point = NodeTarget.center(node) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                    // v0.1.8 A06 — 고른 노드의 식별 정보와 다시 해석할 번호/텍스트를 함께 보관한다.
-                    val prepared = buildPrepared(id, ActionKind.TAP, point.first, point.second, params, sourceIndex = index, sourceText = text, resolvedNode = node, tree = tree)
-                    executePrepared(id, svc, prepared, confirmed, method, epoch, t0)
-                } else {
-                    val action = buildAction(id, ActionKind.TAP, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "node_not_found")
-                    executePrepared(id, svc, buildPrepared(id, ActionKind.TAP, action.first, action.second, params), confirmed, method, epoch, t0)
-                }
-            }
+            // v0.2.4 PR-3 — 확장 파라미터(prefer·exact·exclude·fresh·expected_rev·desc)가 있으면 actionable 우선 정책, 없으면 구형(v0.2.3) 경로.
+            "tap_node" -> handleTapNode(id, svc, params, confirmed, epoch, t0)
 
             "long_press" -> {
                 val action = buildAction(id, ActionKind.LONG_PRESS, params) ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "bad_coordinates")
@@ -1988,11 +2394,18 @@ class AgentController(private val context: Context) {
 
             "type_text" -> {
                 val text = str(params, "text") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
-                executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed, method, epoch, t0)
+                // v0.2.4 PR-3 — 대상 지정 입력(확장 파라미터가 하나라도 있으면) vs 구형(v0.2.3) 포커스 입력.
+                if (V024TargetPolicy.isTargetedTypeRequest(params)) {
+                    handleTargetedTypeText(id, svc, params, text, confirmed, epoch, t0)
+                } else {
+                    executePrepared(id, svc, buildPrepared(id, ActionKind.TYPE_TEXT, 0, 0, params, text = text), confirmed, method, epoch, t0)
+                }
             }
 
             "key" -> {
                 val key = str(params, "key")?.lowercase() ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_key")
+                // v0.2.4 PR-3 — `key enter`: 검색 전용 IME 제출(X14 복합 필드 차단 · 가격·작성 칸 submit_not_allowed).
+                if (key == "enter") return handleKeyEnter(id, svc, params, confirmed, epoch, t0)
                 val kind = when (key) {
                     "back" -> ActionKind.KEY_BACK
                     "home" -> ActionKind.KEY_HOME
@@ -2004,6 +2417,8 @@ class AgentController(private val context: Context) {
 
             "open_app" -> {
                 val pkg = str(params, "package") ?: return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_package")
+                // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 승인 open_app 1회: 실행 시작 시 opened 로 표시한다(2회째·다른 패키지는 bootstrapCommandGuardResponse 가 거절).
+                if (bootstrapGate.isBootstrapping()) bootstrapGate.noteOpenApp(pkg)
                 executePrepared(id, svc, buildPrepared(id, ActionKind.OPEN_APP, 0, 0, params, openAppPackage = pkg), confirmed, method, epoch, t0)
             }
 
@@ -2021,6 +2436,8 @@ class AgentController(private val context: Context) {
     private fun handleTree(id: String, svc: AgentAccessibilityService, params: JsonObject?, t0: Long): RpcResponse {
         // v0.2.4 PR-2 — 직렬화 전 전경 재검사(이탈 확정·이탈 시 노드 직렬화 0 · FOREGROUND_ESCAPED).
         foregroundAbortResponse(id, svc, "tree")?.let { return it }
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 비내용 관찰: 대상 앱 확인 전 런처·타 앱 노드는 직렬화하지 않는다(내용 0).
+        if (bootstrapGate.isBootstrapping()) return bootstrapTreeResponse(id, svc, t0)
         val hintObj = (params?.get("hint") as? JsonObject) ?: (params?.get("app_map_hint") as? JsonObject)
         val parsedHint = HybridReadPolicy.parseHint(hintObj)
         // v0.2.1 (F4) — 받은 힌트는 자기 패키지 키로만 캐시한다(다른 앱 화면에 붙지 않는다).
@@ -2030,6 +2447,7 @@ class AgentController(private val context: Context) {
         HybridReadPolicy.parseHintCatalog(params?.get("app_map_hints") as? JsonArray).forEach { appMapCache.put(it) }
         // v0.2.0 — 스냅샷 1개 공유: 읽기 → 가드 → 스캔 → 요약.
         val tree = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(tree, svc)
         val ctx = collectContext(svc, GuardedAction.TREE, tree = tree)
         when (val decision = guard().decide(ctx)) {
             is GuardDecision.Denied -> return deniedResponse(id, decision)
@@ -2084,6 +2502,8 @@ class AgentController(private val context: Context) {
         // v0.2.4 PR-2 — 캐처·픽셀 직렬화 전 전경 재검사(이탈 시 픽셀 직렬화 0 · FOREGROUND_ESCAPED).
         val preWindows = svc.windowSnapshot()
         foregroundAbortResponse(id, svc, "screenshot", preWindows)?.let { return it }
+        // v0.2.4 PR-3 (X25 전반) — BOOTSTRAP 비대상 관찰 중 스크린샷은 픽셀을 싣지 않는다(캐처 전 거절 · 내용 0).
+        if (bootstrapGate.isBootstrapping()) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, BootstrapGate.CODE_BOOTSTRAP_WAIT)
         windowAmbiguityResponse(id, preWindows)?.let { return it }
         val settings = settingsStore.get()
         if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
@@ -2141,6 +2561,7 @@ class AgentController(private val context: Context) {
         }
         // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
         val afterTree = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(afterTree, svc)
         lastScreenshotDigest = PostVerifyPolicy.digestOf(afterTree.nodes)
         val afterCtx = collectContext(svc, GuardedAction.SCREENSHOT, tree = afterTree)
         val afterDecision = guard().decide(afterCtx)
@@ -2300,7 +2721,7 @@ class AgentController(private val context: Context) {
                 ActionKind.LONG_PRESS -> GuardedAction.LONG_PRESS
                 ActionKind.SWIPE -> GuardedAction.SWIPE
                 ActionKind.TYPE_TEXT -> GuardedAction.TYPE_TEXT
-                ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS -> GuardedAction.KEY
+                ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS, ActionKind.KEY_ENTER -> GuardedAction.KEY
                 ActionKind.OPEN_APP -> GuardedAction.OPEN_APP
                 ActionKind.SCREENSHOT -> GuardedAction.SCREENSHOT
             },
@@ -2424,7 +2845,7 @@ class AgentController(private val context: Context) {
                         ActionKind.OPEN_APP -> GuardedAction.OPEN_APP
                         ActionKind.TYPE_TEXT -> GuardedAction.TYPE_TEXT
                         ActionKind.SWIPE -> GuardedAction.SWIPE
-                        ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS -> GuardedAction.KEY
+                        ActionKind.KEY_BACK, ActionKind.KEY_HOME, ActionKind.KEY_RECENTS, ActionKind.KEY_ENTER -> GuardedAction.KEY
                         else -> GuardedAction.TAP
                     },
                     openAppTarget = prepared.openAppPackage.ifEmpty { null },
@@ -2775,6 +3196,7 @@ class AgentController(private val context: Context) {
             ActionKind.KEY_BACK -> "뒤로 가는 중"
             ActionKind.KEY_HOME -> "홈으로 가는 중"
             ActionKind.KEY_RECENTS -> "최근 앱 여는 중"
+            ActionKind.KEY_ENTER -> "검색 실행 중"
             ActionKind.SCREENSHOT -> "화면 확인 중"
             ActionKind.CURSOR_MOVE -> "커서 옮기는 중"
         }
@@ -2869,6 +3291,10 @@ class AgentController(private val context: Context) {
             put("termination_reason", if (!snap.active && lastSessionEndReason != null) JsonPrimitive(lastSessionEndReason!!) else JsonNull)
             put("session_expected_package", buildJsonArray { snap.expectedPackage.forEach { add(JsonPrimitive(it)) } })
             put("on_foreground_escape", snap.onForegroundEscape?.let { JsonPrimitive(it) } ?: JsonNull)
+            // v0.2.4 PR-3 — BOOTSTRAP 전이 상태(X25 전반): BOOTSTRAP|ACTIVE · 승인 open_app 횟수 · 남은 재관찰.
+            put("session_phase", JsonPrimitive(bootstrapGate.phase))
+            put("bootstrap_opened", JsonPrimitive(bootstrapGate.opened))
+            put("bootstrap_reads", JsonPrimitive(bootstrapGate.bootstrapReads))
             put("last_command", JsonPrimitive(lastCommandMethod ?: ""))
             put("last_error", JsonPrimitive(lastErrorReason ?: ""))
             put("last_session_end_reason", JsonPrimitive(lastSessionEndReason ?: ""))

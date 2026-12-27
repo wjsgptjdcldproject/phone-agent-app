@@ -63,6 +63,25 @@ class AccessibilityBackend(private val service: AccessibilityService) : ActionBa
         return if (ok) ActionResult(true, evidence = "global_action") else ActionResult(false, error = "global_action_failed")
     }
 
+    /**
+     * v0.2.4 PR-3 — 검색 전용 IME 제출(`key enter`).
+     *  · 포커스된 입력 노드가 ACTION_IME_ENTER(API 30+) 를 제공할 때만 1회 수행한다.
+     *  · 미지원 노드·구버전 API → `ime_action_unsupported`(다음 계획에서만 폴백 · 즉시 재시도 없음).
+     *  · 가상 키보드 교체·숨은 입력 경로·ADB 키 주입 없음.
+     */
+    override suspend fun performImeEnter(): ActionResult {
+        val root = service.rootInActiveWindow ?: return ActionResult(false, error = "no_root_window")
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return ActionResult(false, error = "no_focused_input")
+        val hasImeEnter = runCatching {
+            focused.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }
+        }.getOrDefault(false)
+        if (!hasImeEnter) return ActionResult(false, error = "ime_action_unsupported")
+        val ok = runCatching {
+            focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }.getOrDefault(false)
+        return if (ok) ActionResult(true, evidence = "ime_enter") else ActionResult(false, error = "ime_enter_failed")
+    }
+
     override suspend fun openApp(packageName: String): ActionResult {
         val intent = service.packageManager.getLaunchIntentForPackage(packageName)
             ?: return ActionResult(false, error = "no_launcher_activity")

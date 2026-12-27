@@ -14,6 +14,8 @@ enum class ActionKind(val key: String) {
     KEY_BACK("key_back"),
     KEY_HOME("key_home"),
     KEY_RECENTS("key_recents"),
+    /** v0.2.4 PR-3 — 검색 전용 IME 제출(`key enter` · ACTION_IME_ENTER). */
+    KEY_ENTER("key_enter"),
     OPEN_APP("open_app"),
     SCREENSHOT("screenshot"),
 }

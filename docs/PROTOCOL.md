@@ -253,6 +253,17 @@
 - **X30 롱폴 반환 직전 재확인**: 브리지 `GET /events` 는 철회(잠금·소유권 회수·세션 종료) 시 내용 버퍼 폐기 후 `{terminated:true, termination:"locked|owner_revoked|session_changed", events:[], count:0, content_bytes:0}` 만 반환. 폰 컨트롤러는 `handleFrame` 응답 송신 직전 같은 재확인으로 내용 응답을 `error.message=종료 코드 · error.data{termination, content_bytes:0, buffer_discarded:true}` 로 대체.
 - **capabilities 활성(PR-2)**: `foreground_abort` · `multi_window_binding` · `webview_doc_binding` · `progress_lock_recheck` = true. 나머지 5필수 키는 PR-3 전까지 false.
 
+## 7-8. v0.2.4 PR-3 변경 요약 (대상·입력 — 격리 브랜치 `feat/v024-pr3-target-input` · 미배포)
+
+전문: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §8 · 코드 정본 `core/V024TargetPolicy.kt` · `core/V024BootstrapPolicy.kt`.
+
+- **`tap_node` 확장**: `prefer`(`actionable` 기본 · `editable` · `exact_only`) · `exact` · `exclude` · `fresh` · `expected_rev` · `desc`. Button·결과행·칩 우선 · editable 기본 제외 · 가격 TextView 라벨 예외(`label_text_exact` · 연결 CheckBox · 라벨 중심 터치) · `stale_snapshot` · `ambiguous_target` · `target_not_actionable`. 응답에 `selected_index` · `matched_by` · `score` · `candidates` · `label_index?` 추가. 구형 요청은 기존 `NodeTarget.resolve` 그대로.
+- **`type_text` 확장**: `index` · `clear` · `submit` · `field_role`(`search_query`·`min_price`·`max_price`) · `fresh` · `expected_rev` — 입력 직전 재탐색 · 키보드 상승 재배치 대응 · 포커스 유일성 · 화면 안정화(연속 2회 경계·포커스) · 안전 검사 · 값 후검증. 응답 `typed_into{i, bounds, before_text_len}` · `value_verified` · `other_fields_unchanged`.
+- **`key enter`**: 검색 전용 IME 제출(ACTION_IME_ENTER · IME_ACTION_SEARCH→DONE→GO 우선순위 상수). 가격·작성 칸 `submit_not_allowed` · `ime_action_unsupported` · `submit_unverified`.
+- **차단 오류(의미 코드 · 4004)**: X14 `composite_field_blocked` · X16 `sheet_context_unverified` · BOOTSTRAP `bootstrap_violation` · `foreground_unknown`.
+- **BOOTSTRAP (X25 전반)**: `session_phase="BOOTSTRAP"` — 승인 `open_app(expected)` 1회만 · `tree` 비내용 최소 응답(`tree_bootstrap` · `nodes:"[]"`) · `screenshot` 캐처 전 거절 · 3회 재관찰 초과 `foreground_unknown` · 대상 앱 전경이면 ACTIVE 전이. 브리지 `/session/start` 가 `expected_package`·`on_foreground_escape` 를 passthrough.
+- **capabilities 활성(PR-3)**: `targeted_type_text` · `fresh_target_resolution` · `actionable_node_ranking` · `compound_field_guard` · `sheet_context_verification` = true (필수 9키 전부 true · 선택 `ime_enter`·`typed_target_evidence` 는 false 유지).
+
 ## 8. 시험 기준 대응
 | 기준 | 구현·테스트 |
 |---|---|

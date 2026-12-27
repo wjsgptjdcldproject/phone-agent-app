@@ -5,6 +5,16 @@
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
 
+## v0.2.4 PR-3 (2026-12-27) — 대상·입력 (격리 브랜치 `feat/v024-pr3-target-input` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](docs/V024_CONTRACTS.md) §8 · 보고서: `work/phone-agent-v024-pr3-2026-12-27/REPORT.md`.
+
+- **`tap_node` `prefer=actionable`** — 실측 B-3 `"노트북"`에서 EditText(i=1) 대신 Button(i=5) 선택 · exact · exclude · fresh · expected_rev(`stale_snapshot`) · 가격 TextView 라벨 예외(연결 CheckBox · 라벨 중심 터치) · 구형 요청은 기존 경로.
+- **`type_text` 대상 지정** — `index` · `clear` · `submit` · `field_role`(search_query·min_price·max_price) · `fresh` · `expected_rev` · 입력 직전 재탐색(키보드 상승 재배치 대응) · 포커스 유일성 · 화면 안정화 · 값·다른 칸 보존 후검증 · 응답 `typed_into`·`value_verified`·`other_fields_unchanged`.
+- **`key enter`** — 검색 전용 IME 제출(ACTION_IME_ENTER · IME_ACTION_SEARCH→DONE→GO 우선순위) · X14 `composite_field_blocked` · X16 `sheet_context_unverified`.
+- **BOOTSTRAP (X25 전반)** — 승인 `open_app(expected)` 1회 · `bootstrap_violation` · 비내용 `tree` 최소 응답 · 3회 재관찰 `foreground_unknown` · ACTIVE 전이 · 브리지 `/session/start` `expected_package` passthrough.
+- **capabilities 활성**: 나머지 필수 5키(`targeted_type_text` · `fresh_target_resolution` · `actionable_node_ranking` · `compound_field_guard` · `sheet_context_verification`) = true — 필수 9키 전부 true(선택 2키는 false 유지).
+
 ## v0.2.4 PR-2 (2026-12-27) — 전경·취소 보강 (격리 브랜치 `feat/v024-pr2-foreground-cancel` · **미배포 · 실기기 비접촉**)
 
 계약 정본: [`docs/V024_CONTRACTS.md`](docs/V024_CONTRACTS.md) §7 · 보고서: `work/phone-agent-v024-pr2-2026-12-27/REPORT.md`.

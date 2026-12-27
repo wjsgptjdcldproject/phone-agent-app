@@ -52,6 +52,7 @@ object CommandLabelPolicy {
         "back" -> "뒤로 가기"
         "home" -> "홈으로 가기"
         "recents" -> "최근 앱 보기"
+        "enter" -> "검색 실행"
         else -> "키 입력"
     }
 

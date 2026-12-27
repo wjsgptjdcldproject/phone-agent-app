@@ -144,6 +144,8 @@ class ActionExecutor(
         ActionKind.KEY_BACK -> backend.pressKey(Key.BACK)
         ActionKind.KEY_HOME -> backend.pressKey(Key.HOME)
         ActionKind.KEY_RECENTS -> backend.pressKey(Key.RECENTS)
+        // v0.2.4 PR-3 — 검색 전용 IME 제출(ACTION_IME_ENTER 1회). 미지원 노드면 ime_action_unsupported.
+        ActionKind.KEY_ENTER -> backend.performImeEnter()
         ActionKind.OPEN_APP -> backend.openApp(action.openAppPackage)
         ActionKind.SCREENSHOT -> Result.success(Unit).let { ActionResult(true, evidence = "screenshot_handled_by_controller") }
     }
