@@ -27,10 +27,11 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.2.2 — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정: N-1 연속 screenshot 333ms 스로틀의 capture_secure(4005) 오판 제거 — captureOnce 도 ScreenshotProbePolicy 하나로 380ms 안전 간격 대기 + errorCode 3(INTERVAL_TIME_SHORT) 1회 재시도 + 로그, 재시도 후에도 스로틀이면 4005 가 아니라 재시도 가능한 4008 capture_throttled 로 구분 · N-2 open_app 첫 호출 verified:false(foreground_mismatch) 수정 — 전경 확정 최소 관측 창 900ms(FastModePolicy 350ms 창은 앱 첫 전환 ~500ms 에 짧았다) + 이벤트 대기 재판정 + 기한 직전 강제 창 재확인 · N-3 앱 전환 직후 첫 tree 에 app_map 힌트 적용 — 브리지가 전체 힌트 카탈로그(app_map_hints)를 함께 보내고 폰이 패키지별 캐시 후 전경 패키지로 선택 · N-4 no-op(no_change) 탭의「확인하지 못했어요」경고 카드 제거 — 조용한 한 줄 「변화 없음 · 그대로예요」+ 자동 펼침 금지 + 중립(!) 아이콘 · N-5 if_none_match unchanged 응답의 rev 불필요 +1 제거(peekSemanticTree — 같은 rev 로 계속 스킵) · N-6 안전 여유 마진 확대(SAFE_GAP_MS 350→380ms · 서버 최소 333ms + 47ms) · 가벼운 트리 연산(정렬·중간 map·O(n²) 검사 제거, 한 번의 순회로 보임/화면 밖 분리)",
-    "브리지 v0.2.2 (N-3): tree 요청에 저장된 app-map 전체 힌트 카탈로그 app_map_hints(최대 8개 앱) 자동 첨부(기존 app_map_hint 는 그대로) · 실행기 변화 없음 · 새 메서드·새 권한·새 저장소 없음(SYSTEM_ALERT_WINDOW 없음)",
-    "테스트 +15 — Kotlin 497(ScreenshotProbePolicy 6 · ControllerV022Regression 7 · PostVerifyPolicy +2 · ActionPhrases +1 · IslandLayoutTest +1 · HybridReadPolicy +1 · SemanticTreePolicy +1) + 브리지 73(+1) + 실행기 32 · lintDebug Error 0 · validators OK",
-    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 17 / 0.2.2",
+    "v0.2.3 — 「C · 펄 글래스 오로라」 AGSL 적용: 터치 코어를 진주빛 광원 렌즈(Ø172px≈57dp) + 1.5px 콘익 오로라 림 + 2겹 리플(420ms)로 바꿨습니다 — Android 13+ AGSL RuntimeShader 1프로그램 3패스(블룸·플래시 / 진주 광원 오브 / 림·글린트·리플), 터치점 중심 232dp bounding 창에서만 그려 가볍게 유지 · Android 12 이하는 같은 셰이더에서 구운 스프라이트 폴백 · 유리판은 빛 테두리·이동 커서·배너만 담당(코어 창 실패 시 v0.2.1 포인터 자동 폴백)",
+    "v0.2.3 — open_app 직전 옛 화면 스크린샷 1장을 재사용한 좌→우 앱 전환 스윕 720ms: front(p)=20+1100·p^0.92 · ±13px 사인 경계 리본 · 옛 화면 +58px 패럴랙스 · 투명 굴절 유리광 밴드(물결 4줄·오로라 스트릭 5줄·진주 글린트 12점) · 보안 화면·스로틀 창은 밴드만(옛 화면 없음) · Android 12 이하는 밴드 스프라이트 폴백 · 새 명령·STOP·화면 꺼짐·잠금·세션 종료·오류에서 즉시 취소",
+    "타임라인 불변 — v0.2.1 TouchTracePolicy(고속 리드 80ms · 등장 90ms · 총 950ms · 페이드 650→950ms · 탭 플래시 240ms)와 v0.2.2 N-1~N-6 수정분 무변경 · 브리지·실행기 변화 없음 · 새 권한 없음(SYSTEM_ALERT_WINDOW 없음)",
+    "테스트 +18 — Kotlin 515(AuroraPearlPolicyTest 8 · ControllerV023RegressionTest 10) + 브리지 73 + 실행기 32 · lintDebug Error 0 · validators OK",
+    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 18 / 0.2.3",
 ]
 
 

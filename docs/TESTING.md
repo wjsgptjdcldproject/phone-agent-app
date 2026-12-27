@@ -25,8 +25,11 @@
 | `python3 -m unittest discover -s bridge/tests` | **73 tests OK** |
 | `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
 | `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
-| 커밋 / 태그 | (CI 후 확정) |
-| 실기기(SM_S928N) | **비접촉** — 혜성 님 폰 직접 사용 중 · `/phone-agent/` 업로드 완료 후 설치 대기 |
+| 커밋 / 태그 | **`f41fd06`** · **`v0.2.3`** · `versionCode 18` / `versionName 0.2.3` |
+| Actions | `build-phone-agent` **`52050036976`** success(verify + release) · `android-build` `52050037028`(v0.2.3) success |
+| GitHub Release | `phone-agent-v0.2.3.apk` **5,240,171 B** · sha256 **`08482f96cf7624497e5650e45b7088abf27167232b34d1392ae91dda1a8b2e71`** · apksigner 인증서 `4055d388…6fa8` · versionCode 18 / 0.2.3 · `SYSTEM_ALERT_WINDOW` 없음 |
+| `/phone-agent/` 배포 | deployment **`https://006bb057.ai-chatroom-download.pages.dev`** · 라이브 `0.2.3 · code 18 · released` (번들 sha `ab19e656…e13f` · index.html `68c3c529…0232`) · 루트 `/version.json` `2982e222…03c2` 무변동 |
+| 실기기(SM_S928N) | **비접촉** — 혜성 님 폰 직접 사용 중 지시 · adb 설치·스모크 0건 · `/phone-agent/` 업로드 완료 · **설치 대기** |
 
 ## v0.2.2 — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정 (2026-12-27 · 서명 배포)
 

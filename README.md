@@ -17,7 +17,8 @@
 - **좌→우 앱 전환 스윕 `720ms`** — `open_app` 이 실제로 앱을 띄우는 ACTING 순간 `ScreenSweepOverlay` 가 뜬다. 경계 오른쪽 = **옛 화면 스크린샷 1장**(`recheck` 의 `Screenshotter.probeSecureSnapshot()` — `open_app` 직전 1장 · 판정 정책은 기존 `probeSecureSignal` 과 동일 · 스로틀 창이면 건너뛰고 밴드 온리) · 왼쪽 = 투명(뒤에서 실제 새 화면이 드러남) · `front(p) = 20 + 1100·p^0.92` · 경계 곡선 `58·(0.5−y/H) + 13·sin(2.2π·y/H + 0.4)` · 옛 화면 `+58px` 패럴랙스 · 새 화면 `−76→0` 슬라이드 이징(정책 함수 — 오버레이는 다른 앱 창을 옮길 수 없어 경계 리드로 근사) · 투명 굴절 유리광 밴드(−280→+160) + 흰 물결 4줄 + 오로라 스트릭 5줄 + 진주 글린트 12점. **보안 화면·스로틀 창은 밴드만**(`uHasOld=0`). API<33 은 밴드 스프라이트(`pearl_sweep_band.png`) + Canvas Path 클립 폴백.
 - **취소 지점**: 새 명령(STARTED) · STOP · 세션 종료 · 화면 꺼짐 · 잠금 · 오류에서 스윕 즉시 제거(비트맵 recycle · 유휴 창 0).
 - **검증**: **515 Kotlin**(v0.2.2 497 + 18 — `AuroraPearlPolicyTest` 8 · `ControllerV023RegressionTest` 10) · 73 브리지 · 32 실행기 PASS · lintDebug Error 0 / Warning 43 · validators OK. AGSL 두 셰이더는 오프라인 Skia(SkSL) 컴파일러로 시안 정본과 픽셀 대조(`work/phone-agent-v023-pearl-shader-2026-12-27/render_check.py`).
-- **릴리스**: (CI 후 확정) — **SM_S928N 설치 대기**(`/phone-agent/` 업로드 완료 · 이번 마감은 실기기 비접촉).
+- **릴리스**: 커밋 `f41fd06` · 태그 `v0.2.3` · `build-phone-agent` run `52050036976` success(verify + release) · `android-build` `52050037028` success → GitHub Release `phone-agent-v0.2.3.apk` **5,240,171 B** · sha256 **`08482f96cf7624497e5650e45b7088abf27167232b34d1392ae91dda1a8b2e71`** · apksigner v2 Verifies(인증서 `4055d388…6fa8`) → `/phone-agent/` 라이브 **`0.2.3 · code 18 · released`** (deployment `006bb057.ai-chatroom-download.pages.dev` · 번들 sha256 `ab19e656…e13f` · index.html `68c3c529…0232` · 루트 `/version.json` sha256 `2982e222…03c2` 무변동).
+- **실기기(SM_S928N)**: 이번 마감은 **비접촉**(혜성 님 폰 직접 사용 중 지시 · adb 설치·스모크 0건) — `/phone-agent/` 업로드 완료 · **설치 대기**. AGSL 셰이더 시각 검증은 오프라인 Skia 렌더 대조(`work/phone-agent-v023-pearl-shader-2026-12-27/`)로 대체.
 
 ## v0.2.2 (2026-12-27) — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 전량 수정 (versionCode 17)
 
