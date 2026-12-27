@@ -54,9 +54,9 @@
 |---|---|---|---|
 | `hello` | version, token, device, caps, (code) | accepted | 인증 |
 | `status` | — | state, link, version, protocol, allowlist_count, screen, paired, blocked_loaded, blocked_count, hard_blocked_count, keyword_count, **standby(idle\|active), keep_screen_on, active_window_ms, active_window_remaining_ms**, **session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_started_at_ms, last_command, last_error, last_session_end_reason, last_disconnect_reason, last_disconnect_at_ms, wss_last_disconnect_reason**(v0.1.13) | 상태 · 세션을 시작·연장하지 않음 |
-| `session_start` | label?, idle_timeout_ms?, **fast_mode?**(v0.2.0) | session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_fast_mode, fast_mode, last_command, last_error, state, link … | **v0.1.13** 작업 세션 시작(라벨·유휴 시간). 이미 활성이면 문구만 바꾸고 유휴 연장 · **v0.2.0 `fast_mode:true|false` 세션 토글 고속 모드(세션 동안만)** · **B-1 수정: dispatchCommand 분기 추가(정상 응답)** |
+| `session_start` | label?, idle_timeout_ms?, **fast_mode?**(v0.2.0), **expected_package? · on_foreground_escape?**(v0.2.4 PR-1) | session_active, session_label, session_idle_timeout_ms, session_idle_remaining_ms, session_elapsed_ms, session_command_count, session_fast_mode, fast_mode, **session_epoch, capabilities(11키), termination_reason, session_expected_package, on_foreground_escape**(v0.2.4 PR-1), last_command, last_error, state, link … | **v0.1.13** 작업 세션 시작(라벨·유휴 시간). 이미 활성이면 문구만 바꾸고 유휴 연장 · **v0.2.0 `fast_mode:true|false` 세션 토글 고속 모드(세션 동안만)** · **B-1 수정: dispatchCommand 분기 추가(정상 응답)** · **v0.2.4 PR-1: `expected_package` 있으면 비어 있지 않은 문자열 배열 + `on_foreground_escape="abort"` 필수(아니면 `-32602 invalid_params` · 세션 미시작) · 없으면 구형(v0.2.3) legacy=true(전경 제한 없음) · epoch 증가** |
 | `session_end` | — | 위와 같은 세션 스냅샷(active=false) | **v0.1.13** 세션 종료 → 아일랜드 즉시 내려감(창 제거) |
-| `session_status` | — | 세션 스냅샷 | **v0.1.13** 상태 조회 · 깨우지 않음 · 세션을 시작·연장하지 않음 |
+| `session_status` | — | 세션 스냅샷(위와 같은 키 + `capabilities` 11키) | **v0.1.13** 상태 조회 · 깨우지 않음 · 세션을 시작·연장하지 않음 · **v0.2.4 PR-1** `capabilities`(9 필수 + 2 선택) · `session_epoch` · `termination_reason` 추가 |
 | `tree` | hint? / app_map_hint? | nodes(요약 JSON 문자열), truncated, count, text_nodes, **rev**, **package**(v0.2.1 — 폰이 읽은 실제 전경 패키지), **needs_screenshot**, **read_mode**, **app_map**(v0.2.0 · 전경 패키지 대조), **keyword_guard**(L1 · `tier:"L1"` · `labels`), **timings** | **v0.2.0** 초경량 의미 트리 — 노드에 `t`(마스킹 텍스트)·`d`(설명)·`f`(플래그 비트)·`id`·`kw`(L1 카테고리 라벨) 포함 · 래퍼 축소·중복 제거·보이는 노드 우선·캡 200 · 데이터 모양 `[redacted:<kind>]` · 비밀번호 필드 텍스트 제외 · 텍스트를 못 읽는 예외 화면이면 `needs_screenshot:true` · **v0.2.1 — `app_map` 은 전경 패키지와 다른 앱의 힌트를 무시한다(패키지 대조 필수 · V3 오분류 차단)** · **v0.2.2 (N-3) — `app_map_hints`(전체 힌트 카탈로그) 를 params 로 받으면 패키지별로 캐시해 앱 전환 직후 첫 `tree` 에도 전경 패키지 힌트가 붙는다** |
 | `screenshot` | if_none_match?, max_w?, q?, crop? | mime, data(base64 JPEG), **rev**, **frame_hash**, **unchanged**(해시 스킵 · v0.2.0 · `matched` v0.2.1), **mode:"text"**(못 덮으면 텍스트 모드 강등), keyword_guard(L1 · `masked_regions`·`skipped_invisible`) | 요청 시 1회성 · 즉시 폐기 · 설정 토글. **v0.2.0 — `if_none_match`(rev 또는 frame_hash)와 같으면 이미지 없이 `unchanged:true` · 워커 스레드 인코딩 · 마스킹 불가 시 4005 대신 텍스트 모드(데드엔드 금지)** · **v0.2.1 — rev 스킵은 fresh 읽기(rev+1) 전에 캡처한 rev + 화면 다이제스트 동일까지 확인해 동작한다(F5)** · **v0.2.2 (N-1) — 333ms 스로틀(ERROR_INTERVAL_TIME_SHORT 3)은 380ms 안전 대기 후 1회 재시도, 재시도까지 실패하면 4005 capture_secure 가 아니라 4008 `capture_throttled`** · **v0.2.2 (N-5) — `unchanged:true` 응답은 peek 읽기(rev 유지)라 같은 rev 로 계속 스킵된다** |
 | `tap` | x, y | ok, verified, evidence, error, elapsed_ms | 250ms 리드타임 강제 |
@@ -94,6 +94,7 @@
 | 4009 | 결과 불명(후검증 불일치) |
 | 4010 | STOP |
 | 4011 | 프레임 초과 |
+| **4012** | **v0.2.4 PR-1 — `foreground_escaped` 전경 이탈 즉시 중단**(`error.data{reason, expected[], actual, at_step}`) — `Protocol.Errors.FOREGROUND_ESCAPED` · `Protocol.foregroundEscaped(...)` |
 
 `StopReason → 코드` 매핑은 `Protocol.errorFor` (테스트로 전 항목 검증).
 
@@ -229,8 +230,19 @@
 - **가벼운 트리 연산**: `SemanticTreePolicy.toSemantic` — 정렬·중간 map·O(n²) 멤버십 검사 제거(한 번의 순회로 보이는 노드/화면 밖 분리, stable 정렬과 같은 순서 · 계약 불변).
 - **리퀴드 오로라 디자인은 미포함** — 확정 `C · 펄 글래스 오로라` 는 `v0.2.3` 에서 AGSL 로 적용.
 
-## 8. 시험 기준 대응
+## 7-6. v0.2.4 PR-1 변경 요약 (계약 고정 — 격리 브랜치 `feat/v024-pr1-contracts` · 미배포)
 
+전문: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) · 코드 정본 `core/V024Contract.kt`.
+
+- **RPC 오류 +1**: `Protocol.Errors.FOREGROUND_ESCAPED = 4012` (4001~4011 다음 첫 빈 번호 · 저장소 전체 4012 미사용 확인) · `Protocol.foregroundEscaped(id, expected, actual, atStep)` → `code 4012 · message "foreground_escaped" · data{reason, expected[], actual, at_step}`.
+- **기능 협상 `capabilities` 11키(필수 9 + 선택 2)** 를 `session_start`·`session_status` 응답에 추가 — `V024Contract.REQUIRED_CAPABILITIES`(foreground_abort · targeted_type_text · fresh_target_resolution · actionable_node_ranking · compound_field_guard · sheet_context_verification · webview_doc_binding · multi_window_binding · progress_lock_recheck) · `OPTIONAL_CAPABILITIES`(ime_enter · typed_target_evidence) · `missingRequiredCapabilities()`.
+  **PR-1 기본값은 11키 전부 `false`**(`IMPLEMENTED_CAPABILITIES = emptySet()` — 새 기능 기본 비활성, 감사 §6.1) → 신규 호스트는 `capability_missing` 으로 안전 거절.
+- **`session_start` 확장 계약**: `expected_package` 있으면 비어 있지 않은 문자열 배열 + `on_foreground_escape="abort"` 필수, 위반은 `-32602 invalid_params` · 세션 미시작. 없으면 구형(v0.2.3) legacy=true(전경 제한 없음). `ActivitySession.epoch`(세션 시작마다 +1) · 응답에 `session_epoch` · `capabilities` · `termination_reason` · `session_expected_package` · `on_foreground_escape` 추가(기존 키 유지).
+- **취소·원장·호출 주체 계약**: X29 `mayFinalizeDone` · X30 `pollTerminationCode`(`locked`/`owner_revoked`/`session_changed` · 본문 0바이트) · 전경 이탈 복귀 유예 0 · 원장 상태(`CREATED→SENT→ACKNOWLEDGED→VERIFIED` / `REJECTED·UNKNOWN·CANCELLED·EXPIRED`) · `ledgerOutcomeForHttp`(202=ACKNOWLEDGED · 502/504=UNKNOWN · 자동 재전송 금지) · 감사 허용 키 17 · 의미 오류 코드 `SEMANTIC_ERRORS`.
+- **T14 임차 기한 · T06 응답 귀속 확정 문구**: `V024Contract.LEASE_DEADLINE_CONTRACT` · `RESPONSE_ATTRIBUTION_CONTRACT` + 순수 판정 `leaseDeadline`·`mayStartAfterLeaseWait`·`mayReacquire`·`attributeResponse`.
+- **신규 RPC 메서드 0** — `Protocol.METHODS` 17개 불변 · `shell` 없음 · 버전 `versionCode 18 / 0.2.3` 불변(릴리즈는 PR-6 이후).
+
+## 8. 시험 기준 대응
 | 기준 | 구현·테스트 |
 |---|---|
 | 터널 `/api/send` 지시 → 브리지 명령 0건 | `BridgeCore.local_api_allowed` 가 터널 헤더 거부 · `bridge/tests/test_bridge.py::test_local_api_rejects_tunnel_headers_and_non_loopback_and_wrong_token` · `exec/tests/test_exec.py::test_exec_sends_no_tunnel_headers_and_no_proxy` |

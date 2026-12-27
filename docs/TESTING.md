@@ -1,5 +1,26 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.4 PR-1 — 계약 고정 (2026-12-27 · 격리 브랜치 `feat/v024-pr1-contracts` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) (기준선 `work/phone-agent-v024-prep-2026-12-27/CONTRACTS.md` · 감사 `V024_AUDIT_EDGE30.md` §6.1) · 보고서: `work/phone-agent-v024-pr1-2026-12-27/REPORT.md`.
+
+### 코드 변경
+- `core/Protocol.kt` — `Errors.FOREGROUND_ESCAPED = 4012`(4001~4011 다음 첫 빈 번호 · 저장소 전체 4012 미사용 확인) · `foregroundEscaped(id, expected, actual, atStep)` → `code 4012 · message "foreground_escaped" · data{reason, expected[], actual, at_step}`.
+- `core/V024Contract.kt` (신규) — `REQUIRED_CAPABILITIES` 9키 · `OPTIONAL_CAPABILITIES` 2키 · `ALL_CAPABILITIES` 11키 · `IMPLEMENTED_CAPABILITIES = emptySet()`(PR-1 기본 비활성) · `sessionCapabilities()` · `missingRequiredCapabilities()` · `parseSessionStart()`(expected_package + on_foreground_escape="abort" · legacy) · `SEMANTIC_ERRORS`(53) · `AUDIT_ALLOWED_KEYS`(17) · 원장 상태·`ledgerOutcomeForHttp()` · `TERMINATION_CODES` · `FOREGROUND_RETURN_GRACE_COMMANDS = 0` · T14/T06 확정 문구 + `leaseDeadline()`·`mayStartAfterLeaseWait()`·`mayReacquire()`·`attributeResponse()` · `mayFinalizeDone()`·`pollTerminationCode()`(X29·X30).
+- `core/ActivitySessionPolicy.kt` — `ActivitySession.epoch`(세션 시작마다 +1 · 단조) · `expectedPackage` · `onForegroundEscape` · `Snapshot` 필드 추가(기본값 있음 · 하위 호환).
+- `service/AgentController` — `session_start` 파라미터 검증 위반 → `-32602 invalid_params`(세션 미시작) · `beginCommandSession` 이 `parseSessionStart` 결과를 `activitySession.start` 로 전달 · `sessionJson()` 에 `session_epoch` · `capabilities`(11키) · `termination_reason` · `session_expected_package` · `on_foreground_escape` 추가(기존 키·응답 형식 유지).
+- `docs/V024_CONTRACTS.md` (신규) · `docs/PROTOCOL.md`(§4 session_start·session_status 행 · §5 4012 · §7-6).
+
+### 테스트 (신규 +22 → 537 Kotlin · 기존 515 불변 · 별도 클래스로 분리 집계)
+- 신규 `ControllerV024RegressionTest` 22 — 4012 확정·충돌 0 · `foregroundEscaped()` 형태 · 의미 오류 어휘 53 · capabilities 9+2 · PR-1 전부 false → capability_missing · 선택 키 무시 · 구현 키만 true · `parseSessionStart` 정상/legacy/위반 3종 · `session_epoch` 증가 · 예상 패키지 저장·legacy 해제 · X29/X30 · 호출 주체 소유자 일치 · 원장·HTTP 결과 · 감사 키 17 · T14 기한·클램프·대기 재검사·격리 · T06 응답 귀속 · T14/T06 문구 코드↔문서 일치 · 메서드 17개 불변 · 컨트롤러 배선(소스 대조).
+
+### 집계 (격리 브랜치 · 미배포)
+| 검증 | 결과 |
+|---|---|
+| `./gradlew :app:testDebugUnitTest` | **537 tests, 0 failed, 0 errors, 0 skipped** (79 XML = 기존 515/78 + 신규 22/1) |
+| `./gradlew :app:lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 (기준선 43 그대로 · 신규 파일 지적 0) |
+| 실기기 · 배포 | **0건** — `SM_S928N` 비접촉 · `adb install` 0 · 브리지 재기동 0 · Release/태그/푸시/`/phone-agent/` 배포 0 |
+
 ## v0.2.3 — 「C · 펄 글래스 오로라」 AGSL 구현 · 232dp 터치 코어 · 좌→우 앱 전환 스윕 (2026-12-27 · 서명 배포)
 
 보고서: `work/phone-agent-v023-release-2026-12-27/REPORT.md` · 시안 정본: `work/phone-agent-v022-aurora-concepts-2026-12-27/` · 오프라인 셰이더 대조: `work/phone-agent-v023-pearl-shader-2026-12-27/render_check.py`.

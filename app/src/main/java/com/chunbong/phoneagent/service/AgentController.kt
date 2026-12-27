@@ -69,6 +69,7 @@ import com.chunbong.phoneagent.core.SessionEndReason
 import com.chunbong.phoneagent.core.SessionStartPolicy
 import com.chunbong.phoneagent.core.StopReason
 import com.chunbong.phoneagent.core.UserPresentPolicy
+import com.chunbong.phoneagent.core.V024Contract
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeSnapshot
 import com.chunbong.phoneagent.engine.TreeSnapshot
@@ -117,8 +118,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -428,9 +431,19 @@ class AgentController(private val context: Context) {
             val idle = num(req.params, "idle_timeout_ms")?.toLong()
             // v0.2.0 — 세션 토글 고속 모드(`fast_mode: true/false`, 선택) — 그 세션이 끝나면 사라진다.
             val fast = bool(req.params, "fast_mode")
-            val started = activitySession.start(now, label, idle, fast)
+            // v0.2.4 PR-1 — `expected_package`·`on_foreground_escape` 계약(§3.1). 구형 요청은 legacy=true(제한 없음).
+            val parsed = V024Contract.parseSessionStart(req.params)
+            val valid = parsed as? V024Contract.SessionStartParse.Valid
+            val started = activitySession.start(
+                now = now,
+                label = label,
+                idleTimeoutMs = idle,
+                fastMode = fast,
+                expectedPackage = valid?.expectedPackage ?: emptyList(),
+                onForegroundEscape = valid?.onForegroundEscape,
+            )
             currentCommandLabel = CommandLabelPolicy.sessionStartLabel(activitySession.label)
-            Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms fast=$fast started=$started")
+            Log.i(TAG, "session_start label='${activitySession.label}' idle=${activitySession.idleTimeoutMs}ms fast=$fast started=$started epoch=${activitySession.epoch} legacy=${valid?.legacy}")
             island?.showSessionWaiting(currentCommandLabel)
             scheduleSessionTimer()
             ensureSessionTick()
@@ -1673,6 +1686,10 @@ class AgentController(private val context: Context) {
             endSession(SessionEndReason.SESSION_END, immediate = true)
             return Protocol.ok(id, sessionJson())
         }
+        // v0.2.4 PR-1 — session_start 확장 파라미터 계약(§3.1): 위반은 `-32602 invalid_params` · 세션을 시작하지 않는다.
+        if (req.method == "session_start" && V024Contract.parseSessionStart(req.params) is V024Contract.SessionStartParse.Invalid) {
+            return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "invalid_params")
+        }
         // v0.1.13 — 실제 명령이 실행되는 순간 세션 자동 시작(또는 연장) + 아일랜드에 이 동작 한 줄 표시.
         //  status·hello·stop·session_status 는 시작·연장하지 않는다(ActivitySessionPolicy.NON_SESSION_METHODS).
         // v0.2.0 — stream_state·stream_stop 도 세션을 열지 않는다(스트림 해제가 새 세션을 만드는 역전 방지).
@@ -2578,7 +2595,8 @@ class AgentController(private val context: Context) {
         }
     }
 
-    /** v0.1.13 — `session_start`·`session_end`·`session_status` 응답 (세션 스냅샷). */
+    /** v0.1.13 — `session_start`·`session_end`·`session_status` 응답 (세션 스냅샷).
+     *  v0.2.4 PR-1 — `session_epoch` · `capabilities`(9 필수 + 2 선택) · `termination_reason` 추가(기존 키 유지 · 하위 호환). */
     private fun sessionJson(): JsonObject {
         val now = SystemClock.uptimeMillis()
         val snap = activitySession.snapshot()
@@ -2596,6 +2614,14 @@ class AgentController(private val context: Context) {
             // v0.2.0 — 세션 토글 고속 모드(null = 설정 따름) · 실제 적용 고속 여부.
             put("session_fast_mode", snap.fastMode?.let { JsonPrimitive(it) } ?: JsonPrimitive(""))
             put("fast_mode", JsonPrimitive(isFastMode()))
+            // v0.2.4 PR-1 — 세션 epoch · 기능 협상 · 종료 사유 · 예상 패키지 계약.
+            put("session_epoch", JsonPrimitive(snap.epoch))
+            put("capabilities", buildJsonObject {
+                for ((key, value) in V024Contract.sessionCapabilities()) put(key, JsonPrimitive(value))
+            })
+            put("termination_reason", if (!snap.active && lastSessionEndReason != null) JsonPrimitive(lastSessionEndReason!!) else JsonNull)
+            put("session_expected_package", buildJsonArray { snap.expectedPackage.forEach { add(JsonPrimitive(it)) } })
+            put("on_foreground_escape", snap.onForegroundEscape?.let { JsonPrimitive(it) } ?: JsonNull)
             put("last_command", JsonPrimitive(lastCommandMethod ?: ""))
             put("last_error", JsonPrimitive(lastErrorReason ?: ""))
             put("last_session_end_reason", JsonPrimitive(lastSessionEndReason ?: ""))

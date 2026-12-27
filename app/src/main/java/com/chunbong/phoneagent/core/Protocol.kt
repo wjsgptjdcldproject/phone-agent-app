@@ -2,8 +2,10 @@ package com.chunbong.phoneagent.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.encodeToString
@@ -79,6 +81,12 @@ object Protocol {
         const val RESULT_UNKNOWN = 4009
         const val STOPPED = 4010
         const val FRAME_TOO_LARGE = 4011
+
+        /**
+         * v0.2.4 PR-1 — **전경 이탈 즉시 중단**. 기존 대역 4001~4011 다음 빈 번호로 확정(저장소 전체 4012 미사용 확인).
+         * 응답 `error.message = "foreground_escaped"` · `error.data{reason, expected[], actual, at_step}`.
+         */
+        const val FOREGROUND_ESCAPED = 4012
     }
 
     private val json = Json {
@@ -147,6 +155,29 @@ object Protocol {
 
     fun error(id: String, code: Int, message: String, data: JsonObject? = null): RpcResponse =
         RpcResponse(id = id, error = RpcError(code, message, data))
+
+    /**
+     * v0.2.4 PR-1 — 전경 이탈 고정 오류 응답(CONTRACTS §3.2): `code=4012`, `message="foreground_escaped"`,
+     * `data={reason, expected[], actual, at_step}`. 원문 화면 텍스트·노드 내용은 넣지 않는다(패키지 이름만).
+     * PR-2 가 세션 epoch 무효화(`epoch_invalidated=true`)와 함께 이 응답을 보낸다.
+     */
+    fun foregroundEscaped(
+        id: String,
+        expected: List<String>,
+        actual: String? = null,
+        atStep: String? = null,
+        reason: String = V024Contract.FOREGROUND_ESCAPED,
+    ): RpcResponse = error(
+        id = id,
+        code = Errors.FOREGROUND_ESCAPED,
+        message = V024Contract.FOREGROUND_ESCAPED,
+        data = buildJsonObject {
+            put("reason", JsonPrimitive(reason))
+            put("expected", buildJsonArray { expected.forEach { add(JsonPrimitive(it)) } })
+            if (actual != null) put("actual", JsonPrimitive(actual)) else put("actual", JsonNull)
+            if (atStep != null) put("at_step", JsonPrimitive(atStep)) else put("at_step", JsonNull)
+        },
+    )
 
     /**
      * v0.1.12 — 차단 진단 메타데이터를 `error.data` JSON 으로 만든다(원문 텍스트 없음).

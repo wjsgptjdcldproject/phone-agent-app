@@ -164,6 +164,18 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
     /** v0.2.0 — 세션 토글 고속 모드(`session_start.fast_mode`) — null 이면 설정 값에 맡긴다. 세션 종료 시 사라진다. */
     var fastMode: Boolean? = null
         private set
+    /**
+     * v0.2.4 PR-1 — 세션 epoch. 세션이 새로 시작될 때마다(명시 `session_start` 또는 첫 실제 명령의 자동 시작) 1씩 증가한다.
+     * 취소·이탈·세션 교체 뒤 이전 epoch 명령은 실행하지 않는다(CONTRACTS §3.1).
+     */
+    var epoch: Long = 0L
+        private set
+    /** v0.2.4 PR-1 — `session_start.expected_package`(허용 전경 패키지). 구형(v0.2.3) 요청은 빈 목록(전경 제한 없음). */
+    var expectedPackage: List<String> = emptyList()
+        private set
+    /** v0.2.4 PR-1 — `session_start.on_foreground_escape` — `"abort"` 만 허용 · 구형 요청은 null. */
+    var onForegroundEscape: String? = null
+        private set
 
     /**
      * 명시적 세션 시작(`session_start`) — 라벨·유휴 시간을 바꾸고 유휴 마감을 지금부터 연다.
@@ -171,7 +183,14 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
      * @param fastMode v0.2.0 — 세션 고속 모드 토글(null = 변경 없음 · 세션이 새로 시작되면 null 로 시작)
      * @return 이번 호출로 세션이 새로 시작됐는가
      */
-    fun start(now: Long = clock(), label: String? = null, idleTimeoutMs: Long? = null, fastMode: Boolean? = null): Boolean {
+    fun start(
+        now: Long = clock(),
+        label: String? = null,
+        idleTimeoutMs: Long? = null,
+        fastMode: Boolean? = null,
+        expectedPackage: List<String>? = null,
+        onForegroundEscape: String? = null,
+    ): Boolean {
         val wasActive = active
         if (!wasActive) {
             active = true
@@ -180,6 +199,14 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
             this.label = ""
             this.idleTimeoutMs = ActivitySessionPolicy.SESSION_IDLE_TIMEOUT_MS
             this.fastMode = null
+            this.expectedPackage = emptyList()
+            this.onForegroundEscape = null
+        }
+        // v0.2.4 PR-1 — 세션 시작(명시 session_start 또는 자동 시작)마다 epoch 증가.
+        epoch += 1
+        if (expectedPackage != null) {
+            this.expectedPackage = expectedPackage
+            this.onForegroundEscape = onForegroundEscape
         }
         if (label != null) this.label = ActivitySessionPolicy.sanitizeLabel(label)
         if (idleTimeoutMs != null) this.idleTimeoutMs = ActivitySessionPolicy.clampIdleTimeout(idleTimeoutMs)
@@ -232,6 +259,10 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         val idleTimeoutMs: Long,
         val commandCount: Int,
         val fastMode: Boolean? = null,
+        // v0.2.4 PR-1 — 세션 epoch · 예상 패키지 계약
+        val epoch: Long = 0L,
+        val expectedPackage: List<String> = emptyList(),
+        val onForegroundEscape: String? = null,
     )
 
     fun snapshot(): Snapshot = Snapshot(
@@ -243,5 +274,8 @@ class ActivitySession(private val clock: () -> Long = { SystemClock.uptimeMillis
         idleTimeoutMs = if (active) idleTimeoutMs else ActivitySessionPolicy.SESSION_IDLE_TIMEOUT_MS,
         commandCount = commandCount,
         fastMode = if (active) fastMode else null,
+        epoch = epoch,
+        expectedPackage = expectedPackage,
+        onForegroundEscape = onForegroundEscape,
     )
 }

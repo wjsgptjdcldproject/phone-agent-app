@@ -5,6 +5,16 @@
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
 
+## v0.2.4 PR-1 (2026-12-27) — 계약 고정 (격리 브랜치 `feat/v024-pr1-contracts` · **미배포 · 실기기 비접촉**)
+
+계약 정본: [`docs/V024_CONTRACTS.md`](docs/V024_CONTRACTS.md) · 보고서: `work/phone-agent-v024-pr1-2026-12-27/REPORT.md`.
+
+- **오류 +1**: `Protocol.Errors.FOREGROUND_ESCAPED = 4012` · `Protocol.foregroundEscaped(...)` (`code 4012 · message "foreground_escaped" · data{reason, expected[], actual, at_step}`).
+- **기능 협상 `capabilities` 11키(필수 9 + 선택 2)** — `V024Contract` · `session_start`/`session_status` 응답에 추가. PR-1 기본값은 11키 전부 `false`(새 기능 기본 비활성 → 신규 호스트 `capability_missing` 안전 거절).
+- **`session_start` 확장 계약** — `expected_package` + `on_foreground_escape="abort"`(위반 `-32602 invalid_params` · legacy 허용) · `session_epoch` · `termination_reason`.
+- **취소·원장·호출 주체 계약** — X29/X30 · 원장·HTTP 결과 · 감사 키 17 · **T14 임차 기한**·**T06 응답 귀속** 확정 문구.
+- **검증**: **537 Kotlin**(기존 515 불변 + `ControllerV024RegressionTest` 22) PASS · lintDebug Error 0 / Warning 43 · 73 브리지 · 32 실행기(변경 0). 버전 `versionCode 18 / 0.2.3` 불변 · 배포/태그/푸시 0.
+
 ## v0.2.3 (2026-12-27) — 「C · 펄 글래스 오로라」 AGSL 구현 · 232dp 터치 코어 · 좌→우 앱 전환 스윕 (versionCode 18)
 
 혜성 님 확정 시안 **`C · 펄 글래스 오로라`** 만 적용했다(A 실크 오로라 · B 비비드 오로라 사용 안 함 · `"ㅇ아니 3"` 11:29 카드 선택). 시각 정본: `work/phone-agent-v022-aurora-concepts-2026-12-27/` (`NOTES.md` · `src/aurora.js`) · 보고서: `work/phone-agent-v023-release-2026-12-27/REPORT.md`.
