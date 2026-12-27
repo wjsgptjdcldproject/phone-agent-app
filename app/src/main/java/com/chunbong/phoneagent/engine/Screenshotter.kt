@@ -30,6 +30,15 @@ data class CaptureOutcome(
 }
 
 /**
+ * v0.2.3 — 보안 프로브 결과 + 옛 화면 스냅샷(open_app 직전 좌→우 전환 스윕 배경).
+ *  · `ok=false` 면 보안 신호(capture_secure) · `ok=true, bitmap=null` 은 스로틀 창 skip 또는 스로틀 실패(허용 · 밴드 온리 폴백).
+ */
+data class ProbeOutcome(
+    val ok: Boolean,
+    val bitmap: Bitmap?,
+)
+
+/**
  * 접근성 `takeScreenshot`(API 30+) 래퍼.
  * · **보안 확인 캡처(v0.2.0 경량 프로브)**: 매 동작마다 리드타임 안에 1회 시도 — **성공/실패 신호만** 쓰고
  *   하드웨어 버퍼는 즉시 닫는다. v0.1.13 은 여기서 `wrapHardwareBuffer → copy(ARGB_8888)`(1440×3120 ≈ 18MB)를 해서
@@ -141,6 +150,36 @@ class Screenshotter(private val service: AccessibilityService) {
             else Log.w(TAG, "probe failed — secure signal (errorCode=$code)")
         }
         return verdict
+    }
+
+    /**
+     * v0.2.3 — **보안 프로브 + 옛 화면 스냅샷 1장**(`open_app` 직전 · 좌→우 전환 스윕의 경계 오른쪽 배경).
+     *  · 판정은 [probeSecureSignal] 과 완전히 같은 정책이다: 333ms 스로틀 창이면 건너뛰고 허용(비트맵 null),
+     *    `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 는 허용(비트맵 null), 그 밖의 실패는 `ok=false`(capture_secure).
+     *  · 성공하면 워커 스레드에서 최대 폭 [maxWidthPx] 로 축소한 비트맵을 함께 돌려준다 — 호출자(컨트롤러)가
+     *    스윕 창에 넘기고 회수(recycle)한다.
+     *  · 스로틀 창이라 건너뛰거나 스로틀 실패면 bitmap=null → 스윕은 **밴드 온리** 폴백으로 그려진다(지연 0).
+     *  · 재시도·안전 대기(380ms)는 하지 않는다 — 프로브는 동작 리드타임 안에 끝나야 한다(동작 지연 0).
+     */
+    suspend fun probeSecureSnapshot(maxWidthPx: Int = Guardrails.SCREENSHOT_MAX_WIDTH_PX): ProbeOutcome {
+        val now = SystemClock.uptimeMillis()
+        if (ScreenshotProbePolicy.shouldSkipForThrottle(now, lastShotRequestAtMs)) {
+            lastProbeSkippedForThrottle = true
+            lastProbeErrorCode = 0
+            Log.i(TAG, "probe(snapshot) skipped — AOSP ${ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS}ms throttle window (gap=${now - lastShotRequestAtMs}ms, safe=${ScreenshotProbePolicy.SAFE_GAP_MS}ms)")
+            return ProbeOutcome(true, null)
+        }
+        lastProbeSkippedForThrottle = false
+        val (bmp, code) = captureAttempt(maxWidthPx, null)
+        lastProbeErrorCode = code
+        if (bmp != null) {
+            Log.i(TAG, "probe(snapshot) ok — old screen ${bmp.width}x${bmp.height} (sweep backdrop)")
+            return ProbeOutcome(true, bmp)
+        }
+        val verdict = ScreenshotProbePolicy.probeVerdict(false, code)
+        if (verdict) Log.i(TAG, "probe(snapshot) failure treated as throttle — ${ScreenshotProbePolicy.describe(false, code)}")
+        else Log.w(TAG, "probe(snapshot) failed — secure signal (errorCode=$code)")
+        return ProbeOutcome(verdict, null)
     }
 
     /** 요청 시 1회성 스크린샷 — 최대 폭 720px 로 축소해 반환(호출자가 즉시 recycle). 실패·기한 초과면 null. */

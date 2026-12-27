@@ -1,9 +1,23 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.2 (SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.3 (「C · 펄 글래스 오로라」 AGSL 적용 · 앱 전환 스윕)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.3 (2026-12-27) — 「C · 펄 글래스 오로라」 AGSL 구현 · 232dp 터치 코어 · 좌→우 앱 전환 스윕 (versionCode 18)
+
+혜성 님 확정 시안 **`C · 펄 글래스 오로라`** 만 적용했다(A 실크 오로라 · B 비비드 오로라 사용 안 함 · `"ㅇ아니 3"` 11:29 카드 선택). 시각 정본: `work/phone-agent-v022-aurora-concepts-2026-12-27/` (`NOTES.md` · `src/aurora.js`) · 보고서: `work/phone-agent-v023-release-2026-12-27/REPORT.md`.
+
+- **터치 코어 — 진주빛 광원 렌즈 `Ø172px ≈ 57dp`** · `1.5px` 콘익(conic) 오로라 림 + 페일 무지개(pearl `#FFF9F4` · pink `#FFA6CE` · aqua `#68E4DA` · lav `#B79EFF` · gold `#FFD084` · mint `#98ECC0`) · **리플 2겹 · 420ms** · 탭 순간 플래시 + 글린트.
+  - **AGSL `RuntimeShader`(API 33+)** 1 프로그램 · 3패스(`uPass 0` 블룸+플래시 PLUS → `1` 진주 광원 오브 SRC_OVER → `2` 림+글린트+리플 PLUS). `AuroraPearlShaders.TOUCH` · `PearlAgslRenderer`.
+  - **232dp bounding 창** — 터치점 중심 정사각 `TYPE_ACCESSIBILITY_OVERLAY` 창 하나만 띄워 그 안에서만 그린다(GPU 비용 최소 · `AuroraPearlTouchOverlay`). 유리판(`GlassOverlayView`)은 빛 테두리·이동 커서·배너만 맡고 v0.2.1 글래스 포인터·글로우 링은 끈다(`pearlActive` — 코어 창을 못 붙이면 v0.2.1 포인터로 자동 폴백).
+  - **API < 33(또는 셰이더 컴파일 실패)**: 같은 셰이더에서 구운 **스프라이트 폴백**(`drawable-nodpi/pearl_bloom·orb·rim·ripple.png`) + Canvas 원호.
+  - **타임라인 불변** — 유니폼은 전부 v0.2.1 `TouchTracePolicy` 결과(고속 리드 80ms · 등장 90ms · 총 950ms · 페이드 650→950ms · 탭 플래시 240ms)이고, 유리판 첫 프레임 커밋 시각을 그대로 넘겨받아 같은 시계로 움직인다. 리플 속도만 C 정본 **420ms**.
+- **좌→우 앱 전환 스윕 `720ms`** — `open_app` 이 실제로 앱을 띄우는 ACTING 순간 `ScreenSweepOverlay` 가 뜬다. 경계 오른쪽 = **옛 화면 스크린샷 1장**(`recheck` 의 `Screenshotter.probeSecureSnapshot()` — `open_app` 직전 1장 · 판정 정책은 기존 `probeSecureSignal` 과 동일 · 스로틀 창이면 건너뛰고 밴드 온리) · 왼쪽 = 투명(뒤에서 실제 새 화면이 드러남) · `front(p) = 20 + 1100·p^0.92` · 경계 곡선 `58·(0.5−y/H) + 13·sin(2.2π·y/H + 0.4)` · 옛 화면 `+58px` 패럴랙스 · 새 화면 `−76→0` 슬라이드 이징(정책 함수 — 오버레이는 다른 앱 창을 옮길 수 없어 경계 리드로 근사) · 투명 굴절 유리광 밴드(−280→+160) + 흰 물결 4줄 + 오로라 스트릭 5줄 + 진주 글린트 12점. **보안 화면·스로틀 창은 밴드만**(`uHasOld=0`). API<33 은 밴드 스프라이트(`pearl_sweep_band.png`) + Canvas Path 클립 폴백.
+- **취소 지점**: 새 명령(STARTED) · STOP · 세션 종료 · 화면 꺼짐 · 잠금 · 오류에서 스윕 즉시 제거(비트맵 recycle · 유휴 창 0).
+- **검증**: **515 Kotlin**(v0.2.2 497 + 18 — `AuroraPearlPolicyTest` 8 · `ControllerV023RegressionTest` 10) · 73 브리지 · 32 실행기 PASS · lintDebug Error 0 / Warning 43 · validators OK. AGSL 두 셰이더는 오프라인 Skia(SkSL) 컴파일러로 시안 정본과 픽셀 대조(`work/phone-agent-v023-pearl-shader-2026-12-27/render_check.py`).
+- **릴리스**: (CI 후 확정) — **SM_S928N 설치 대기**(`/phone-agent/` 업로드 완료 · 이번 마감은 실기기 비접촉).
 
 ## v0.2.2 (2026-12-27) — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 전량 수정 (versionCode 17)
 

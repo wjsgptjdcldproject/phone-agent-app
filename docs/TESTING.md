@@ -1,5 +1,33 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.3 — 「C · 펄 글래스 오로라」 AGSL 구현 · 232dp 터치 코어 · 좌→우 앱 전환 스윕 (2026-12-27 · 서명 배포)
+
+보고서: `work/phone-agent-v023-release-2026-12-27/REPORT.md` · 시안 정본: `work/phone-agent-v022-aurora-concepts-2026-12-27/` · 오프라인 셰이더 대조: `work/phone-agent-v023-pearl-shader-2026-12-27/render_check.py`.
+
+### 정책·배선
+- `core/AuroraPearlPolicy` — C 팔레트 6색 · `CORE_RADIUS_PX 86`(Ø172px≈57dp) · `RIM_THICKNESS_PX 1.5` · `RIPPLE_RINGS 2` · `RIPPLE_SPEED_MS 420` · `WINDOW_DP 232` · `windowSizePx(density)` · `windowOrigin(tapX,tapY,screenW,screenH,windowPx)` · `pxScale(density)=density/3` · `frame(elapsedMs, plan, ringCount, density)`(전부 `TouchTracePolicy` 위임) · `ringCountFor(style, rings)` · 스윕 수식 `sweepFrontPx`(20+1100·p^0.92) · `sweepEnterEase`(easeOutCubic) · `sweepNewOffsetPx`(−76→0) · `sweepOldOffsetPx`(0→+58) · `sweepBoundaryOffsetPx`(58·(0.5−y)+13·sin(2.2πy+0.4)) · `sweepBoundaryX` · `sweepSparkleYConcept`/`XConcept`.
+- `overlay/AuroraPearlShaders` — AGSL 정본 2벌(`TOUCH` 3패스 · `SWEEP` 1패스 + `uniform shader uOld`) · 유니폼 목록 `TOUCH_UNIFORMS`(14) / `SWEEP_UNIFORMS`(4) · `SWEEP_OLD_CHILD`.
+- `overlay/AuroraPearlTouchOverlay` — `AuroraPearlTouchView`(Choreographer · `TouchTracePolicy.isActive` 토큰 루프) · `PearlAgslRenderer`(@RequiresApi 33 · RuntimeShader · BlendMode.PLUS/SRC_OVER · Paint 3개 공유 · uPass 0/1/2) · `PearlSpriteRenderer`(API<33 · `pearl_bloom·orb·rim·ripple.png` + Canvas 원호·글린트·플래시) · `AuroraPearlTouchOverlay`(232dp 창 · `windowOrigin` 클램프 · `TYPE_ACCESSIBILITY_OVERLAY|FLAG_NOT_TOUCHABLE|FLAG_LAYOUT_IN_SCREEN|FLAG_HARDWARE_ACCELERATED` · addView 실패 시 폴백).
+- `overlay/ScreenSweepOverlay` — `ScreenSweepView`(720ms 클록 · `sweepActive`/`sweepProgress`) · `SweepAgslRenderer`(RuntimeShader · `BitmapShader` → `setInputShader(uOld)` · `uSx=width/1080` · `uHasOld`) · `SweepCanvasRenderer`(API<33 · `pearl_sweep_band.png` + 경계 곡선 Path 클립 + 옛 화면 비트맵 + 테두리 선 + 글린트) · `ScreenSweepOverlay`(전면 창 · show/cancel/releaseAll · 비트맵 recycle).
+- `overlay/GlassOverlay` — `GlassOverlayController.pearlCore = AuroraPearlTouchOverlay(service)` · `showAndAwaitCommit` 에서 **커밋 시각 그대로** `pearlCore.show(tapX, tapY, leadMs, commitAt, theme)` · 실패 시 `pearlActive=false` 폴백 · `removeWindow`→`pearlCore.hide()` · `releaseAll`→`pearlCore.release()` · `GlassOverlayView.pearlActive` 면 ③④(글래스 포인터·글로우 링) 생략.
+- `engine/Screenshotter.probeSecureSnapshot(maxWidthPx)` — `ProbeOutcome(ok, bitmap)` · 판정은 `probeSecureSignal` 과 같은 정책(`shouldSkipForThrottle`·`captureAttempt`·`probeVerdict`) · 재시도·안전 대기 없음(동작 리드타임 안) · 성공 시 축소본 1장.
+- `service/AgentController` — `sweep = ScreenSweepOverlay(service)` · `open_app` recheck 에서 `probeSecureSnapshot()` → `pendingSweepBitmap` · `onActionEvent`: `STARTED`→`sweep?.cancel("new_command")` · `ACTING && OPEN_APP`→`sweep?.show(old)` · 취소 지점 `stopped`·`session_end`·`screen_off`·`locked`·`error` · `discardPendingSweep()`.
+
+### 테스트 (신규 +18 → 515 Kotlin · 73 브리지 · 32 실행기)
+- 신규 `AuroraPearlPolicyTest` 8 — C 팔레트 정본 · Ø172px≈57dp/1.5px/232dp · 창 원점 중앙 정렬·화면 클램프 · 리플 2겹 420ms · `frame()` 이 `TouchTracePolicy` 와 1:1(0·40·80·120·320·649·650·800·949·950ms) · 스윕 수식(front·ease·offsets) · ±13px 경계 리본 · 글린트 12점 결정론.
+- 신규 `ControllerV023RegressionTest` 10 — AGSL 유니폼 ↔ 렌더러 setter 1:1(터치·스윕) · 터치 셰이더 C 파라미터/A·B 색 배제 · 스윕 셰이더 C 파라미터 · 232dp 창·API33 가드·스프라이트 자산 존재 · GlassOverlay 펄 코어 같은 시계·폴백 · 컨트롤러 스윕 배선·취소 지점 · `probeSecureSnapshot` 정책 · 스윕 720ms·recycle · 타임라인·v0.2.2 불변·버전 18/0.2.3.
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **515 tests, 0 failed, 0 errors, 0 skipped** (78 XML · v0.2.2 497 + 18) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 |
+| `python3 -m unittest discover -s bridge/tests` | **73 tests OK** |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개) |
+| 커밋 / 태그 | (CI 후 확정) |
+| 실기기(SM_S928N) | **비접촉** — 혜성 님 폰 직접 사용 중 · `/phone-agent/` 업로드 완료 후 설치 대기 |
+
 ## v0.2.2 — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정 (2026-12-27 · 서명 배포)
 
 보고서: `work/phone-agent-v022-release-2026-12-27/REPORT.md` · 근거: `work/sm-s928n-v021-qa-2026-12-27/REPORT.md` §4 · `FULL_TELEMETRY_AUDIT.md`.

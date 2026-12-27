@@ -68,6 +68,12 @@ class GlassOverlayView(context: Context) : View(context) {
     /** 컨트롤러의 표시 세대 — onFinished 가 자신의 세대를 그대로 돌려준다(F1). */
     private var seq = 0
     private var plan: TouchTracePolicy.Plan = TouchTracePolicy.plan(Guardrails.LEAD_TIME_MS)
+    /**
+     * v0.2.3 — 「C · 펄 글래스 오로라」 터치 코어(232dp bounding 창)가 터치 점·리플을 그리는 중인가.
+     * true 면 이 유리판은 ③ 글래스 포인터·④ 글로우 리플을 그리지 않는다(2중 그리기 금지).
+     * 코어 창을 못 붙였으면 false 로 돌려 v0.2.1 글래스 포인터를 그대로 그린다(폴백).
+     */
+    var pearlActive: Boolean = false
 
     /** v0.2.1 (F1) — 프레임 콜백 토큰. `stop()`·`start()` 마다 +1 → 예약돼 있던 옛 콜백은 아무 일도 하지 않는다. */
     private var frameToken = 0
@@ -196,6 +202,8 @@ class GlassOverlayView(context: Context) : View(context) {
             renderer.drawCursor(canvas, theme.cursorStyle, theme.cursorSizeDp * density, cx, cy, cursorAlpha)
         }
 
+        // ③④ v0.2.3 — 펄 글래스 오로라 터치 코어(별도 232dp 창)가 그리면 이 유리판은 건너뛴다.
+        if (!pearlActive) {
         // ③ 글래스/글로우 터치 포인터(터치 점) — 빠른 등장 → 탭 순간 플래시 → 페이드아웃
         renderer.drawTouchPointer(
             canvas = canvas,
@@ -229,6 +237,7 @@ class GlassOverlayView(context: Context) : View(context) {
                 }
             }
         }
+        } // !pearlActive
 
         // ⑤ 배너(선택적 미세 라벨 — 상단/하단 알약) — 문구 템플릿 `{누가} {무엇} 누르는 중…`
         if (theme.bannerEnabled && label.isNotEmpty()) {
@@ -277,6 +286,8 @@ class GlassOverlayView(context: Context) : View(context) {
 class GlassOverlayController(private val service: AccessibilityService) {
     private val windowManager: WindowManager = service.getSystemService(WindowManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
+    /** v0.2.3 — 「C · 펄 글래스 오로라」 터치 코어 232dp bounding 창(유리판과 같은 시계·같은 수명). */
+    private val pearlCore = AuroraPearlTouchOverlay(service)
     private var view: GlassOverlayView? = null
     private var attached = false
     private var lastCursorX = -1f
@@ -358,6 +369,7 @@ class GlassOverlayController(private val service: AccessibilityService) {
         showSeq++               // 대기 중인 지연 러너·스테일 onFinished 무효화
         val v = view ?: return
         v.stop()                // 프레임 콜백 토큰 무효화 — stop 뒤 재무장 금지(F1)
+        pearlCore.hide()        // v0.2.3 — 터치 코어 창도 같은 시점에 제거(유휴 창 0)
         if (attached) {
             runCatching { windowManager.removeViewImmediate(v) }.onFailure { Log.w(TAG, "removeView failed", it) }
         }
@@ -386,6 +398,9 @@ class GlassOverlayController(private val service: AccessibilityService) {
         val fromX = if (lastCursorX >= 0f) lastCursorX else tapX.toFloat()
         val fromY = if (lastCursorY >= 0f) lastCursorY else tapY.toFloat()
         v.start(target, tapX.toFloat(), tapY.toFloat(), label, theme, fromX, fromY, leadMs, seq)
+        // v0.2.3 — 펄 코어 창이 뜨면 이 유리판은 ③④(글래스 포인터·글로우 링)를 끈다.
+        //  코어 창을 못 붙였으면 showAndAwaitCommit 이 pearlActive=false 로 되돌려 v0.2.1 포인터로 폴백한다.
+        v.pearlActive = true
         lastCursorX = tapX.toFloat()
         lastCursorY = tapY.toFloat()
         return true
@@ -414,6 +429,14 @@ class GlassOverlayController(private val service: AccessibilityService) {
             removeWindow("commit_timeout")
             return null
         }
+        // v0.2.3 — 첫 프레임 커밋 시각을 그대로 넘겨 「C · 펄 글래스 오로라」 터치 코어(232dp 창)를 같은 시계로 띄운다.
+        //  실패하면 유리판이 v0.2.1 글래스 포인터를 대신 그린다(회귀 0).
+        val coreOk = pearlCore.show(tapX, tapY, leadMs, commitAt, theme)
+        if (!coreOk) {
+            v.pearlActive = false
+            v.invalidate()
+            Log.i(TAG, "pearl core not shown — glass pointer fallback")
+        }
         return commitAt
     }
 
@@ -422,6 +445,7 @@ class GlassOverlayController(private val service: AccessibilityService) {
 
     fun releaseAll() {
         hide()
+        pearlCore.release()
         view = null
         lastCursorX = -1f
         lastCursorY = -1f

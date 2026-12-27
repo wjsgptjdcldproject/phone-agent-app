@@ -83,6 +83,7 @@ import com.chunbong.phoneagent.net.PairingValidation
 import com.chunbong.phoneagent.net.ReplayGuard
 import com.chunbong.phoneagent.net.ReverseWssClient
 import com.chunbong.phoneagent.overlay.GlassOverlayController
+import com.chunbong.phoneagent.overlay.ScreenSweepOverlay
 import com.chunbong.phoneagent.overlay.ServiceLossGuard
 import com.chunbong.phoneagent.overlay.StopWindowController
 import com.chunbong.phoneagent.overlay.ThemeModel
@@ -153,6 +154,10 @@ class AgentController(private val context: Context) {
     private var service: AgentAccessibilityService? = null
     private var backend: com.chunbong.phoneagent.engine.AccessibilityBackend? = null
     private var glass: GlassOverlayController? = null
+    /** v0.2.3 — 「C · 펄 글래스 오로라」 좌→우 앱 전환 스윕(720ms · open_app ACTING 순간). */
+    private var sweep: ScreenSweepOverlay? = null
+    /** v0.2.3 — open_app 직전 recheck 가 잡아 둔 옛 화면 1장 → ACTING 순간 sweep 창에 넘긴다(넘긴 뒤 null). */
+    private var pendingSweepBitmap: android.graphics.Bitmap? = null
     private var island: IslandOverlayController? = null
     private var stopWindow: StopWindowController? = null
     private var executor: ActionExecutor? = null
@@ -577,6 +582,7 @@ class AgentController(private val context: Context) {
         lastDisconnectCause = null
         backend = service.backend
         glass = GlassOverlayController(service)
+        sweep = ScreenSweepOverlay(service)
         stopWindow = StopWindowController(
             service = service,
             geometryProvider = { service.stopEdgeGeometry() },
@@ -624,11 +630,14 @@ class AgentController(private val context: Context) {
             teardownSession()
         }
         glass?.releaseAll()
+        sweep?.releaseAll()
+        discardPendingSweep()
         island?.releaseAll()
         stopWindow?.release()
         service = null
         backend = null
         glass = null
+        sweep = null
         island = null
         stopWindow = null
         executor = null
@@ -790,6 +799,8 @@ class AgentController(private val context: Context) {
         cancelForegroundStartWatch()
         fgsPromoted = false
         glass?.hide()
+        sweep?.cancel("session_end")
+        discardPendingSweep()
         island?.hideImmediately()
         stopWindow?.hide()
         disconnectWss()
@@ -1022,6 +1033,8 @@ class AgentController(private val context: Context) {
         island?.clearPersistentSession()
         sessionAlive = false
         glass?.hide()
+        sweep?.cancel("stopped")
+        discardPendingSweep()
         stopWindow?.hide()
         disconnectWss()
         AgentForegroundService.stop(context)
@@ -1126,6 +1139,8 @@ class AgentController(private val context: Context) {
         clearActivitySession(SessionEndReason.SCREEN_OFF)
         sessionAlive = false
         glass?.hide()
+        sweep?.cancel("screen_off")
+        discardPendingSweep()
         island?.hideImmediately()
         stopWindow?.hide()
         disconnectWss()
@@ -1188,6 +1203,8 @@ class AgentController(private val context: Context) {
         cancelIslandPreview()
         clearActivitySession(SessionEndReason.LOCKED)
         glass?.hide()
+        sweep?.cancel("locked")
+        discardPendingSweep()
         island?.hideImmediately()
         stopWindow?.hide()
         disconnectWss()
@@ -1608,6 +1625,8 @@ class AgentController(private val context: Context) {
         cancelConfirmWatch()
         stateMachine.onEvent(AgentEvent.BLOCKED)
         glass?.hide()
+        sweep?.cancel("error")
+        discardPendingSweep()
         // v0.1.13 — 내부 오류로 아일랜드를 강제로 내렸다: 작업 세션도 끝낸다(좀비 상시 표시 0).
         clearActivitySession(SessionEndReason.ERROR)
         island?.hideImmediately()
@@ -2159,9 +2178,22 @@ class AgentController(private val context: Context) {
                 }
                 // v0.1.8 A06 — 캡처 대기 뒤 다시 해석한 대상이 준비 때와 같은가(창·회전·노드·경계·텍스트).
                 if (!targetStillSame(svc, prepared, treeNow)) return@run StopReason.TARGET_CHANGED
-                // v0.2.0 — 경량 보안 프로브(비트맵 복사 0 · 하드웨어 버퍼 close 만).
-                val probeOk = svc.screenshotter?.probeSecureSignal() ?: false
-                if (!probeOk) return@run StopReason.CAPTURE_SECURE
+                if (prepared.kind == ActionKind.OPEN_APP) {
+                    // v0.2.3 — open_app 직전 **옛 화면 1장**(좌→우 전환 스윕의 경계 오른쪽 배경).
+                    //  판정 정책은 probeSecureSignal 과 같다: 333ms 스로틀 창이면 건너뛰고 허용(비트맵 null → 밴드 온리 폴백),
+                    //  진짜 보안 창이면 capture_secure. 재시도·안전 대기는 하지 않는다(동작 리드타임 안에서 끝난다).
+                    discardPendingSweep()
+                    val probe = svc.screenshotter?.probeSecureSnapshot()
+                    if (probe == null || !probe.ok) {
+                        probe?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@run StopReason.CAPTURE_SECURE
+                    }
+                    pendingSweepBitmap = probe.bitmap
+                } else {
+                    // v0.2.0 — 경량 보안 프로브(비트맵 복사 0 · 하드웨어 버퍼 close 만).
+                    val probeOk = svc.screenshotter?.probeSecureSignal() ?: false
+                    if (!probeOk) return@run StopReason.CAPTURE_SECURE
+                }
                 null
             },
             // v0.1.8 A05 — 상태명이 아니라 동작 유형별 관측 결과로 사후 검증한다. v0.2.0 — 이벤트 기반 settle.
@@ -2319,6 +2351,19 @@ class AgentController(private val context: Context) {
     }.getOrNull()
 
     private fun onActionEvent(event: ActionEvent) {
+        // v0.2.3 — 「C · 펄 글래스 오로라」 좌→우 앱 전환 스윕:
+        //  새 동작이 시작되면(STARTED) 이전 스윕을 즉시 끊고, open_app 이 실제로 앱을 띄우는 ACTING 순간
+        //  recheck 에서 잡아 둔 옛 화면 1장으로 스윕을 띄운다(비트맵 없으면 밴드 온리 폴백).
+        when {
+            event.phase == ActionPhase.STARTED -> sweep?.cancel("new_command")
+            event.phase == ActionPhase.ACTING && event.kind == ActionKind.OPEN_APP -> {
+                val old = pendingSweepBitmap
+                pendingSweepBitmap = null
+                val shown = sweep?.show(old) ?: false
+                if (!shown) old?.let { if (!it.isRecycled) it.recycle() }
+            }
+            event.kind == ActionKind.OPEN_APP && event.phase != ActionPhase.VERIFYING -> discardPendingSweep()
+        }
         // 상태기계 동기화
         when (event.phase) {
             ActionPhase.ACTING -> stateMachine.onEvent(AgentEvent.PREVIEW_DONE)
@@ -2336,6 +2381,12 @@ class AgentController(private val context: Context) {
         // v0.1.11 — STOP 은 우측 상단 엣지 핸들로 고정(아일랜드 카드 펼침 전 스냅 이동 없음 · 아일랜드는 FLAG_NOT_TOUCHABLE 표시 전용)
         island?.onActionEvent(event, allowCard = true)
         notifyState()
+    }
+
+    /** v0.2.3 — 아직 스윕에 넘기지 못한 옛 화면 비트맵을 회수한다(누수 0). */
+    private fun discardPendingSweep() {
+        pendingSweepBitmap?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+        pendingSweepBitmap = null
     }
 
     // ------------------------------------------------------------ 가드 컨텍스트
