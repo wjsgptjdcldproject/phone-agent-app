@@ -29,6 +29,11 @@ curl -s -H "X-Phone-Agent-Token: $(cat bridge/state/local_token)" \
 
 `--print-pairing` 은 이제 **[SAMPLE ONLY]** 안내를 stderr 로 내고 코드 2 로 끝난다 — 실제 페어링에는 쓰지 않는다.
 
+## v0.2.2 (2026-12-27) — tree 에 전체 app-map 힌트 카탈로그 첨부 (N-3)
+- `BridgeCore.app_map_catalog(max_items=APP_MAP_CATALOG_MAX)` — 저장된 모든 app-map 힌트(패키지별) 목록.
+- `submit_command`: `tree` 요청에 ui_pkg 기반 `app_map_hint`(v0.2.0) + **`app_map_hints`**(전체 카탈로그 · 최대 8개 앱)를 함께 첨부한다. 앱 전환 직후 `ui_pkg` 가 스테일이어도 폰이 실제 전경 패키지(응답 `package`)에 맞는 힌트를 첫 `tree` 에서 고르도록(폰은 패키지별 캐시).
+- 테스트 72 → **73** (`test_tree_attaches_app_map_catalog_for_first_tree_after_app_switch`).
+
 ## v0.2.1 (2026-12-26) — tree 응답으로 ui_pkg 보정 (F4)
 - `BridgeCore.observe_phone_reply`: 폰의 `tree` 응답(`result.evidence == "tree"`)에 `result.package`(폰이 읽은 실제 전경 패키지)가 있으면 `ui_pkg` 를 그 값으로 보정한다. v0.2.0 은 `ui_diff` 이벤트가 있을 때만 갱신해 스트림이 없으면 스테일된 패키지의 app-map 힌트가 다른 앱 화면에 자동으로 붙었다.
 - 테스트 71 → **72** (`test_tree_reply_refreshes_ui_pkg_from_phone_foreground`).

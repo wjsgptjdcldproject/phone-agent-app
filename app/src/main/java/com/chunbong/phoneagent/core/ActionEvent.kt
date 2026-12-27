@@ -72,6 +72,8 @@ enum class StopReason(val key: String) {
     PREVIEW_LOST("preview_lost"),
     /** v0.2.1 (F3) — DispatchGate: 게이트 시점에 접근성 서비스 인스턴스가 교체됨. */
     SERVICE_CHANGED("service_changed"),
+    /** v0.2.2 (N-1) — AOSP 333ms 스크린샷 스로틀이 재시도 후에도 남음(보안 화면 아님 · 재시도 가능). */
+    CAPTURE_THROTTLED("capture_throttled"),
     UNKNOWN("unknown"),
 }
 
@@ -83,4 +85,9 @@ data class ActionEvent(
     val elapsedMs: Long = 0L,
     val reason: StopReason? = null,
     val commandId: String = "",
+    /**
+     * v0.2.2 (N-4) — 사후 검증 결과 문구(예: `gesture_completed+postverify:no_change`).
+     * 아일랜드가 no-op(변화 없음)를 실패 경고와 구분해 조용히 확인하는 데만 쓴다(화면 텍스트 없음 · 고정 증거 문자열).
+     */
+    val evidence: String = "",
 )

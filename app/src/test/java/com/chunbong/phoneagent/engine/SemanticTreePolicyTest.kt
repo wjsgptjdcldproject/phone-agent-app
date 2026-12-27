@@ -135,4 +135,36 @@ class SemanticTreePolicyTest {
         assertEquals("", diff[1].t) // 비밀번호 필드 텍스트는 diff 에도 싣지 않는다
         assertEquals(diff[0].key, SemanticTreePolicy.toDiffNodes(nodes)[0].key)
     }
+
+    // ------------------------------------------------------------ v0.2.2 — 가벼운 트리 연산
+
+    @Test
+    fun v022_singlePassPartitionKeepsStableVisibleFirstOrderAndCounts() {
+        // v0.2.2 — 정렬(sortBy)을 없앤 한 번의 추이가 기존 stable 정렬과 같은 순서를 낸다:
+        //  보이는 노드(원래 순서) → 화면 밖 노드(원래 순서), 각각 원래 순서 유지.
+        val nodes = listOf(
+            n(text = "밖A", l = 0f, t = 4000f, r = 100f, b = 4100f, depth = 1),
+            n(text = "보임1", l = 0f, t = 100f, r = 100f, b = 150f, depth = 2),
+            n(text = "밖B", l = 0f, t = 5000f, r = 100f, b = 5100f, depth = 3),
+            n(text = "보임2", l = 0f, t = 200f, r = 100f, b = 250f, depth = 4),
+            n(text = "0크기", l = 10f, t = 10f, r = 10f, b = 10f, depth = 5),
+            n(text = "보임3", l = 0f, t = 300f, r = 100f, b = 350f, depth = 6, password = true),
+            n(text = "", cls = "android.widget.FrameLayout", l = 0f, t = 0f, r = 1440f, b = 3120f, depth = 0), // 래퍼
+        )
+        val sem = SemanticTreePolicy.toSemantic(nodes, 1440, 3120, cap = 200)
+        assertEquals(listOf("보임1", "보임2", "보임3", "밖A", "밖B", "0크기"), sem.nodes.map { it.text })
+        assertTrue(sem.nodes.take(3).none { it.offscreen })
+        assertTrue(sem.nodes.drop(3).all { it.offscreen })
+        assertEquals(7, sem.originalCount) // 래퍼 포함 원본 노드 수
+        assertFalse(sem.truncated)
+        assertEquals(3, sem.visibleCount)
+        // textNodeCount — 비밀번호 필드(text 있음·password=true) 제외 → 보임1·보임2·밖A·밖B·0크기 = 5
+        assertEquals(5, sem.textNodeCount)
+
+        // 캡 — 보이는 노드가 먼저 채우고, 남은 자리에 화면 밖 노드(원래 순서)가 들어간다
+        val capped = SemanticTreePolicy.toSemantic(nodes, 1440, 3120, cap = 4)
+        assertEquals(listOf("보임1", "보임2", "보임3", "밖A"), capped.nodes.map { it.text })
+        assertTrue(capped.truncated)
+        assertEquals(4, capped.nodes.size)
+    }
 }

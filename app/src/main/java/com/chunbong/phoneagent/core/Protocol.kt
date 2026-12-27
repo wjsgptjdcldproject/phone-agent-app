@@ -205,6 +205,8 @@ object Protocol {
         StopReason.CONFIRM_NEEDED -> error(id, Errors.CONFIRM_ACTIVE, reason.key)
         // v0.2.1 (F3) — DispatchGate 거절을 원인별로 구분(이전 UNKNOWN 하나로 뭉쳐 있었다).
         StopReason.PREVIEW_LOST, StopReason.SERVICE_CHANGED -> error(id, Errors.INTERNAL_ERROR, reason.key)
+        // v0.2.2 (N-1) — 스크린샷 333ms 스로틀 소진은 보안 화면(4005)이 아니다 — 재시도 가능한 4008.
+        StopReason.CAPTURE_THROTTLED -> error(id, Errors.RATE_LIMITED, reason.key)
         StopReason.UNKNOWN -> error(id, Errors.INTERNAL_ERROR, reason.key)
     }
 

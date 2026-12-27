@@ -1,6 +1,7 @@
 package com.chunbong.phoneagent.engine
 
 import com.chunbong.phoneagent.core.ActionKind
+import com.chunbong.phoneagent.core.FastModePolicy
 import com.chunbong.phoneagent.core.RectX
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -217,5 +218,37 @@ class PostVerifyPolicyTest {
         val r = PostVerifyPolicy.evaluate(PostVerifyPolicy.PostVerifyInput(kind = ActionKind.TYPE_TEXT, expectedText = secret, focusedText = "다름"))
         assertFalse(r.evidence.contains(secret))
         assertTrue(r.evidence.startsWith("postverify:"))
+    }
+
+    // ------------------------------------------------------------ v0.2.2 (N-2 · N-4)
+
+    @Test
+    fun openAppGetsLongerForegroundConfirmWindowEvenInFastMode() {
+        // v0.2.2 (N-2) — 고속 모드 관측창 350ms 는 앱 첫 전환(~500ms)에 짧다 → 전경 기준은 최소 900ms
+        assertEquals(900L, PostVerifyPolicy.FOREGROUND_CONFIRM_MIN_TIMEOUT_MS)
+        assertEquals(900L, PostVerifyPolicy.observeTimeoutMs(ActionKind.OPEN_APP, FastModePolicy.FAST))
+        assertEquals(900L, PostVerifyPolicy.observeTimeoutMs(ActionKind.OPEN_APP, FastModePolicy.NORMAL))
+        // 그 밖의 기준은 타임라인 값 그대로(고속·일반 모두)
+        assertEquals(350L, PostVerifyPolicy.observeTimeoutMs(ActionKind.TAP, FastModePolicy.FAST))
+        assertEquals(800L, PostVerifyPolicy.observeTimeoutMs(ActionKind.TAP, FastModePolicy.NORMAL))
+        assertEquals(350L, PostVerifyPolicy.observeTimeoutMs(ActionKind.KEY_HOME, FastModePolicy.FAST))
+        assertEquals(350L, PostVerifyPolicy.observeTimeoutMs(ActionKind.TYPE_TEXT, FastModePolicy.FAST))
+        // 이벤트 대기 재판정 대상 — 화면 변화·홈·전경 패키지 (텍스트 일치·불가 기준은 이벤트 대기 없음)
+        assertTrue(PostVerifyPolicy.waitsForUiEvent(ActionKind.TAP))
+        assertTrue(PostVerifyPolicy.waitsForUiEvent(ActionKind.KEY_HOME))
+        assertTrue(PostVerifyPolicy.waitsForUiEvent(ActionKind.OPEN_APP))
+        assertFalse(PostVerifyPolicy.waitsForUiEvent(ActionKind.TYPE_TEXT))
+        assertFalse(PostVerifyPolicy.waitsForUiEvent(ActionKind.SCREENSHOT))
+    }
+
+    @Test
+    fun noChangeEvidenceIsRecognizedByFixedSuffixOnly() {
+        // v0.2.2 (N-4) — `gesture_completed+postverify:no_change` 같은 합성 증거에서도 no_change 판별
+        assertTrue(PostVerifyPolicy.isNoChange("postverify:no_change"))
+        assertTrue(PostVerifyPolicy.isNoChange("gesture_completed+postverify:no_change"))
+        assertFalse(PostVerifyPolicy.isNoChange("gesture_completed+postverify:ui_changed"))
+        assertFalse(PostVerifyPolicy.isNoChange("launch_intent+postverify:foreground_mismatch"))
+        assertFalse(PostVerifyPolicy.isNoChange(""))
+        assertFalse("no_change 가 앞에만 있는 문자열은 아니다", PostVerifyPolicy.isNoChange("postverify:no_change+extra"))
     }
 }

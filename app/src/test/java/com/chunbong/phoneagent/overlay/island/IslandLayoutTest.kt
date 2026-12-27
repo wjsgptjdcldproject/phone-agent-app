@@ -4,6 +4,7 @@ import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.core.StopReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -526,12 +527,33 @@ class IslandLayoutTest {
         // 진행 중(ACTING)·시작(STARTED)은 카드 없음
         assertFalse(IslandAutoExpand.decide(cfg, ActionEvent(ActionPhase.ACTING, kind = ActionKind.TAP, elapsedMs = 5000)))
         assertFalse(IslandAutoExpand.decide(cfg, ActionEvent(ActionPhase.STARTED, kind = ActionKind.TAP, elapsedMs = 5000)))
-        // Director 인스턴스 판정과 같은 값
         val m = IslandMetrics(density)
         m.update(1080, 540f, 16f, 200f, false)
         val director = IslandDirector(IslandScene(), m, density, { 0f }, { 0f })
         director.configure(cfg)
         assertEquals(director.shouldAutoExpand(elapsedMs = 2100), IslandAutoExpand.decide(cfg, okSlow))
         assertEquals(director.shouldAutoExpand(elapsedMs = 500), IslandAutoExpand.decide(cfg, okFast))
+    }
+
+    @Test
+    fun v022_noChangeTapNeverAutoExpandsWarningCard() {
+        // v0.2.2 (N-4) — 이미 선택된 탭 재탭 같은 no-op 은 「확인하지 못했어요」 경고 카드를 펼치지 않는다
+        val cfg = IslandConfig(cardAutoExpandMs = 1500)
+        val noChange = ActionEvent(
+            ActionPhase.FINISHED_UNVERIFIED, kind = ActionKind.TAP, elapsedMs = 650,
+            reason = StopReason.FAILED_UNVERIFIED, commandId = "c9", evidence = "gesture_completed+postverify:no_change",
+        )
+        assertFalse(IslandAutoExpand.isForced(noChange))
+        assertFalse(IslandAutoExpand.decide(cfg, noChange))
+        assertTrue(IslandAutoExpand.isQuietNoChange(noChange))
+        // 경과가 임계를 넘어도 no-op 은 카드를 펼치지 않는다(조용한 한 줄 확인)
+        assertFalse(IslandAutoExpand.decide(cfg, noChange.copy(elapsedMs = 5000)))
+        // 같은 단계라도 진짜 미확인 실패는 그대로 강제 펼침
+        val realFail = noChange.copy(evidence = "gesture_completed+postverify:foreground_mismatch")
+        assertTrue(IslandAutoExpand.isForced(realFail))
+        assertTrue(IslandAutoExpand.decide(cfg, realFail))
+        assertFalse(IslandAutoExpand.isQuietNoChange(realFail))
+        // 증거 없는 기존 이벤트도 종전대로 강제
+        assertTrue(IslandAutoExpand.isForced(ActionEvent(ActionPhase.FINISHED_UNVERIFIED, elapsedMs = 0)))
     }
 }

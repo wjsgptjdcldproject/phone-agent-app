@@ -10,11 +10,24 @@ import com.chunbong.phoneagent.core.CallbackTimeoutPolicy
 import com.chunbong.phoneagent.core.FrameHashPolicy
 import com.chunbong.phoneagent.core.Guardrails
 import com.chunbong.phoneagent.core.ScreenshotProbePolicy
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+
+/**
+ * v0.2.2 (N-1 · N-6) — 캡처 결과. `errorCode` 0 = 성공 · 3 = 333ms 스로틀 소진(보안 아님) · -1 = 예외/시간 초과 ·
+ * 그 밖은 `AccessibilityService.ERROR_*`(6 = 진짜 보안 창 …).
+ */
+data class CaptureOutcome(
+    val bitmap: Bitmap?,
+    val errorCode: Int,
+    val attempts: Int,
+) {
+    val ok: Boolean get() = bitmap != null
+}
 
 /**
  * 접근성 `takeScreenshot`(API 30+) 래퍼.
@@ -24,6 +37,9 @@ import kotlin.coroutines.resume
  * · **v0.2.1 (F2) — 333ms 스로틀 오탐 제거**: 직전 `takeScreenshot` 요청에서 [ScreenshotProbePolicy.SAFE_GAP_MS] 안이면
  *   프로브를 건너뛰고(스로틀 창), `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 는 보안 신호가 아니라 허용한다.
  *   `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW(6)` 등 그 밖의 실패만 `capture_secure`.
+ * · **v0.2.2 (N-1 · N-6) — 캡처 경로에도 같은 정책**: 요청 전 안전 간격(380ms)까지 기다리고, onFailure(3) 이면
+ *   같은 정책으로 **1회 재시도** + errorCode 로그. 그래도 3 이면 보안 화면과 구분(`CaptureOutcome.errorCode == 3`).
+ *   333ms 스로틀을 `capture_secure`(4005)로 오판하던 연속 screenshot 3/24건(12.5%)이 사라진다.
  * · **요청 시 1회성 스크린샷**: 최대 폭 720px 축소 · 품질(q) · 크롭(crop) 선택 · 복사·축소·인코딩은 전용 워커 스레드에서.
  *   64×64 격자 **프레임 해시**를 함께 계산해 `if_none_match` 해시 스킵에 쓴다.
  * · 연속 스트리밍 금지 · 판단 직후 폐기 · 캡처 이미지에서만 오버레이를 숨긴다(접근성 takeScreenshot 은 앱 창만 담는다).
@@ -60,6 +76,16 @@ class Screenshotter(private val service: AccessibilityService) {
     var lastProbeErrorCode: Int = 0
         private set
 
+    /** v0.2.2 (N-1) — 마지막 캡처 시도의 결과 코드(0 = 성공 · 3 = 스로틀 · -1 = 예외/시간 초과 · 그 밖 ERROR_*). */
+    @Volatile
+    var lastCaptureErrorCode: Int = 0
+        private set
+
+    /** v0.2.2 (N-1) — 마지막 캡처가 몇 번 시도됐는가(1 = 최초 성공, 2 = 스로틀 재시도 성공). */
+    @Volatile
+    var lastCaptureAttempts: Int = 0
+        private set
+
     private fun markShotRequest() {
         lastShotRequestAtMs = SystemClock.uptimeMillis()
     }
@@ -74,7 +100,7 @@ class Screenshotter(private val service: AccessibilityService) {
         if (ScreenshotProbePolicy.shouldSkipForThrottle(now, lastShotRequestAtMs)) {
             lastProbeSkippedForThrottle = true
             lastProbeErrorCode = 0
-            Log.i(TAG, "probe skipped — AOSP ${ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS}ms throttle window (gap=${now - lastShotRequestAtMs}ms)")
+            Log.i(TAG, "probe skipped — AOSP ${ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS}ms throttle window (gap=${now - lastShotRequestAtMs}ms, safe=${ScreenshotProbePolicy.SAFE_GAP_MS}ms)")
             return true
         }
         lastProbeSkippedForThrottle = false
@@ -121,9 +147,50 @@ class Screenshotter(private val service: AccessibilityService) {
     suspend fun captureOnce(
         maxWidthPx: Int = Guardrails.SCREENSHOT_MAX_WIDTH_PX,
         crop: IntArray? = null,
-    ): Bitmap? =
+    ): Bitmap? = captureWithRetry(maxWidthPx, crop).bitmap
+
+    /**
+     * v0.2.2 (N-1 · N-6) — 스로틀 안전 대기 + 캡처 1회 + (스로틀 실패 시) 1회 재시도.
+     *  · 모든 판정은 [ScreenshotProbePolicy] 하나로 — 프로브 경로와 같은 380ms 안전 창·같은 errorCode 해석.
+     *  · errorCode 3 은 "스로틀 소진"(보안 아님) — 호출자가 4005 `capture_secure` 대신 재시도 가능 오류로 돌려준다.
+     */
+    suspend fun captureWithRetry(
+        maxWidthPx: Int = Guardrails.SCREENSHOT_MAX_WIDTH_PX,
+        crop: IntArray? = null,
+    ): CaptureOutcome {
+        var attempt = 0
+        while (true) {
+            attempt++
+            awaitThrottleGapMs()
+            val (bmp, code) = captureAttempt(maxWidthPx, crop)
+            lastCaptureErrorCode = code
+            lastCaptureAttempts = attempt
+            if (bmp != null) return CaptureOutcome(bmp, 0, attempt)
+            if (ScreenshotProbePolicy.shouldRetryCapture(code, attempt)) {
+                Log.i(
+                    TAG,
+                    "capture throttled — ${ScreenshotProbePolicy.describe(false, code)} (attempt=$attempt/${ScreenshotProbePolicy.MAX_CAPTURE_ATTEMPTS}) → safe-gap wait & retry once",
+                )
+                continue
+            }
+            Log.w(TAG, "capture failed — ${ScreenshotProbePolicy.describe(false, code)} (errorCode=$code attempt=$attempt)")
+            return CaptureOutcome(null, code, attempt)
+        }
+    }
+
+    /** v0.2.2 (N-6) — 직전 요청에서 [ScreenshotProbePolicy.SAFE_GAP_MS] 안이면 남은 시간만큼 기다린다. */
+    private suspend fun awaitThrottleGapMs() {
+        val waitMs = ScreenshotProbePolicy.waitForSafeGapMs(SystemClock.uptimeMillis(), lastShotRequestAtMs)
+        if (waitMs > 0L) {
+            Log.i(TAG, "capture wait — AOSP ${ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS}ms throttle window (wait=${waitMs}ms, safe=${ScreenshotProbePolicy.SAFE_GAP_MS}ms)")
+            delay(waitMs)
+        }
+    }
+
+    /** 캡처 1회 시도 — 성공이면 (비트맵, 0), 실패면 (null, errorCode). */
+    private suspend fun captureAttempt(maxWidthPx: Int, crop: IntArray?): Pair<Bitmap?, Int> =
         withTimeoutOrNull(CallbackTimeoutPolicy.SCREENSHOT_TIMEOUT_MS) {
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<Pair<Bitmap?, Int>> { cont ->
                 runCatching {
                     markShotRequest()
                     service.takeScreenshot(
@@ -160,24 +227,24 @@ class Screenshotter(private val service: AccessibilityService) {
                                                 base
                                             }
                                         }.getOrNull()
-                                        if (cont.isActive) cont.resume(scaled)
+                                        if (cont.isActive) cont.resume(scaled to if (scaled != null) 0 else -1)
                                     }
                                 }.onFailure {
                                     runCatching { buffer.close() }
-                                    if (cont.isActive) cont.resume(null)
+                                    if (cont.isActive) cont.resume(null to -1)
                                 }
                             }
 
                             override fun onFailure(errorCode: Int) {
-                                if (cont.isActive) cont.resume(null)
+                                if (cont.isActive) cont.resume(null to errorCode)
                             }
                         },
                     )
                 }.onFailure {
-                    if (cont.isActive) cont.resume(null)
+                    if (cont.isActive) cont.resume(null to -1)
                 }
             }
-        }
+        } ?: (null to -1)
 
     /** 서비스 해제 시 워커 정리. */
     fun shutdown() {

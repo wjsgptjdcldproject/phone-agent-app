@@ -95,3 +95,13 @@
 - **F4 app_map 전경 패키지 대조(`HybridReadPolicy`)**: `tree` 응답의 `app_map` 은 **전경 패키지와 같은 힌트일 때만** 붙는다(패키지 없는 범용 힌트 `""`/`"*"` 예외 · 전경을 모르면 fail-closed). 다른 앱 화면에 잘못된 화면 지도가 붙어 에이전트 판단을 흔들던 문제를 막는다. `tree` 응답에 `package`(실제 전경) 추가 — 브리지는 이 값으로 `ui_pkg` 를 보정한다.
 - **F5 `if_none_match`**: rev 스킵은 fresh 읽기 **전** rev 와 직전 스크린샷 의미 트리 다이제스트가 모두 같을 때만 `unchanged:true`.
 - **터치 흔적 UX(`TouchTracePolicy`)**: 유리판 가시 시간 950ms(0.85~1.1초) — 실행 타임라인(고속 리드 80ms · 재확인 40ms · 시각화 실패 시 탭 0)은 **바뀌지 않는다**. 좌표 없는 동작의 유리판 생략(B-4)과 STOP·취소·화면 꺼짐·오류 시 즉시 `hide()` 규칙도 그대로.
+
+## 10. v0.2.2 — 스로틀 오판·느린 앱 전환 보정 (안전선 불변)
+
+- **N-1 스로틀 ≠ 보안 화면**: `screenshot` 캡처 경로도 `ScreenshotProbePolicy` 로 판정한다 — `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 은 AOSP 333ms 간격 제한이라 보안 신호가 아니고, 380ms 안전 간격까지 기다렸다가 1회 재시도한다. 재시도까지 스로틀이면 **4008 `capture_throttled`**(재시도 가능)로 돌려주고, **4005 `capture_secure` 는 보안/$ERROR_* 실패에만 남긴다**(`SECURE_WINDOW(6)` 등은 그대로 fail-closed).
+- **N-2 `open_app` 전경 확정**: 관측 창을 늘려(최소 900ms · 이벤트 대기 · 기한 직전 강제 창 재확인) 앱 전환을 놓쳐 `verified:false` 가 되는 오탐을 줄인다 — 실행·가드·리드타임 불변.
+- **N-3 app_map 힌트 카탈로그**: 브리지 로컬 상태(저장된 app-map)만 `tree` params `app_map_hints` 로 폰에 내려간다(외부 전송 0 · 새 권한·저장소 0). 폰의 전경 패키지 대조(F4)는 그대로다.
+- **N-4 no-op 탭**: `postverify:no_change` 결과는 실패 경고 카드 대신 조용한 한 줄 — 문구는 고정 템플릿뿐(화면 텍스트 없음).
+- **N-5 `unchanged` rev 유지**: `peekSemanticTree` 는 fresh 읽기이지만 rev 를 올리지 않는다 — 스냅샷·해시 스킵 계약에 영향 없음.
+- **N-6 SAFE_GAP_MS 380ms**(서버 최소 333ms + 47ms 여유).
+- **불변식**: 차단 패키지 42(읽기 포함 거부) · 하드 차단 8 · allowlist default-deny · CONFIRM 미승인 상태 전 원격 동작 거부 · 리드타임(일반 250ms / 고속 80ms 는 폰 로컬 토글에서만) · 시각화 실패 시 탭 0 · STOP 하드 킬 · 잠금·화면 꺼짐 거부 · 미분류 키워드 fail-closed. **새 권한·새 저장소·외부 전송 0** (`SYSTEM_ALERT_WINDOW` 여전히 없음).

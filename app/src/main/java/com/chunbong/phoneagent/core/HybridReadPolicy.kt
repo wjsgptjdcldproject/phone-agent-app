@@ -74,6 +74,8 @@ object HybridReadPolicy {
     const val MAX_ANCHOR_LENGTH = 40
     const val MAX_SCREENS = 40
     const val MAX_ANCHORS_PER_SCREEN = 24
+    /** v0.2.2 (N-3) — 한 번에 받아들이는 `app_map_hints` 카탈로그 최대 앱 수. */
+    const val MAX_CATALOG_HINTS = 16
 
     /**
      * 이 화면을 텍스트 트리만으로 읽을 수 있는가 — 아니면 예외 시 screenshot 1장이 필요하다.
@@ -134,6 +136,21 @@ object HybridReadPolicy {
         }
         if (screens.isEmpty()) return null
         return AppMapHint(pkg, screens)
+    }
+
+    /**
+     * v0.2.2 (N-3) — 브리지가 `tree` params 로 함께 보내는 **전체 힌트 카탈로그**(`app_map_hints` 배열) → 힌트 목록.
+     * 앱 전환 직후 브리지 `ui_pkg` 가 스테일이어도 폰이 *실제 전경 패키지*의 힌트를 첫 `tree` 에서 바로 고를 수 있게
+     * 캐시([AppMapCache])를 채운다. 형식이 틀린 항목은 건넌다.
+     */
+    fun parseHintCatalog(arr: JsonArray?, max: Int = MAX_CATALOG_HINTS): List<AppMapHint> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<AppMapHint>()
+        for (el in arr.take(max)) {
+            val h = parseHint(el as? JsonObject ?: continue) ?: continue
+            out.add(h)
+        }
+        return out
     }
 
     /** JSON 문자열 배열 → 정제된 앵커 목록으로. */

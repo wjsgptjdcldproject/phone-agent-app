@@ -4,6 +4,7 @@ import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionKind
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.StopReason
+import com.chunbong.phoneagent.engine.PostVerifyPolicy
 
 /**
  * 실시간 액션 문구 정본(v1.2 §13-2).
@@ -23,6 +24,8 @@ object ActionPhrases {
     const val ELAPSED_UNIT = "초"
     const val SEP = " · "
     const val UNVERIFIED_TEXT = "완료 확인 못 함 · 다시 시도 안 함"
+    /** v0.2.2 (N-4) — no-op 탭(이미 선택된 탭 등)은 실패 경고가 아니라 조용한 확인 문구. */
+    const val NO_CHANGE_TEXT = "변화 없음 · 그대로예요"
     const val BLOCKED_SECURITY_TEXT = "잠깐 멈춤 (보안 화면)"
     const val CONFIRM_TEXT = "잠깐 멈춤 (확인 필요)"
     const val STOPPED_TEXT = "멈춤 — STOP"
@@ -168,6 +171,13 @@ object ActionPhrases {
         subtitle = "동작이 적용됐는지 확인하지 못했어요",
     )
 
+    /** v0.2.2 (N-4) — 화면이 그대로인 no-op(이미 선택된 탭 재탭 등): 실패 카드 대신 조용한 한 줄. */
+    fun noChange(): Phrase = Phrase(
+        text = NO_CHANGE_TEXT,
+        title = "변화 없음",
+        subtitle = "누른 화면이 그대로예요",
+    )
+
     fun blockedSecurity(): Phrase = Phrase(
         text = BLOCKED_SECURITY_TEXT,
         title = "민감한 화면이라 멈췄어요",
@@ -198,6 +208,7 @@ object ActionPhrases {
             StopReason.KEYWORD_GUARD -> "민감한 화면이에요"
             StopReason.PASSWORD_FIELD -> "비밀번호 입력 화면이에요"
             StopReason.CAPTURE_SECURE -> "보안 화면이에요"
+            StopReason.CAPTURE_THROTTLED -> "잠시 후에 다시 시도해 주세요"
             StopReason.SCREEN_OFF -> "화면이 꺼져 있어요"
             StopReason.LOCKED -> "잠겨 있어요"
             StopReason.CONFIRM_ACTIVE -> "확인을 기다리는 중이에요"
@@ -232,7 +243,7 @@ object ActionPhrases {
 
         ActionPhase.ACTING, ActionPhase.VERIFYING -> event.kind?.let { forAction(it, event.appLabel, templates) }
         ActionPhase.FINISHED_OK -> done(event.elapsedMs, event.appLabel)
-        ActionPhase.FINISHED_UNVERIFIED -> unverified()
+        ActionPhase.FINISHED_UNVERIFIED -> if (PostVerifyPolicy.isNoChange(event.evidence)) noChange() else unverified()
         ActionPhase.BLOCKED_SECURITY -> blockedSecurity()
         ActionPhase.CONFIRM_REQUIRED -> confirmNeeded()
         ActionPhase.STOPPED -> stopped()

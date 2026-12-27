@@ -1,6 +1,7 @@
 package com.chunbong.phoneagent.engine
 
 import com.chunbong.phoneagent.core.ActionKind
+import com.chunbong.phoneagent.core.ActionTiming
 
 /**
  * v0.1.8 A05 — 사후 검증 정책(순수 로직 · 단위 테스트 대상).
@@ -22,6 +23,37 @@ object PostVerifyPolicy {
 
     /** 관측 재시도 간격(ms). */
     const val OBSERVE_INTERVAL_MS = 100L
+
+    /**
+     * v0.2.2 (N-2) — `open_app` 전경 확정에 주는 최소 관측 창(ms).
+     * 실기기 QA(SM_S928N v0.2.1 S01_05): 세션 시작 직후 첫 `open_app` 이 고속 350ms 창을 512ms 에 놓쳐
+     * `verified:false (postverify:foreground_mismatch)` — 앱 전환(콜드 스타트)은 350ms 를 넘는다.
+     * 전경 기준(FOREGROUND_PACKAGE)은 최소 이 시간까지 이벤트·재확인으로 기다린다(성공하면 즉시 종료).
+     */
+    const val FOREGROUND_CONFIRM_MIN_TIMEOUT_MS = 900L
+
+    /**
+     * v0.2.2 (N-2) — 이 동작의 관측 기한(ms). `open_app` 전경 확정은 고속 모드라도 최소
+     * [FOREGROUND_CONFIRM_MIN_TIMEOUT_MS] 만큼 기다린다(그 밖은 타임라인 값 그대로).
+     */
+    fun observeTimeoutMs(kind: ActionKind, timing: ActionTiming): Long =
+        if (basisFor(kind) == VerifyBasis.FOREGROUND_PACKAGE) maxOf(timing.observeTimeoutMs, FOREGROUND_CONFIRM_MIN_TIMEOUT_MS)
+        else timing.observeTimeoutMs
+
+    /**
+     * v0.2.2 (N-2) — 이 관측 기준은 새 UI 이벤트를 기다리며 재판정할 수 있는가.
+     * (전경 패키지·홈 패키지·화면 변화 모두 이벤트가 오면 즉시 깨고 재판정한다 — 폴링만 하지 않는다.)
+     */
+    fun waitsForUiEvent(kind: ActionKind): Boolean = when (basisFor(kind)) {
+        VerifyBasis.UI_CHANGED, VerifyBasis.HOME_PACKAGE, VerifyBasis.FOREGROUND_PACKAGE -> true
+        else -> false
+    }
+
+    /**
+     * v0.2.2 (N-4) — 관측 결과가 `no_change`(화면이 그대로 — 이미 선택된 탭 재탭 같은 no-op)인가.
+     * 호출자는 이 결과를 “확인하지 못했어요” 실패 경고가 아니라 조용한 확인으로 보여 준다.
+     */
+    fun isNoChange(evidence: String): Boolean = evidence.endsWith("postverify:no_change")
 
     enum class VerifyBasis(val evidence: String) {
         FOREGROUND_PACKAGE("foreground_package"),

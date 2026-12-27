@@ -1,9 +1,24 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.1 (심화 QA F1~F5 · 터치 흔적 UX: 글래스/글로우 포인터 + 2중 리플)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.2 (SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.2 (2026-12-27) — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 전량 수정 (versionCode 17)
+
+`SM_S928N v0.2.1` 실기기 스모크 보고서(`work/sm-s928n-v021-qa-2026-12-27/REPORT.md` §4 · `FULL_TELEMETRY_AUDIT.md`)의 결함·관찰 N-1~N-6 을 반영했다. 상세: `docs/TESTING.md` v0.2.2 절 · `docs/PROTOCOL.md` §7-5 · 보고서: `work/phone-agent-v022-release-2026-12-27/REPORT.md`.
+
+- **N-1 (P0) 연속 `screenshot` 333ms 스로틀의 `capture_secure` 오판 제거** — `Screenshotter.captureOnce` 가 `onFailure(errorCode)` 를 구분·재시도·로그 없이 null 로 돌려 4005 `capture_secure` 로 보내던 경로를 `ScreenshotProbePolicy` 하나로 통일: 요청 전 380ms 안전 간격까지 대기(`waitForSafeGapMs`) · `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 이면 **1회 재시도**(`shouldRetryCapture`) · 그래도 3 이면 보안 화면이 아니라 재시도 가능한 **`4008 capture_throttled`**(`StopReason.CAPTURE_THROTTLED`)로 구분 · `CaptureOutcome(errorCode, attempts)`·logcat 에 errorCode 기록.
+- **N-2 `open_app` 첫 호출 `verified:false`(`foreground_mismatch`) 방지** — `PostVerifyPolicy.observeTimeoutMs(kind, timing)`: `open_app`(전경 패키지 기준)은 고속 모드라도 최소 **900ms**(`FOREGROUND_CONFIRM_MIN_TIMEOUT_MS` · 고속 350ms 창은 콜드 스타트 ~500ms 에 짧았다)까지 관측 · `waitsForUiEvent` 로 이벤트가 오면 즉시 재판정 · 기한 직전 `refreshWindows()` 강제 재확인.
+- **N-3 앱 전환 직후 첫 `tree` 에 app_map 힌트 즉시 적용** — 브리지가 `tree` 요청에 전체 힌트 카탈로그 **`app_map_hints`**(최대 8개 앱)를 함께 보내면 폰이 `HybridReadPolicy.parseHintCatalog` 로 패키지별 캐시(`AppMapCache`)를 채워, `ui_pkg` 가 스테일이어도 실제 전경 패키지의 힌트를 첫 `tree` 에서 고른다(전경 패키지 대조 F4 는 그대로).
+- **N-4 no-op 탭의 경고 카드 완화** — 사후 검증이 `postverify:no_change`(이미 선택된 탭 재탭 등)이면 「확인하지 못했어요」 카드·빨간 ✕ 대신 조용한 한 줄 **「변화 없음 · 그대로예요」**(`ActionPhrases.noChange`) + 중립(!) 아이콘, `IslandAutoExpand` 는 자동 펼침 안 함. `ActionEvent.evidence` 로 결과 증거를 이벤트에 전달.
+- **N-5 `if_none_match` unchanged 응답의 rev 불필요 +1 제거** — `AgentAccessibilityService.peekSemanticTree()`(fresh 읽기 · rev 유지)로 무변경을 확인해 같은 rev 로 계속 스킵된다. 실제 캡처로 이어지면 `afterTree` 읽기가 rev 를 올린다(기존 `readSemanticTree` 시그니처·`tree` rev 증가는 그대로).
+- **N-6 AOSP 333ms 경계 여유 확대** — `SAFE_GAP_MS` 350 → **380ms**(`SAFE_MARGIN_MS` 47ms · 실측 skip gap 267~345ms 경계 해소).
+- **가벼운 트리 연산** — `SemanticTreePolicy.toSemantic`: `sortedBy` 정렬·중간 map·O(n²) `in limited` 검사 제거, 한 번의 순회로 보이는 노드/화면 밖 노드를 나눠 담아 기존 stable 정렬과 같은 순서를 유지(“보이는 노드 우선 · 원래 순서 · 캡 200” 계약 불변).
+- **리퀴드 오로라 디자인은 이번 버전에서 건드리지 않았다** — 혜성 님 확정 `C · 펄 글래스 오로라` 는 다음 `v0.2.3` 에 AGSL 로 적용한다(시안: `work/phone-agent-v022-aurora-concepts-2026-12-27/`).
+- **검증**: **497 Kotlin**(v0.2.1 482 + 15) · **73 브리지**(72 + 1) · **32 실행기** PASS · lintDebug Error 0 · validators OK.
+- **실기기(SM_S928N)**: `adb install -r` 설치 · SHA-256 일치 · 호스트 PC 브리지 v0.2.2 교체(18765) · 연속 screenshot 스로틀(N-1) 포함 스모크 검증 결과는 보고서(`work/phone-agent-v022-release-2026-12-27/REPORT.md`).
 
 ## v0.2.1 (2026-12-26) — 심화 QA F1~F5 수정 · 터치 흔적 UX (versionCode 16)
 

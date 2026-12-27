@@ -127,7 +127,8 @@ class ActionExecutor(
         val evidence = if (result.ok && post.evidence.isNotBlank()) evidenceOf(result.evidence, post.evidence) else result.evidence
         val finalResult = ActionResult(ok = result.ok, verified = verified, evidence = evidence, error = if (result.ok) "" else result.error)
         val endPhase = if (result.ok && verified) ActionPhase.FINISHED_OK else ActionPhase.FINISHED_UNVERIFIED
-        emit(ActionEvent(endPhase, action.kind, action.appLabel, action.targetPackage, elapsed, if (endPhase == ActionPhase.FINISHED_UNVERIFIED) StopReason.FAILED_UNVERIFIED else null, action.commandId))
+        // v0.2.2 (N-4) — 결과 증거(예: gesture_completed+postverify:no_change)를 이벤트에 실어 아일랜드가 no-op 를 경고와 구분하게 한다.
+        emit(ActionEvent(endPhase, action.kind, action.appLabel, action.targetPackage, elapsed, if (endPhase == ActionPhase.FINISHED_UNVERIFIED) StopReason.FAILED_UNVERIFIED else null, action.commandId, evidence))
         audit(action, if (endPhase == ActionPhase.FINISHED_OK) "ok" else "unverified", elapsed, if (endPhase == ActionPhase.FINISHED_OK) null else StopReason.FAILED_UNVERIFIED.key)
         return finalResult
     }

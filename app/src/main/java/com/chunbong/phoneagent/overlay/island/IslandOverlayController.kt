@@ -10,6 +10,7 @@ import com.chunbong.phoneagent.core.ActionEvent
 import com.chunbong.phoneagent.core.ActionPhase
 import com.chunbong.phoneagent.core.ActivitySessionPolicy
 import com.chunbong.phoneagent.core.RectX
+import com.chunbong.phoneagent.engine.PostVerifyPolicy
 import com.chunbong.phoneagent.overlay.ServiceLossGuard
 import com.chunbong.phoneagent.overlay.StopPosition
 import com.chunbong.phoneagent.overlay.StopSnapPlanner
@@ -267,10 +268,17 @@ class IslandOverlayController(
                 stopHoldMs = null, allowCard = allowCard,
             )
 
-            ActionPhase.FINISHED_UNVERIFIED -> presentResult(
-                v, phrase, event, ResultGlyph.FAILED, IslandColors.DESTRUCTIVE_RED, now,
-                stopHoldMs = null, allowCard = allowCard,
-            )
+            ActionPhase.FINISHED_UNVERIFIED -> {
+                // v0.2.2 (N-4) — no-op(변화 없음)은 빩간 ✕ 경고가 아니라 중립(!)으로 조용히 확인만 한다.
+                val noChange = PostVerifyPolicy.isNoChange(event.evidence)
+                presentResult(
+                    v, phrase, event,
+                    glyph = if (noChange) ResultGlyph.STOPPED else ResultGlyph.FAILED,
+                    ringColor = if (noChange) IslandColors.WHITE else IslandColors.DESTRUCTIVE_RED,
+                    now = now,
+                    stopHoldMs = null, allowCard = allowCard,
+                )
+            }
 
             ActionPhase.NOT_ALLOWED -> presentResult(
                 v, phrase, event, ResultGlyph.STOPPED, IslandColors.DESTRUCTIVE_RED, now,

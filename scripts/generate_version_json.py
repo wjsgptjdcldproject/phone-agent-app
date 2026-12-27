@@ -27,11 +27,10 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.2.1 — 심화 QA F1~F5 수정: F1 유리판 스테일 자동 제거 차단(표시 세대 showSeq · mainHandler.removeCallbacks · stop() 뒤 frameToken 으로 예약 프레임 재무장 금지 → 실패 뒤 연쇄 unknown 소멸) · F2 capture_secure 오탐 제거(AOSP 333ms 스크린샷 간격 스로틀 ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT 는 보안 신호 아님 · 350ms 안이면 프로브 생략 · SECURE_WINDOW(6) 등만 차단) · F3 DispatchGate 거절 원인 분리(preview_lost · service_changed + logcat 'denied stage=…' / 'gate denied reason=…') · F4 app_map 전경 패키지 대조(tree 응답 package · HybridReadPolicy.hintMatchesForeground/resolveHint · bestMatch 패키지 검증 · 브리지 tree 응답으로 ui_pkg 보정 → 다른 앱 화면 당근 힌트 오분류 차단) · F5 screenshot if_none_match rev 비교 순서 교정(fresh 읽기 전 revBefore 캡처 + 화면 다이제스트 동일 확인 → unchanged:true, matched: rev|frame_hash)",
-    "터치 흔적 UX (혜성 님 확정 — 다이나믹 아일랜드 톤): 선명한 글래스/글로우 터치 포인터(방사형 액센트 발광 헤일로 + 밝은 글래스 코어 + 크리스프 링 + 탭 순간 플래시) + 2중 퍼지는 글로우 리플 링 · 전체 가시 0.85~1.1초(950ms: 90ms 빠른 등장 → 탭 순간 리플 확장 → 끝 300ms 부드러운 페이드아웃 → 60ms 뒤 창 제거) · 다음 터치가 오면 새 표시 세대로 이전 잔상을 깔끔히 갈아 끼움 · 실행 타임라인 불변(고속 모드 리드 80ms·재확인 40ms 그대로 — 실행과 시각 잔상 완전 분리) · 좌상단 (0,0)·화면 전체 테두리 금지 유지",
-    "브리지: tree 응답의 result.package 로 ui_pkg 보정(스트림 없이도 스테일 해소) · 실행기 변화 없음 · 새 메서드·새 권한·새 저장소 없음(SYSTEM_ALERT_WINDOW 없음)",
-    "테스트 +19 — Kotlin 482(TouchTracePolicy 6 · ScreenshotProbePolicy 4 · ControllerV021Regression 6 · DispatchGate +1 · HybridReadPolicy +1 · FrameHashPolicy +1) + 브리지 72(+1) + 실행기 32 · lintDebug Error 0 · validators OK",
-    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 16 / 0.2.1",
+    "v0.2.2 — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정: N-1 연속 screenshot 333ms 스로틀의 capture_secure(4005) 오판 제거 — captureOnce 도 ScreenshotProbePolicy 하나로 380ms 안전 간격 대기 + errorCode 3(INTERVAL_TIME_SHORT) 1회 재시도 + 로그, 재시도 후에도 스로틀이면 4005 가 아니라 재시도 가능한 4008 capture_throttled 로 구분 · N-2 open_app 첫 호출 verified:false(foreground_mismatch) 수정 — 전경 확정 최소 관측 창 900ms(FastModePolicy 350ms 창은 앱 첫 전환 ~500ms 에 짧았다) + 이벤트 대기 재판정 + 기한 직전 강제 창 재확인 · N-3 앱 전환 직후 첫 tree 에 app_map 힌트 적용 — 브리지가 전체 힌트 카탈로그(app_map_hints)를 함께 보내고 폰이 패키지별 캐시 후 전경 패키지로 선택 · N-4 no-op(no_change) 탭의「확인하지 못했어요」경고 카드 제거 — 조용한 한 줄 「변화 없음 · 그대로예요」+ 자동 펼침 금지 + 중립(!) 아이콘 · N-5 if_none_match unchanged 응답의 rev 불필요 +1 제거(peekSemanticTree — 같은 rev 로 계속 스킵) · N-6 안전 여유 마진 확대(SAFE_GAP_MS 350→380ms · 서버 최소 333ms + 47ms) · 가벼운 트리 연산(정렬·중간 map·O(n²) 검사 제거, 한 번의 순회로 보임/화면 밖 분리)",
+    "브리지 v0.2.2 (N-3): tree 요청에 저장된 app-map 전체 힌트 카탈로그 app_map_hints(최대 8개 앱) 자동 첨부(기존 app_map_hint 는 그대로) · 실행기 변화 없음 · 새 메서드·새 권한·새 저장소 없음(SYSTEM_ALERT_WINDOW 없음)",
+    "테스트 +15 — Kotlin 497(ScreenshotProbePolicy 6 · ControllerV022Regression 7 · PostVerifyPolicy +2 · ActionPhrases +1 · IslandLayoutTest +1 · HybridReadPolicy +1 · SemanticTreePolicy +1) + 브리지 73(+1) + 실행기 32 · lintDebug Error 0 · validators OK",
+    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 17 / 0.2.2",
 ]
 
 

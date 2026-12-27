@@ -160,4 +160,25 @@ class ActionPhrasesTest {
         }
         assertEquals(ActionKind.entries.size, ActionPhrases.DEFAULT_TEMPLATES.keys.toSet().size)
     }
+
+    // ------------------------------------------------------------ v0.2.2 (N-4)
+
+    @Test
+    fun noChangeResultShowsQuietPhraseInsteadOfFailureWarning() {
+        // 일반 미확인 결과는 그대로 경고 문구
+        val generic = ActionPhrases.forEvent(ActionEvent(ActionPhase.FINISHED_UNVERIFIED, ActionKind.TAP, "당근", "com.towneers.www", 600, StopReason.FAILED_UNVERIFIED, "c2"))
+        assertEquals(ActionPhrases.UNVERIFIED_TEXT, generic?.text)
+        assertEquals("확인하지 못했어요", generic?.title)
+        // no-op(변화 없음) 결과는 조용한 한 줄
+        val noChange = ActionPhrases.forEvent(
+            ActionEvent(ActionPhase.FINISHED_UNVERIFIED, ActionKind.TAP, "당근", "com.towneers.www", 600, StopReason.FAILED_UNVERIFIED, "c3", "gesture_completed+postverify:no_change"),
+        )
+        assertEquals("변화 없음 · 그대로예요", noChange?.text)
+        assertEquals("변화 없음", noChange?.title)
+        assertTrue(noChange?.subtitle?.isNotBlank() == true)
+        assertEquals("변화 없음 · 그대로예요", ActionPhrases.noChange().text)
+        // 문구 화이트리스트 — 패키지명·화면 텍스트 없음
+        assertFalse(noChange?.text?.contains("com.") ?: false)
+        assertFalse(noChange?.title?.contains("com.") ?: false)
+    }
 }

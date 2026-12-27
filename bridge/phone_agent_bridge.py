@@ -90,6 +90,8 @@ APP_MAP_MAX_BYTES = 512 * 1024
 APP_MAP_MAX_SCREENS = 40
 APP_MAP_MAX_ANCHORS = 24
 APP_MAP_ANCHOR_MAX_CHARS = 40
+# v0.2.2 (N-3) — tree 에 함께 보내는 전체 힌트 카탈로그(app_map_hints) 최대 앱 수
+APP_MAP_CATALOG_MAX = 8
 TAILNET_CGNAT = ("100.64.0.0", "100.127.255.255")  # 100.64.0.0/10
 
 
@@ -747,6 +749,17 @@ class BridgeCore:
     def app_map_hint_for(self, package: Optional[str] = None) -> Optional[Dict[str, Any]]:
         return self.app_map_for(package)
 
+    def app_map_catalog(self, max_items: int = APP_MAP_CATALOG_MAX) -> List[Dict[str, Any]]:
+        """v0.2.2 (N-3) — 저장된 모든 app-map 힌트(패키지별) 목록.
+
+        `tree` 요청에 함께 붙여, 전경 패키지(ui_pkg)가 앱 전환 직후 스테일이어도 폰이 **실제 전경 패키지**에 맞는
+        힌트를 첫 `tree` 에서 바로 고를 수 있게 한다(폰이 받은 힌트를 패키지 키로 캐시한다).
+        """
+        out: List[Dict[str, Any]] = []
+        for _key, hint in list(self.app_maps.items())[: max(0, max_items)]:
+            out.append(hint)
+        return out
+
     # ---- 로컬 제어 API 인증
     def local_api_allowed(self, remote_host: Optional[str], header_names: Iterable[str], presented_token: Optional[str]) -> bool:
         if not is_loopback_host(remote_host):
@@ -802,6 +815,12 @@ class BridgeCore:
             hint = self.app_map_hint_for()
             if hint is not None:
                 out_params["app_map_hint"] = hint
+        # v0.2.2 (N-3) — 전경 패키지(ui_pkg)가 앱 전환 직후 스테일이어도 폰이 실제 전경 패키지의 힌트를
+        #  첫 tree 에서 바로 고르도록 전체 힌트 카탈로그를 함께 보낸다(폰은 패키지별로 캐시).
+        if method == "tree":
+            catalog = self.app_map_catalog()
+            if catalog:
+                out_params["app_map_hints"] = catalog
         envelope = {
             "jsonrpc": "2.0",
             "id": command_id,

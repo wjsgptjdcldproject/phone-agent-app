@@ -292,7 +292,17 @@ class AgentAccessibilityService : AccessibilityService() {
      * 의미 트리 읽기 — 한 명령 안에서 스냅샷을 공유한다(중복 재읽기 5~6회 → 1회).
      * @param fresh true = 무조건 새로 읽기(새 rev) · false = [maxAgeMs] 안의 캐시가 있으면 재사용
      */
-    fun readSemanticTree(fresh: Boolean = true, maxAgeMs: Long = 0L): TreeSnapshot {
+    fun readSemanticTree(fresh: Boolean = true, maxAgeMs: Long = 0L): TreeSnapshot =
+        readSemanticTreeInternal(fresh = fresh, maxAgeMs = maxAgeMs, bumpRev = true)
+
+    /**
+     * v0.2.2 (N-5) — fresh 읽기이지만 스냅샷 rev 를 올리지 않는다(`if_none_match` 무변경 확인 전용).
+     *  · 같은 화면이면 rev 를 그대로 돌려줘 호출자가 같은 rev 로 계속 스킵할 수 있다(v0.2.1 은 fresh 읽기로 매번 +1).
+     *  · 실제로 캡처로 이어지면 뒤따르는 fresh 읽기(afterTree)가 rev 를 올린다.
+     */
+    fun peekSemanticTree(): TreeSnapshot = readSemanticTreeInternal(fresh = true, maxAgeMs = 0L, bumpRev = false)
+
+    private fun readSemanticTreeInternal(fresh: Boolean, maxAgeMs: Long, bumpRev: Boolean): TreeSnapshot {
         val now = SystemClock.uptimeMillis()
         val cached = cachedTree
         if (!fresh && cached != null && now - cachedTreeAtMs <= maxAgeMs) return cached
@@ -311,7 +321,7 @@ class AgentAccessibilityService : AccessibilityService() {
         cachedTree = merged
         cachedSemantic = sem
         cachedTreeAtMs = now
-        snapshotRev.incrementAndGet()
+        if (bumpRev) snapshotRev.incrementAndGet()
         return merged
     }
 

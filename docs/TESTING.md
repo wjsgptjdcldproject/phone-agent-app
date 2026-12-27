@@ -1,5 +1,38 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.2 — SM_S928N v0.2.1 실기기 QA 결함 N-1~N-6 수정 (2026-12-27 · 서명 배포)
+
+보고서: `work/phone-agent-v022-release-2026-12-27/REPORT.md` · 근거: `work/sm-s928n-v021-qa-2026-12-27/REPORT.md` §4 · `FULL_TELEMETRY_AUDIT.md`.
+
+### 정책·배선
+- `core/ScreenshotProbePolicy` — **SAFE_GAP_MS 350→380**(N-6 · SAFE_MARGIN_MS=47) · `waitForSafeGapMs(now, last)` · `isThrottleError` · `shouldRetryCapture(errorCode, attempt)` · `MAX_CAPTURE_ATTEMPTS=2`.
+- `engine/Screenshotter` — `CaptureOutcome(bitmap, errorCode, attempts)` · `captureWithRetry`(안전 간격 대기 → 캡처 → errorCode 3 이면 1회 재시도 · 로그) · `captureOnce` 는 호환 래퍼 · `lastCaptureErrorCode`·`lastCaptureAttempts`.
+- `core/StopReason.CAPTURE_THROTTLED`("capture_throttled") → `Protocol.errorFor` **4008 RATE_LIMITED** (보안 화면 4005 아님) · `ActionPhrases.notAllowed` 「잠시 후에 다시 시도해 주세요」.
+- `engine/PostVerifyPolicy` — `FOREGROUND_CONFIRM_MIN_TIMEOUT_MS=900` · `observeTimeoutMs(kind, timing)` · `waitsForUiEvent(kind)`(전경 패키지 포함) · `isNoChange(evidence)`.
+- `engine/ActionExecutor` — 종료 이벤트에 `evidence` 전달 · `core/ActionEvent.evidence`.
+- `overlay/island/ActionPhrases.noChange()` · `IslandAutoExpand.isQuietNoChange`/`decide`(no-op 카드 금지) · `IslandOverlayController` no-op 결과 중립(!) · 흰 링.
+- `service/AgentAccessibilityService.peekSemanticTree()`(fresh · rev 유지) · `readSemanticTreeInternal(…, bumpRev)`.
+- `service/AgentController` — `handleScreenshot`(peek · `captureWithRetry` · CAPTURE_THROTTLED 구분) · `handleTree`(`parseHintCatalog(app_map_hints)`) · `observePostVerify`(정책 기한 · 이벤트 대기 · 기한 직전 `refreshWindows()` 강제 재확인).
+- `core/HybridReadPolicy.parseHintCatalog(arr, max=16)` · 브리지 `app_map_catalog()` → `tree` params `app_map_hints`(APP_MAP_CATALOG_MAX=8).
+- `engine/SemanticTreePolicy.toSemantic` — 정렬·중간 map·O(n²) `in limited` 제거(한 번의 순회로 보이는/화면 밖 분리).
+
+### 테스트 (신규 +15 → 497 Kotlin · +1 → 73 브리지 · 32 실행기)
+- 신규: `ControllerV022RegressionTest` 7(N-1~N-6 · 트리 연산 배선 소스 가드).
+- 갱신: `ScreenshotProbePolicyTest`(+2 → 6; 380ms 경계 · `waitForSafeGapMs` · `shouldRetryCapture` · `isThrottleError`) · `PostVerifyPolicyTest`(+2) · `ActionPhrasesTest`(+1 no-change 문구) · `IslandLayoutTest`(+1 no-change 자동 펼침 금지) · `HybridReadPolicyTest`(+1 카탈로그 캐시 → 전경 패키지 선택) · `SemanticTreePolicyTest`(+1 단일 순회 stable 순서·캡) · `ActionExecutorTest`(evidence 단언 추가) · 브리지(+1 `app_map_hints` 카탈로그).
+
+### 집계 · 릴리스
+| 검증 | 결과 |
+|---|---|
+| `./gradlew testDebugUnitTest` | **497 tests, 0 failed, 0 errors, 0 skipped** (76 XML · v0.2.1 482 + 15) |
+| `./gradlew lintDebug` | BUILD SUCCESSFUL · **Error 0** |
+| `python3 -m unittest discover -s bridge/tests` | **73 tests OK** (72 + 1) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** |
+| `verify_blocked_config.py` · `validate_workflows.py` | OK (차단 42 · 하드 8 · 키워드 14 · 워크플로 2개 · 수정 0) |
+| CI · GitHub Release · `/phone-agent/` 배포 | 배포 후 확정 커밋으로 기록 |
+| 실기기(SM_S928N) | 설치 · 브리지 교제 · N-1 연속 screenshot 스모크 결과는 `work/phone-agent-v022-release-2026-12-27/REPORT.md` |
+
+> **리퀴드 오로라 디자인 미포함** — 혜성 님 확정 `C · 펄 글래스 오로라` 는 `v0.2.3` 에서 AGSL 로.
+
 ## v0.2.1 — 심화 QA F1~F5 · 터치 흔적 UX(글래스/글로우 포인터 + 2중 리플) (2026-12-26 · 서명 배포)
 
 보고서: `work/phone-agent-v021-release-2026-12-26/REPORT.md` · 근거: `work/sm-s928n-v020-deep-qa-2026-12-26/REPORT.md` §6 우선순위 표(실기기 심화 QA 2026-12-26).

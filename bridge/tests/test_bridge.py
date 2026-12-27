@@ -1697,6 +1697,45 @@ class BridgeV020EventsPureTest(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_tree_attaches_app_map_catalog_for_first_tree_after_app_switch(self):
+        """v0.2.2 (N-3) — 앱 전환 직후 ui_pkg 가 스테일이어도 폰이 실제 전경 패키지 힌트를 첫 tree 에서 고른다.
+
+        브리지는 tree 요청에 ui_pkg 기반 `app_map_hint` 외에 저장된 전체 힌트 카탈로그 `app_map_hints` 배열을 붙인다.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            core = bridge.BridgeCore(Path(tmp.name), clock=FakeClock())
+            code, _ = core.new_pair_code()
+            core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+            sent = []
+            ok, reason = core.register_session("ab" * 32, "Galaxy", sent.append)
+            self.assertTrue(ok, reason)
+            self.assertEqual(200, core.store_app_map({"package": "com.towneers.www", "screens": [{"name": "home", "anchors": ["검색"]}]})[0])
+            self.assertEqual(200, core.store_app_map({"package": "com.kakao.talk", "screens": [{"name": "채팅 목록", "anchors": ["채팅", "친구"]}]})[0])
+            # ui_pkg 는 아직 당근(직전 화면) — 폰은 이제 카카오톡으로 전환한 상황
+            core.ui_pkg = "com.towneers.www"
+            status, _ = core.submit_command("tree", {})
+            self.assertEqual(202, status)
+            env = json.loads(sent[-1])
+            self.assertEqual("com.towneers.www", env["params"]["app_map_hint"]["package"])
+            catalog = env["params"]["app_map_hints"]
+            self.assertEqual(2, len(catalog))
+            self.assertEqual({"com.towneers.www", "com.kakao.talk"}, {h["package"] for h in catalog})
+            kakao = [h for h in catalog if h["package"] == "com.kakao.talk"][0]
+            self.assertEqual("채팅 목록", kakao["screens"][0]["name"])
+            # 카탈로그는 tree 외 메서드에는 붙지 않는다
+            core.submit_command("tap_node", {"text": "채팅"})
+            env2 = json.loads(sent[-1])
+            self.assertNotIn("app_map_hints", env2["params"])
+            # 저장된 힌트가 없으면 카탈로그 생략
+            core.app_maps.clear()
+            core.submit_command("tree", {})
+            env3 = json.loads(sent[-1])
+            self.assertNotIn("app_map_hints", env3["params"])
+            self.assertNotIn("app_map_hint", env3["params"])
+        finally:
+            tmp.cleanup()
+
 
 class BridgeV020HttpEventsTest(unittest.IsolatedAsyncioTestCase):
     """v0.2.0 — GET /events 롱폴 · /ui/state · /app-map · /session/start fast_mode."""

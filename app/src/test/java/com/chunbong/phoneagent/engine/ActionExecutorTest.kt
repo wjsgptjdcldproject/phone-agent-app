@@ -360,6 +360,11 @@ class ActionExecutorTest {
         assertEquals("gesture_completed+postverify:no_change", result.evidence)
         assertTrue(events.any { it.phase == ActionPhase.FINISHED_UNVERIFIED })
         assertFalse(events.any { it.phase == ActionPhase.FINISHED_OK })
+        // v0.2.2 (N-4) — 종료 이벤트에 결과 증거가 실려 아일랜드가 no-op 를 경고와 구분한다
+        val end = events.last { it.phase == ActionPhase.FINISHED_UNVERIFIED }
+        assertEquals("gesture_completed+postverify:no_change", end.evidence)
+        assertTrue(PostVerifyPolicy.isNoChange(end.evidence))
+        assertEquals(StopReason.FAILED_UNVERIFIED, end.reason)
     }
 
     @Test

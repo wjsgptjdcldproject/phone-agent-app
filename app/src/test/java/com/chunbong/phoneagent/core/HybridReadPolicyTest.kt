@@ -153,4 +153,37 @@ class HybridReadPolicyTest {
         cache.clear()
         assertEquals(0, cache.size())
     }
+
+    // ------------------------------------------------------------ v0.2.2 (N-3)
+
+    @Test
+    fun parseHintCatalogFillsCacheByPackageSoFirstTreeAfterAppSwitchMatches() {
+        // v0.2.2 (N-3) — 브리지가 tree params 로 보내는 전체 힌트 카탈로그(app_map_hints 배열)
+        val arr = Json.parseToJsonElement(
+            """[
+              {"package":"com.towneers.www","screens":[{"name":"홈 (중고거래 피드)","anchors":["검색","알림","전체"]}]},
+              {"package":"com.kakao.talk","screens":[{"name":"채팅 목록","anchors":["채팅","친구","오픈채팅"]}]},
+              {"bad":true},
+              {"package":"p.empty","screens":[]}
+            ]""".trimIndent(),
+        ).let { it as kotlinx.serialization.json.JsonArray }
+        val hints = HybridReadPolicy.parseHintCatalog(arr)
+        assertEquals(2, hints.size)
+        assertEquals("com.towneers.www", hints[0].packageName)
+        assertEquals("com.kakao.talk", hints[1].packageName)
+        assertTrue(HybridReadPolicy.parseHintCatalog(null).isEmpty())
+
+        // 카탈로그를 캐시에 넣으면 전경 패키지가 픽클(스테일 힌트와 다른 앱)이어도 첫 tree 에서 바로 맞는다
+        val cache = AppMapCache()
+        hints.forEach { cache.put(it) }
+        val foreground = "com.kakao.talk"
+        val staleHint = hints[0] // 브리지 ui_pkg 가 스테일해 당근 힌트가 parsedHint 로 온 상황
+        val resolved = HybridReadPolicy.resolveHint(staleHint, cache.get(foreground), foreground)
+        assertEquals("com.kakao.talk", resolved?.packageName)
+        val match = HybridReadPolicy.bestMatch(resolved, listOf("채팅", "친구", "오픈채팅", "설정"), foreground)
+        assertNotNull(match)
+        assertEquals("채팅 목록", match?.screen)
+        // 카탈로그에 없는 앱은 종전처럼 null
+        assertNull(HybridReadPolicy.resolveHint(staleHint, cache.get("com.other.app"), "com.other.app"))
+    }
 }

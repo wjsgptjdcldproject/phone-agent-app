@@ -86,6 +86,10 @@ object SemanticTreePolicy {
     /**
      * 원본 노드 목록 → 의미 트리(래퍼 축소 · 중복 제거 · 보이는 노드 우선 · 캡 200).
      * indices 는 결과 목록 기준 0..n-1 — `tree` 응답의 `i` 와 `tap_node.index` 가 이 목록을 가리킨다.
+     *
+     * v0.2.2 — **가벼운 트리 연산**: 정렬(Comparator·sortedBy)·중간 map 할당·O(n²) `in limited` 검사를 없애고
+     * 한 번의 순회로 보이는 노드/화면 밖 노드를 나눠 담는다(같은 결과를 유지 — stable 정렬과 같은 순서: 보임 우선,
+     * 각각 원래 순서). 화면 밖·0크기 노드는 `offscreen=true` 로 표시되고 캡 뒤에 놓인다.
      */
     fun toSemantic(
         nodes: List<NodeSnapshot>,
@@ -94,29 +98,43 @@ object SemanticTreePolicy {
         cap: Int = HybridReadPolicy.MAX_SUMMARY_NODES,
     ): SemanticTree {
         val seen = HashSet<String>(nodes.size * 2)
-        val kept = ArrayList<NodeSnapshot>(minOf(nodes.size, cap * 2))
-        var textCount = 0
+        val visible = ArrayList<NodeSnapshot>(minOf(nodes.size, cap) + 8)
+        val offscreen = ArrayList<NodeSnapshot>()
+        var keptCount = 0
         for (n in nodes) {
             if (!isMeaningful(n)) continue
-            val k = keyOf(n)
-            if (!seen.add(k)) continue
-            kept.add(n)
+            if (!seen.add(keyOf(n))) continue
+            keptCount++
+            if (intersectsViewport(n, viewportW, viewportH)) {
+                visible.add(n)
+            } else {
+                offscreen.add(n.copy(offscreen = true))
+            }
         }
-        val annotated = kept.map { n ->
-            val visible = intersectsViewport(n, viewportW, viewportH)
-            if (visible) n else n.copy(offscreen = true)
+        // 보이는 노드 우선(원래 순서 유지) → 캡
+        val limited = ArrayList<NodeSnapshot>(minOf(keptCount, cap))
+        for (n in visible) {
+            if (limited.size >= cap) break
+            limited.add(n)
         }
-        textCount = annotated.count { hasReadableText(it) && !it.isPassword }
-        // 보이는 노드 우선(stable sort) → 캡
-        val ordered = annotated.sortedBy { if (it.offscreen) 1 else 0 }
-        val limited = if (ordered.size > cap) ordered.take(cap) else ordered
-        val truncated = kept.size > limited.size || nodes.any { it.offscreen && it !in limited }
+        for (n in offscreen) {
+            if (limited.size >= cap) break
+            limited.add(n)
+        }
+        val truncated = keptCount > limited.size
+        // 수용된 노드 기준으로 센다(수용 노드를 한 번 더 훑는다 — 노드 수 ≤ cap=200).
+        var textCount = 0
+        var visibleCount = 0
+        for (n in limited) {
+            if (hasReadableText(n) && !n.isPassword) textCount++
+            if (!n.offscreen) visibleCount++
+        }
         return SemanticTree(
             nodes = limited,
             originalCount = nodes.size,
             truncated = truncated,
-            textNodeCount = limited.count { hasReadableText(it) && !it.isPassword },
-            visibleCount = limited.count { !it.offscreen },
+            textNodeCount = textCount,
+            visibleCount = visibleCount,
         )
     }
 

@@ -6,27 +6,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * v0.2.1 (F2) — 보안 확인 프로브의 333ms 스로틀 오탐 판정 검증.
+ * v0.2.1 (F2) → v0.2.2 (N-1 · N-6) — 스크린샷 스로틀 오탐 판정 검증.
  *  · `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT(3)` 는 보안 신호가 아니다(허용) — `SECURE_WINDOW(6)` 등은 그대로 차단.
- *  · 직전 요청에서 350ms 안이면 프로브를 건너뛴다(허용).
+ *  · 직전 요청에서 SAFE_GAP_MS(380ms) 안이면 프로브를 건너뛰고, 캡처는 남은 시간만큼 기다린다.
+ *  · 캡처 실패가 스로틀(3)이면 1회 재시도, 재시도까지 스로틀이면 "스로틀 소진"(보안 아님)으로 구분한다.
  */
 class ScreenshotProbePolicyTest {
 
     @Test
     fun throttleWindowSkipsProbe() {
-        // 직전 요청에서 350ms 미만 → 건너뛴다
+        // 직전 요청에서 380ms 미만 → 건너뛴다
         assertTrue(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 900L))
-        assertTrue(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 651L))
-        // 350ms 이상 → 프로브 실행
-        assertFalse(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 650L))
+        assertTrue(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 621L)) // gap 379
+        // 380ms 이상 → 프로브 실행
+        assertFalse(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 620L)) // gap 380
         assertFalse(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 500L))
         // 요청 이력이 없으면(0) 건너뛰지 않는다
         assertFalse(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 0L))
         // 시계 역전(비정상)도 건너뛰지 않는다
         assertFalse(ScreenshotProbePolicy.shouldSkipForThrottle(nowMs = 1000L, lastRequestAtMs = 1200L))
-        // AOSP 상수 정합 — 안전 간격은 서버 최소 간격 333ms 보다 크다
+        // AOSP 상수 정합 — 안전 간격은 서버 최소 간격 333ms 보다 크고, v0.2.2 (N-6) 380ms 여유 창
         assertEquals(333L, ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS)
+        assertEquals(380L, ScreenshotProbePolicy.SAFE_GAP_MS)
+        assertEquals(47L, ScreenshotProbePolicy.SAFE_MARGIN_MS)
         assertTrue(ScreenshotProbePolicy.SAFE_GAP_MS > ScreenshotProbePolicy.SERVER_MIN_INTERVAL_MS)
+        assertTrue("여유 47ms 이상(N-6)", ScreenshotProbePolicy.SAFE_MARGIN_MS >= 40L)
+    }
+
+    @Test
+    fun waitForSafeGapTellsHowLongUntilNextRequestIsAllowed() {
+        // 이력 없음·시계 역전 → 기다리지 않는다
+        assertEquals(0L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 0L))
+        assertEquals(0L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 1200L))
+        // 380ms 이상 → 0
+        assertEquals(0L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 620L))
+        // 380ms 미만 → 남은 간격
+        assertEquals(280L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 900L))
+        assertEquals(1L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 621L))
+        assertEquals(380L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 1000L))
+        assertEquals(0L, ScreenshotProbePolicy.waitForSafeGapMs(nowMs = 1000L, lastRequestAtMs = 380L))
     }
 
     @Test
@@ -42,6 +60,23 @@ class ScreenshotProbePolicyTest {
         assertTrue(ScreenshotProbePolicy.isSecurityFailure(5))
         assertTrue(ScreenshotProbePolicy.isSecurityFailure(1))
         assertTrue(ScreenshotProbePolicy.isSecurityFailure(-1))
+        // v0.2.2 (N-1) — 스로틀 코드 판별
+        assertTrue(ScreenshotProbePolicy.isThrottleError(3))
+        assertFalse(ScreenshotProbePolicy.isThrottleError(6))
+        assertFalse(ScreenshotProbePolicy.isThrottleError(-1))
+    }
+
+    @Test
+    fun captureRetriesOnceOnlyForThrottle() {
+        // v0.2.2 (N-1) — 최대 2회 시도(최초 + 1회 재시도)
+        assertEquals(2, ScreenshotProbePolicy.MAX_CAPTURE_ATTEMPTS)
+        assertTrue(ScreenshotProbePolicy.shouldRetryCapture(errorCode = 3, attempt = 1))
+        assertFalse("두 번째 시도 뒤에는 재시도 없음", ScreenshotProbePolicy.shouldRetryCapture(errorCode = 3, attempt = 2))
+        // 보안·불가 실패는 재시도하지 않는다(fail-closed)
+        assertFalse(ScreenshotProbePolicy.shouldRetryCapture(errorCode = 6, attempt = 1))
+        assertFalse(ScreenshotProbePolicy.shouldRetryCapture(errorCode = 2, attempt = 1))
+        assertFalse(ScreenshotProbePolicy.shouldRetryCapture(errorCode = -1, attempt = 1))
+        assertFalse(ScreenshotProbePolicy.shouldRetryCapture(errorCode = 1, attempt = 1))
     }
 
     @Test

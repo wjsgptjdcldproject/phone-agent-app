@@ -26,6 +26,7 @@ import com.chunbong.phoneagent.core.FastModePolicy
 import com.chunbong.phoneagent.core.FrameHashPolicy
 import com.chunbong.phoneagent.core.HybridReadPolicy
 import com.chunbong.phoneagent.core.PreviewOverlayPolicy
+import com.chunbong.phoneagent.core.ScreenshotProbePolicy
 import com.chunbong.phoneagent.core.StreamConfig
 import com.chunbong.phoneagent.engine.SemanticTreePolicy
 import com.chunbong.phoneagent.core.AgentEvent
@@ -1763,6 +1764,9 @@ class AgentController(private val context: Context) {
         val parsedHint = HybridReadPolicy.parseHint(hintObj)
         // v0.2.1 (F4) — 받은 힌트는 자기 패키지 키로만 캐시한다(다른 앱 화면에 붙지 않는다).
         if (parsedHint != null) appMapCache.put(parsedHint)
+        // v0.2.2 (N-3) — 앱 전환 직후 브리지 ui_pkg 가 스테일이어도, 함께 온 전체 힌트 카탈로그(app_map_hints)로
+        //  캐시를 채워 실제 전경 패키지의 힌트를 첫 tree 에서 바로 고른다.
+        HybridReadPolicy.parseHintCatalog(params?.get("app_map_hints") as? JsonArray).forEach { appMapCache.put(it) }
         // v0.2.0 — 스냅샷 1개 공유: 읽기 → 가드 → 스캔 → 요약.
         val tree = svc.readSemanticTree(fresh = true)
         val ctx = collectContext(svc, GuardedAction.TREE, tree = tree)
@@ -1817,9 +1821,11 @@ class AgentController(private val context: Context) {
         // v0.2.1 (F5) — rev 비교는 **fresh 트리 읽기(rev+1) 전에** 캐쳐한 값으로 한다.
         //  v0.2.0 은 fresh 읽기 뒤의 새 rev 와 비교해 숫자 rev 가 절대 빗나갔다(항상 전체 캐처).
         //  hash(프레임 해시)는 fresh 읽기에 영향받지 않으므로 그대로 쓴다.
+        // v0.2.2 (N-5) — 무변경 확인용 fresh 읽기는 rev 를 올리지 않는다(peek). 그래서 unchanged 응답의 rev 가
+        //  같은 값으로 유지돼, 호출자가 그 rev 로 계속 스킵할 수 있다(실제 캡처로 이어지면 afterTree 읽기가 +1).
         val revBefore = svc.currentRev()
         val hashBefore = svc.screenshotter?.lastFrameHash ?: 0L
-        val shotTree = svc.readSemanticTree(fresh = true)
+        val shotTree = svc.peekSemanticTree()
         val ctx = collectContext(svc, GuardedAction.SCREENSHOT, tree = shotTree)
         when (val decision = guard().decide(ctx)) {
             is GuardDecision.Denied -> return deniedResponse(id, decision)
@@ -1846,8 +1852,18 @@ class AgentController(private val context: Context) {
             }
             return Protocol.ok(id, unchanged)
         }
-        val bmp = svc.screenshotter?.captureOnce(maxWidthPx = maxW, crop = crop)
-            ?: return Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
+        // v0.2.2 (N-1 · N-6) — 캡처도 ScreenshotProbePolicy 하나로: 380ms 안전 간격 대기 + 스로틀(errorCode 3) 1회 재시도.
+        //  스로틀 소진은 보안 화면(4005)이 아니라 재시도 가능한 4008 capture_throttled 로 구분한다.
+        val shot = svc.screenshotter?.captureWithRetry(maxWidthPx = maxW, crop = crop)
+        val bmp = shot?.bitmap
+        if (bmp == null) {
+            val code = shot?.errorCode ?: -1
+            Log.w(TAG, "screenshot failed — ${ScreenshotProbePolicy.describe(false, code)} errorCode=$code attempts=${shot?.attempts ?: 0}")
+            if (ScreenshotProbePolicy.isThrottleError(code)) {
+                return Protocol.errorFor(StopReason.CAPTURE_THROTTLED, id)
+            }
+            return Protocol.error(id, Protocol.Errors.BLOCKED_SECURITY, StopReason.CAPTURE_SECURE.key)
+        }
         // v0.1.12 — 캡처 뒤 화면 기준으로 다시 검사·마스킹한다(캡처 중 화면이 바뀌어 마스킹이 빗나가는 틈 0).
         val afterTree = svc.readSemanticTree(fresh = true)
         lastScreenshotDigest = PostVerifyPolicy.digestOf(afterTree.nodes)
@@ -2243,7 +2259,7 @@ class AgentController(private val context: Context) {
         if (basis == PostVerifyPolicy.VerifyBasis.NONE) {
             return PostVerifyPolicy.PostVerifyOutcome(false, "postverify:not_observable")
         }
-        val deadline = SystemClock.uptimeMillis() + timing.observeTimeoutMs
+        val deadline = SystemClock.uptimeMillis() + PostVerifyPolicy.observeTimeoutMs(prepared.kind, timing)
         while (true) {
             runCatching { svc.refreshWindowsCached() }
             val after: PostVerifyPolicy.UiDigest? = when (basis) {
@@ -2264,8 +2280,20 @@ class AgentController(private val context: Context) {
             val outcome = PostVerifyPolicy.evaluate(input)
             if (outcome.verified) return outcome
             val now = SystemClock.uptimeMillis()
-            if (now >= deadline) return outcome
-            val eventBasis = basis == PostVerifyPolicy.VerifyBasis.UI_CHANGED || basis == PostVerifyPolicy.VerifyBasis.HOME_PACKAGE
+            if (now >= deadline) {
+                // v0.2.2 (N-2) — 기한 직전 마지막 재확인: 캐시 대신 강제로 창 목록을 다시 읽어 전경을 한 번 더 본다.
+                if (basis == PostVerifyPolicy.VerifyBasis.FOREGROUND_PACKAGE) {
+                    runCatching { svc.refreshWindows() }
+                    val finalOutcome = PostVerifyPolicy.evaluate(input.copy(foregroundPackage = svc.foregroundPackage))
+                    if (finalOutcome.verified) {
+                        Log.i(TAG, "open_app postverify — final recheck confirmed foreground (${finalOutcome.evidence})")
+                        return finalOutcome
+                    }
+                    Log.w(TAG, "open_app postverify timeout — ${finalOutcome.evidence} elapsed=${now - (deadline - PostVerifyPolicy.observeTimeoutMs(prepared.kind, timing))}ms")
+                }
+                return outcome
+            }
+            val eventBasis = PostVerifyPolicy.waitsForUiEvent(prepared.kind)
             if (eventBasis) {
                 if (svc.eventSeq() == seqBefore) {
                     // 아직 새 UI 이벤트가 없다 — 이벤트가 오면 즉시 깨고, 기한이면 실패로 끝난다(폴링 0).
