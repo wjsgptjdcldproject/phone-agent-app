@@ -2261,5 +2261,110 @@ class BridgeV024Pr3SessionExpectedPackageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("enter", json.loads(self.sent[-1])["params"]["key"])
 
 
+class BridgeV025FastMethodsTest(unittest.IsolatedAsyncioTestCase):
+    """v0.2.5 — 고속·정밀 3종(batch · wait_for_text · wait_idle) 허용 · 활동 명령 · 파라미터 passthrough."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = FakeClock()
+        self.core = bridge.BridgeCore(Path(self.tmp.name), clock=self.clock)
+        self.token = self.core.local_token
+        dummy = Path(self.tmp.name) / "dummy.pem"
+        self.server = bridge.BridgeServer(self.core, dummy, dummy, "100.108.55.25", 0, 0)
+        self.http_server = await asyncio.start_server(self.server._handle_http, host="127.0.0.1", port=0)
+        self.port = self.http_server.sockets[0].getsockname()[1]
+        self.sent = []
+
+    async def asyncTearDown(self):
+        self.http_server.close()
+        await self.http_server.wait_closed()
+        self.tmp.cleanup()
+
+    async def _http(self, method, path, token=None, body=b""):
+        headers = ["Host: 127.0.0.1", f"Content-Length: {len(body)}"]
+        if token is not None:
+            headers.append(f"X-Phone-Agent-Token: {token}")
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        head = f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+        writer.write(head.encode("ascii") + body)
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(), timeout=5)
+        writer.close()
+        head_b, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head_b.split(b" ")[1]), json.loads(payload.decode("utf-8"))
+
+    def _connect(self):
+        code, _ = self.core.new_pair_code()
+        self.core.complete_pairing(code, "ab" * 32, "Galaxy", "f" * 64)
+        ok, reason = self.core.register_session("ab" * 32, "Galaxy", self.sent.append)
+        self.assertTrue(ok, reason)
+
+    async def test_v025_methods_are_supported_and_open_activity_session(self):
+        for m in ("batch", "wait_for_text", "wait_idle"):
+            self.assertIn(m, bridge.SUPPORTED_METHODS)
+            self.assertNotIn(m, bridge.NON_ACTIVITY_METHODS)
+        self.assertNotIn("shell", bridge.SUPPORTED_METHODS)
+        # 폰 미연결 → 큐 없음 503
+        status, body = self.core.submit_command("batch", {"steps": [{"method": "tree"}]})
+        self.assertEqual(503, status)
+        self.assertEqual("phone_not_connected", body["error"]["message"])
+        # 연결 뒤 — 활동 명령으로 세션 시작 · 그대로 전달
+        self._connect()
+        status, _ = self.core.submit_command("wait_for_text", {"text": "검색 결과", "timeout_ms": 2500})
+        self.assertEqual(202, status)
+        snap = self.core.session_snapshot()
+        self.assertTrue(snap["active"])
+        self.assertEqual("wait_for_text", snap["last_method"])
+
+    async def test_batch_and_waits_forward_params_untouched(self):
+        self._connect()
+        batch_params = {
+            "timeout_ms": 12000,
+            "delta": True,
+            "on_error": "stop",
+            "steps": [
+                {"method": "tap_node", "params": {"text": "노트북", "role": "button", "resourceId": "search-focusable-input"}, "id": "pick"},
+                {"method": "wait_for_text", "params": {"text": "검색 결과", "timeout_ms": 2000}},
+                {"method": "type_text", "params": {"resourceId": "search-focusable-input", "text": "노트북", "clear": True}},
+                {"method": "key", "params": {"key": "enter"}},
+                {"method": "wait_idle", "params": {"quiet_ms": 300}},
+            ],
+        }
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-batch", "method": "batch", "params": batch_params}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("batch", env["method"])
+        self.assertEqual(5, len(env["params"]["steps"]))
+        self.assertEqual(batch_params["steps"][0]["params"]["resourceId"], env["params"]["steps"][0]["params"]["resourceId"])
+        self.assertEqual(12000, env["params"]["timeout_ms"])
+        # wait_for_text — text · exact · package · timeout_ms 그대로
+        wft = {"text": "완료", "exact": True, "package": "com.towneers.www", "timeout_ms": 4000}
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-wft", "method": "wait_for_text", "params": wft}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("wait_for_text", env["method"])
+        for k, v in wft.items():
+            self.assertEqual(v, env["params"][k], k)
+        # wait_idle — quiet_ms · timeout_ms 그대로
+        wi = {"quiet_ms": 500, "timeout_ms": 6000}
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-wi", "method": "wait_idle", "params": wi}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual("wait_idle", env["method"])
+        for k, v in wi.items():
+            self.assertEqual(v, env["params"][k], k)
+        # screenshot — maxWidth · quality 별칭도 그대로 통과
+        shot = {"maxWidth": 540, "quality": 60}
+        status, _ = await self._http("POST", "/command", token=self.token,
+                                     body=json.dumps({"id": "c-shot", "method": "screenshot", "params": shot}).encode())
+        self.assertEqual(202, status)
+        env = json.loads(self.sent[-1])
+        self.assertEqual(540, env["params"]["maxWidth"])
+        self.assertEqual(60, env["params"]["quality"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -32,6 +32,13 @@ object SafeNavigationPolicy {
     fun isEscapeKind(kind: ActionKind?): Boolean = kind == ActionKind.KEY_BACK || kind == ActionKind.KEY_HOME
 
     /**
+     * v0.2.5 — 내비게이션 키(back·home·recents)인가. 컨트롤러가 GuardContext.navigationKey 로 넘긴다.
+     * 키워드 탈출 화이트리스트([ESCAPE_KEYS] — back·home)와 별개다: 런처·SystemUI 표면에서의 비파괴 이동 예외([V025NavGuardPolicy])에만 쓴다.
+     */
+    fun isNavigationKind(kind: ActionKind?): Boolean =
+        kind == ActionKind.KEY_BACK || kind == ActionKind.KEY_HOME || kind == ActionKind.KEY_RECENTS
+
+    /**
      * 키워드 일치 화면에서도 이 동작을 허용하는가.
      * @param action 검사 동작
      * @param escapeKey KEY 동작일 때 key 파라미터가 back/home 인지

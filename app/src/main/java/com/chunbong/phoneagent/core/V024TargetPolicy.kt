@@ -204,6 +204,7 @@ object V024TargetPolicy {
      *  · `exact=true` — 부분 매칭 금지. 정확 후보가 없으면 `node_not_found`.
      *  · `index` — 명시 대상 번호(최신 관찰의 색인만 · 일회성).
      *  · `expected_rev != currentRev` → `stale_snapshot`.
+     *  · v0.2.5 — `role`(editable 이면 editable 후보만 · V025NodePolicy) · `candidateFilter`(role·resourceId·contentDesc 필터).
      */
     fun resolveTapNode(
         tree: TreeSnapshot,
@@ -217,12 +218,18 @@ object V024TargetPolicy {
         currentRev: Long = 0L,
         viewportW: Int = DEFAULT_VIEWPORT_W,
         viewportH: Int = DEFAULT_VIEWPORT_H,
+        role: String? = null,
+        candidateFilter: ((NodeSnapshot) -> Boolean)? = null,
     ): ResolveResult {
+        // v0.2.5 — role=editable 이면 기본 prefer(actionable)가 editable 을 빼지 않도록 editable 선호로 바꾼다.
+        val effPrefer = if (V025NodePolicy.normalizeRole(role) == V025NodePolicy.ROLE_EDITABLE && prefer != PREFER_EXACT_ONLY) PREFER_EDITABLE else prefer
         if (expectedRev != null && expectedRev != currentRev) return ResolveResult(false, reason = STALE_SNAPSHOT)
         if (index != null) {
             if (index < 0 || index >= tree.nodes.size) return ResolveResult(false, reason = TARGET_CHANGED)
             val n = tree.nodes[index]
             if (!candidateValid(n, viewportW, viewportH)) return ResolveResult(false, reason = TARGET_CHANGED)
+            // v0.2.5 — 명시 색인도 후보 필터(role·resourceId·contentDesc)를 통과해야 한다.
+            if (candidateFilter != null && !candidateFilter(n)) return ResolveResult(false, reason = TARGET_CHANGED)
             // 명시 제외 조건 — 인덱스 경로는 exclude 를 **명시한 경우에만** 적용한다(프로토타입과 같은 규칙).
             if (exclude != null && "editable" in exclude && n.isEditable) return ResolveResult(false, reason = TARGET_CHANGED)
             val point = iBounds(n).center()
@@ -230,7 +237,7 @@ object V024TargetPolicy {
                 ok = true,
                 index = index,
                 matchedBy = "index",
-                score = scoreCandidate(n, exact = true, matchedDesc = false, prefer = prefer, rootPackage = tree.rootPackage),
+                score = scoreCandidate(n, exact = true, matchedDesc = false, prefer = effPrefer, rootPackage = tree.rootPackage),
                 tapX = point.first,
                 tapY = point.second,
                 candidates = 1,
@@ -239,13 +246,13 @@ object V024TargetPolicy {
         val q = (text ?: desc).orEmpty().trim()
         if (q.isEmpty()) return ResolveResult(false, reason = NODE_NOT_FOUND)
         val excl: Set<String> = exclude?.toSet()
-            ?: if (prefer == PREFER_ACTIONABLE || prefer == PREFER_EXACT_ONLY) setOf("editable") else emptySet()
+            ?: if (effPrefer == PREFER_ACTIONABLE || effPrefer == PREFER_EXACT_ONLY) setOf("editable") else emptySet()
         val valid = tree.nodes.withIndex().filter { (_, n) ->
             candidateValid(n, viewportW, viewportH) && !("editable" in excl && n.isEditable)
         }
         val exactCandidates = valid.filter { (_, n) -> n.text == q || n.contentDescription == q }
         val partialCandidates = valid.filter { (_, n) -> n.text.contains(q) || n.contentDescription.contains(q) }
-        val forbidPartial = exact || prefer == PREFER_EXACT_ONLY
+        val forbidPartial = exact || effPrefer == PREFER_EXACT_ONLY
         val pool: List<IndexedValue<NodeSnapshot>>
         val isExact: Boolean
         if (exactCandidates.isNotEmpty()) {
@@ -257,15 +264,20 @@ object V024TargetPolicy {
             pool = partialCandidates
             isExact = false
         }
-        val filtered = if (prefer == PREFER_EDITABLE) pool.filter { (_, n) -> n.isEditable } else pool
-        if (filtered.isEmpty()) return ResolveResult(false, reason = NODE_NOT_FOUND)
-        // 가격 TextView 라벨 예외 — 정확 일치 후보가 모두 비클릭이면 연결된 클릭 컨트롤을 대상으로.
-        if (prefer == PREFER_ACTIONABLE && filtered.all { (_, n) -> !n.clickable }) {
+        val filtered0 = if (effPrefer == PREFER_EDITABLE) pool.filter { (_, n) -> n.isEditable } else pool
+        // v0.2.5 — role · resourceId · contentDesc 필터(필터가 없으면 V024 동작 그대로).
+        val filtered = if (candidateFilter == null) filtered0 else filtered0.filter { (_, n) -> candidateFilter(n) }
+        // 가격 TextView 라벨 예외 — 정확 일치 후보가 모두 비틀릭이면 연결된 클릭 컨트롤을 대상으로.
+        //  v0.2.5 필터가 있으면 라벨이 필터를 통과하지 못해도 연결 컨트롤이 필터를 만족하면 고른다.
+        val labelPool = if (filtered.isNotEmpty()) filtered else if (candidateFilter != null && effPrefer == PREFER_ACTIONABLE) filtered0 else emptyList()
+        if (labelPool.isEmpty()) return ResolveResult(false, reason = NODE_NOT_FOUND)
+        if (effPrefer == PREFER_ACTIONABLE && labelPool.all { (_, n) -> !n.clickable }) {
             val linked = ArrayList<LinkedCandidate>()
-            for ((li, lab) in filtered) {
+            for ((li, lab) in labelPool) {
                 val ctl = findLinkedControl(tree, li, viewportW, viewportH) ?: continue
+                if (candidateFilter != null && !candidateFilter(ctl.second)) continue
                 val matchedDesc = isExact && lab.contentDescription == q
-                val score = scoreCandidate(ctl.second, isExact, matchedDesc, prefer, tree.rootPackage) + 30 // 라벨 문맥
+                val score = scoreCandidate(ctl.second, isExact, matchedDesc, effPrefer, tree.rootPackage) + 30 // 라벨 문맥
                 linked.add(
                     LinkedCandidate(
                         ctlIndex = ctl.first,
@@ -298,9 +310,12 @@ object V024TargetPolicy {
                     candidates = linked.size,
                 )
             }
+            // v0.2.5 — 필터로 후보가 비었으면(node_not_found) · 필터 없이 실행 불가 라벨이면 target_not_actionable.
+            if (filtered.isEmpty()) return ResolveResult(false, reason = NODE_NOT_FOUND, candidates = labelPool.size)
             // prefer=actionable 인데 클릭 가능한 대상·연결 컨트롤이 없으면 선택하지 않는다(실행 불가 라벨).
-            return ResolveResult(false, reason = TARGET_NOT_ACTIONABLE, candidates = filtered.size)
+            return ResolveResult(false, reason = TARGET_NOT_ACTIONABLE, candidates = labelPool.size)
         }
+        if (filtered.isEmpty()) return ResolveResult(false, reason = NODE_NOT_FOUND, candidates = filtered0.size)
         val scored = filtered.map { (i, n) ->
             val matchedDesc = n.contentDescription == q && n.text != q
             val mb = if (matchedDesc) {
@@ -308,7 +323,7 @@ object V024TargetPolicy {
             } else {
                 if (isExact) "text_exact" else "text_partial"
             }
-            ScoredCandidate(i, n, scoreCandidate(n, isExact, matchedDesc, prefer, tree.rootPackage), mb)
+            ScoredCandidate(i, n, scoreCandidate(n, isExact, matchedDesc, effPrefer, tree.rootPackage), mb)
         }.sortedByDescending { it.score }
         if (scored.size > 1 && scored[0].score == scored[1].score && scored[0].index != scored[1].index) {
             return ResolveResult(false, reason = AMBIGUOUS_TARGET, candidates = scored.size)
@@ -522,16 +537,16 @@ object V024TargetPolicy {
     // 5. 요청 파라미터 판별 (확장 요청 vs 구형 v0.2.3 요청)
     // ────────────────────────────────────────────────────────────────
 
-    /** 확장 `tap_node` 요청인가 — prefer·exact·exclude·fresh·expected_rev·desc 중 하나라도 있으면 새 정책. */
+    /** 확장 `tap_node` 요청인가 — prefer·exact·exclude·fresh·expected_rev·desc 또는 v0.2.5 의 role·resourceId·contentDesc 중 하나라도 있으면 새 정책. */
     fun isExtendedTapRequest(params: JsonObject?): Boolean {
         if (params == null) return false
-        return listOf("prefer", "exact", "exclude", "fresh", "expected_rev", "desc").any { params.containsKey(it) }
+        return listOf("prefer", "exact", "exclude", "fresh", "expected_rev", "desc", "role", "resourceId", "resource_id", "contentDesc", "content_desc").any { params.containsKey(it) }
     }
 
-    /** 확장 `type_text` 요청인가 — index·clear·submit·field_role·fresh·expected_rev 중 하나라도 있으면 대상 지정 경로. */
+    /** 확장 `type_text` 요청인가 — index·clear·submit·field_role·fresh·expected_rev 또는 v0.2.5 의 resourceId·contentDesc 중 하나라도 있으면 대상 지정 경로. */
     fun isTargetedTypeRequest(params: JsonObject?): Boolean {
         if (params == null) return false
-        return listOf("index", "clear", "submit", "field_role", "fresh", "expected_rev").any { params.containsKey(it) }
+        return listOf("index", "clear", "submit", "field_role", "fresh", "expected_rev", "resourceId", "resource_id", "contentDesc", "content_desc").any { params.containsKey(it) }
     }
 
     /** `exclude` 배열 파싱 — 없으면 null(기본값은 prefer 에 따라 정해진다). */

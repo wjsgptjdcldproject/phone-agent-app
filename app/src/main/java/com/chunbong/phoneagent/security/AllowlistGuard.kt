@@ -30,6 +30,8 @@ data class GuardContext(
     val keywordNodes: List<KeywordNode> = emptyList(),
     /** v0.1.13 — `key` 동작이 탈출 화이트리스트(back·home)인가 — 키워드 일치 화면에서도 허용한다([SafeNavigationPolicy]). */
     val escapeKey: Boolean = false,
+    /** v0.2.5 — 내비게이션 키(back·home·recents)인가 — 런처·SystemUI 표면 예외([V025NavGuardPolicy]) 판정에만 쓴다. */
+    val navigationKey: Boolean = false,
     /** v0.2.0 — 탭·롱프레스 지점 노드의 필드 신호(비밀번호·힌트·viewId·inputType …) — L2 필드 판정. */
     val tapTarget: FieldSignal? = null,
     /** v0.2.0 — `type_text` 대상(포커스된 편집 노드)의 필드 신호 — L2 필드 판정. */
@@ -114,15 +116,22 @@ class AllowlistGuard(
 
         val isOpenApp = ctx.action == GuardedAction.OPEN_APP
         val windows = ctx.appWindowPackages.distinct()
+        // v0.2.5 — 4005/recents 가드 개선: 홈(런처) 표면 관찰·내비게이션 · SystemUI 내비게이션 탈출만 예외
+        //  (보안·금융 패키지 차단은 창 목록 검사에서 먼저 거부 — 예외보다 우선한다).
+        val launcherObserve = V025NavGuardPolicy.launcherAllowsObservation(ctx.action, ctx.navigationKey)
 
         // 1) 모든 앱 창(분할 화면 포함) 검사 — 하나라도 걸리면 거부
         for (pkg in windows) {
             if (pkg.isBlank()) return deny(StopReason.UNKNOWN_PACKAGE)
-            val verdict = checkOriginWindow(pkg, isOpenApp)
+            val sysNav = V025NavGuardPolicy.systemUiAllowsNavigation(pkg, ctx.action, ctx.navigationKey)
+            val verdict = checkOriginWindow(pkg, isOpenApp, launcherObserve, sysNav)
             if (verdict != null) return verdict
         }
         // 2) 전경 패키지도 창 목록과 같은 규칙으로 검사
-        checkOriginWindow(fg, isOpenApp)?.let { return it }
+        checkOriginWindow(
+            fg, isOpenApp, launcherObserve,
+            V025NavGuardPolicy.systemUiAllowsNavigation(fg, ctx.action, ctx.navigationKey),
+        )?.let { return it }
 
         if (isOpenApp) {
             val target = ctx.openAppTargetPackage?.takeIf { it.isNotBlank() }
@@ -142,7 +151,10 @@ class AllowlistGuard(
             if (pkg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, pkg)
         }
         // 4) 전경 앱 자체가 허용 목록에 있어야 한다 (default-deny)
-        if (fg !in allowlist) return deny(StopReason.NOT_ALLOWLISTED, fg)
+        //  v0.2.5 — 런처 관찰·내비게이션 · SystemUI 내비게이션 탈출 예외(그 밖의 모든 경우 종전대로 거부).
+        val launcherExemptFg = launcherObserve && fg in launcherPackages
+        val sysNavFg = V025NavGuardPolicy.systemUiAllowsNavigation(fg, ctx.action, ctx.navigationKey)
+        if (fg !in allowlist && !launcherExemptFg && !sysNavFg) return deny(StopReason.NOT_ALLOWLISTED, fg)
 
         // 5) L0 — 화면 글자로 막지 않는 동작: key(back/home/recents) · swipe · tree · screenshot
         when (ctx.action) {
@@ -274,24 +286,33 @@ class AllowlistGuard(
      * · 차단 목록은 언제나 거부.
      * · 허용 목록 밖은 거부.
      */
-    private fun checkOriginWindow(pkg: String, isOpenApp: Boolean): GuardDecision.Denied? {
+    private fun checkOriginWindow(
+        pkg: String,
+        isOpenApp: Boolean,
+        launcherObserve: Boolean = false,
+        systemUiNav: Boolean = false,
+    ): GuardDecision.Denied? {
         val cfg = config ?: return GuardDecision.Denied(StopReason.CONFIG_LOAD_ERROR)
         val isOwnApp = pkg == OWN_APP_PACKAGE
         val isLauncher = pkg in launcherPackages
+        // v0.2.5 — 런처(홈) 표면 예외: open_app 출처(기존) 또는 관찰·내비게이션 키(v0.2.5, 비파괴 읽기·이동만).
+        val launcherExempt = isLauncher && (isOpenApp || launcherObserve)
 
         if (pkg in cfg.hardBlockedPackages) {
             if (isOpenApp && (isOwnApp || isLauncher)) {
                 // 자기 앱·런처의 출처에서는 open_app 만 허용
+            } else if (systemUiNav) {
+                // v0.2.5 — SystemUI 표면의 내비게이션 키(back·home·recents) 탈출만 허용(관찰·조작·그 밖의 키 0).
             } else {
                 return GuardDecision.Denied(StopReason.HARD_BLOCKED, pkg)
             }
-        } else if (isLauncher && !isOpenApp) {
+        } else if (isLauncher && !launcherExempt) {
             return GuardDecision.Denied(StopReason.HARD_BLOCKED, pkg)
         }
         if (pkg in blocked) return GuardDecision.Denied(StopReason.BLOCKED_APP, pkg)
         if (pkg !in allowlist) {
-            if (isOpenApp && (isOwnApp || isLauncher)) {
-                // open_app 출처 예외
+            if ((isOpenApp && (isOwnApp || isLauncher)) || launcherExempt || systemUiNav) {
+                // open_app 출처 · 런처 관찰 · SystemUI 내비게이션 탈출 예외
             } else {
                 return GuardDecision.Denied(StopReason.NOT_ALLOWLISTED, pkg)
             }

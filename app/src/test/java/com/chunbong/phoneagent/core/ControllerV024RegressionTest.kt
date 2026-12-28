@@ -437,8 +437,9 @@ class ControllerV024RegressionTest {
     // ── 5. 기존 프로토콜 불변 + 컨트롤러 배선 ─────────────────────────
 
     @Test
-    fun protocolMethodsStayAt17WithoutShellOrNewRpcMethod() {
-        assertEquals(17, Protocol.METHODS.size)
+    fun protocolMethodsStayWithoutShellOrMissionMethodsAndCount20SinceV025() {
+        // v0.2.4 PR-1 시점 17개 → v0.2.5 가 batch · wait_for_text · wait_idle 3종을 더해 20개(셸·미션 메서드 없음).
+        assertEquals(20, Protocol.METHODS.size)
         for (m in listOf("session_start", "session_status", "session_end", "tree", "tap_node", "type_text", "key", "open_app")) {
             assertTrue(m, m in Protocol.METHODS)
         }

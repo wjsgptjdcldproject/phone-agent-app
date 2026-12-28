@@ -74,6 +74,8 @@ SUPPORTED_METHODS = {
     "session_start", "session_end", "session_status",
     # v0.2.0 — 화면 이벤트 스트림(변화 diff 구독): stream_start · stream_stop · stream_state
     "stream_start", "stream_stop", "stream_state",
+    # v0.2.5 — 고속·정밀: batch(연속 실행 · 직후 트리 델타) · wait_for_text · wait_idle(폰 내부 이벤트 기반 대기)
+    "batch", "wait_for_text", "wait_idle",
 }
 # v0.1.13 — 작업 세션(브리지 측 사본 추적) · 폰 ActivitySessionPolicy 와 같은 기본값
 SESSION_IDLE_TIMEOUT_MS = 60000

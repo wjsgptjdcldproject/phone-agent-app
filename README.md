@@ -1,9 +1,20 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.3 (「C · 펄 글래스 오로라」 AGSL 적용 · 앱 전환 스윕)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.5 (고속·정밀: batch · wait_for_text · 정밀 node · 저용량 캡처 · 4005/recents 가드)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.5 (2026-12-28) — 고속·정밀 업데이트 · 고정 직통 CLI `phone.py` (versionCode 19)
+
+보고서: `work/phone-agent-v025-2026-12-28/REPORT.md` · 프로토콜 요약: `docs/PROTOCOL.md` §7-9 · 배포면: `https://ai-chatroom-download.pages.dev/phone-agent/`.
+
+- **`batch` 연속 실행** — `steps[]`(최대 20)를 1회 요청으로 폰 안에서 순차 실행(`dispatchCommand` 경로 그대로 — 가드·후검증 유지) · 실패 지점(`failed_step`·`failed_error`) · 직후 트리 델타(`delta` — `treeDelta` · 마스킹 · 상한 40) · 별칭 `type_into`→`type_text` · `ime_enter`→`key{key:"enter"}` · `wait`→`wait_for_text|wait_idle`.
+- **`wait_for_text` · `wait_idle`** — 폰 내부 이벤트 기반 대기(`awaitUiEvent` · 250ms 조각) · 외부 폴링 왕복 0 · 시간 초과 `4004 wait_timeout`.
+- **정밀 node 타깃팅** — `tap_node` `role`·`resourceId`·`contentDesc` 필터 · `role=editable` 우선 · `type_text` `resourceId`·`contentDesc` 지정 + **입력 직전 트리 재확인**(`confirmTree`·`sameInputTarget`).
+- **고속 저용량 캡처** — `screenshot` `maxWidth`(예 540) · `quality`(예 60) 별칭(기본 720px·70 불변 · 기존 `max_w`·`q` 호환).
+- **4005/recents 가드 개선** — 런처(홈) 표면의 관찰(`tree`·`screenshot`)·내비게이션 키(`back`·`home`·`recents`) 허용 · SystemUI 표면은 내비게이션 키 탈출만 허용 · 금융·결제·인증(차단·하드 차단) 패키지 차단은 절대 유지.
+- **고정 직통 CLI `phone.py`** — `status` · `tree` · `shot [--w 540 --q 60]` · `tap` · `type` · `batch` · `wait` · 브리지 오류 코드(4005 · 4012 등) 표시 (`cli/phone.py` = `work/phone-agent-cli/phone.py`).
 
 ## v0.2.4 PR-3 (2026-12-27) — 대상·입력 (격리 브랜치 `feat/v024-pr3-target-input` · **미배포 · 실기기 비접촉**)
 

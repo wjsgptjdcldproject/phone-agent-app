@@ -1,5 +1,30 @@
 # TESTING — 3단계 검증 현황과 절차
 
+## v0.2.5 — 고속·정밀 (2026-12-28 · 브랜치 `feat/v025-fast-precision` · 실기기 비접촉)
+
+보고서: `work/phone-agent-v025-2026-12-28/REPORT.md` · 프로토콜 요약: `docs/PROTOCOL.md` §7-9.
+
+### 코드 변경
+- `core/V025FastPolicy.kt` (신규) — `parseBatch`·`normalizeStep`(type_into · ime_enter · wait 별칭) · `shotOptions`(`maxWidth`·`quality` 별칭) · `findTextMatch` · `treeDelta` · `nodeSummaryJson` · v0.2.5 오류 코드(`wait_timeout`·`batch_timeout`·`nested_batch`·`invalid_step`·`batch_empty`·`too_many_steps`·`confirm_required`).
+- `core/V025NodePolicy.kt` (신규) — `roleOf`·`matchesRole`·`matchesResourceId`·`matchesContentDesc`·`candidateFilter` · `resolveEditableTarget` · `sameInputTarget` · `filterJson`.
+- `security/V025NavGuardPolicy.kt` (신규) — 런처 관찰·내비게이션 예외 · SystemUI 내비게이션 탈출 예외 · `exceptionKind`.
+- `core/Protocol.kt` — `METHODS` +3(`batch`·`wait_for_text`·`wait_idle` · 17→20). `core/V024TargetPolicy.kt` — `resolveTapNode(role · candidateFilter)` · 확장 요청 판별 키(role·resourceId·contentDesc). `core/V024GuardPolicy.kt` — `UI_COMMAND_METHODS`·`WRITE_METHODS` += batch·wait_for_text·wait_idle. `core/V024BootstrapPolicy.kt` — `UI_ACT_METHODS` += batch. `core/ObservationActivity.kt` — wait_for_text·wait_idle. `core/CommandLabelPolicy.kt` — 새 라벨 3종.
+- `security/AllowlistGuard.kt` — `GuardContext.navigationKey` · `checkOriginWindow(launcherObserve · systemUiNav)`. `security/SafeNavigationPolicy.kt` — `isNavigationKind`.
+- `service/AgentController.kt` — `dispatchCommand` +3 분기 · `handleBatch` · `handleWaitForText` · `handleWaitIdle` · `handleTapNode`(role·resourceId·contentDesc) · `handleTargetedTypeText`(resourceId·contentDesc 지정 · 입력 직전 재확인 `confirmTree`·`sameInputTarget`) · `handleScreenshot`(`shotOptions` · 응답 `max_width`·`quality`) · `collectContext`/`executePrepared`/recheck `navigationKey`.
+- `bridge/phone_agent_bridge.py` · `exec/phone_agent_exec.py` — `SUPPORTED_METHODS` += 3.
+- `cli/phone.py` (신규 · `work/phone-agent-cli/phone.py` 동일) — 고정 직통 CLI(`status` · `tree` · `shot` · `tap` · `type` · `batch` · `wait`) · 브리지 오류 코드 표시.
+- `app/build.gradle.kts` — `versionCode 19` · `versionName 0.2.5`.
+
+### 테스트 (신규 `V025FastPolicyTest` · `V025NavGuardPolicyTest` · `ControllerV025RegressionTest` · 기존 587 유지)
+| 검증 | 결과 |
+|---|---|
+| `./gradlew :app:testDebugUnitTest` | **617 tests, 0 failed, 0 errors, 0 skipped** (84 XML = 기존 587/81 + 신규 30/3 — `V025FastPolicyTest` 13 · `V025NavGuardPolicyTest` 7 · `ControllerV025RegressionTest` 10) |
+| `./gradlew :app:lintDebug` | BUILD SUCCESSFUL · **Error 0** · Warning 43 (기준선 43 그대로 · 신규 지적 0) |
+| `python3 -m unittest discover -s bridge/tests` | **87 tests OK** (기존 85 + v0.2.5 2: 3종 허용·활동 세션 · batch·wait·screenshot 파라미터 passthrough) |
+| `python3 -m unittest discover -s exec/tests` | **32 tests OK** (기존 32 유지 + `SUPPORTED_METHODS` 3종 추가) |
+| `python3 -m unittest discover -s cli/tests` | **20 tests OK** — `phone.py` 가짜 브리지 테스트(status·tree·shot·tap·type·wait·batch·오류 코드 4005·4012 표시·503·토큰 없음) |
+| 실기기 · 배포 | `SM_S928N` 비접촉 — adb install 0 · 실기기 스모크 0 (설치는 완료 보고 후 승인 시) |
+
 ## v0.2.4 PR-3 — 대상·입력 (2026-12-27 · 격리 브랜치 `feat/v024-pr3-target-input` · **미배포 · 실기기 비접촉**)
 
 계약 정본: [`docs/V024_CONTRACTS.md`](V024_CONTRACTS.md) §8 · 보고서: `work/phone-agent-v024-pr3-2026-12-27/REPORT.md`.

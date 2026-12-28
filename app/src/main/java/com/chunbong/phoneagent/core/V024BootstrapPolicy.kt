@@ -139,7 +139,7 @@ class BootstrapGate {
         const val CODE_BOOTSTRAP_WAIT = "bootstrap_wait"
         const val CODE_BOOTSTRAP_ALLOW_OPEN_ONLY = "bootstrap_allow_open_only"
 
-        /** BOOTSTRAP 에서 금지되는 UI 조작 — 관찰(tree·screenshot)은 허용한다. */
-        val UI_ACT_METHODS: Set<String> = setOf("tap", "tap_node", "long_press", "type_text", "swipe", "key")
+        /** BOOTSTRAP 에서 금지되는 UI 조작 — 관찰(tree·screenshot)은 허용한다. v0.2.5 — batch 도 UI 조작으로 금지. */
+        val UI_ACT_METHODS: Set<String> = setOf("tap", "tap_node", "long_press", "type_text", "swipe", "key", "batch")
     }
 }

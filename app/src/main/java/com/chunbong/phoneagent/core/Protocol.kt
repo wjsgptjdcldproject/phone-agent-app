@@ -54,12 +54,14 @@ object Protocol {
 
     /** v1 메서드 최소 집합 — `shell` 없음(Shizuku·셸 v1 제외). 아일랜드 필드·원격 UI 조작 필드 없음.
      *  v0.1.13 — 작업 세션(상시 아일랜드 수명) 3종 추가: `session_start` · `session_end` · `session_status`.
-     *  v0.2.0 — 화면 이벤트 스트림(변화 diff 구독) 3종 추가: `stream_start` · `stream_stop` · `stream_state`. */
+     *  v0.2.0 — 화면 이벤트 스트림(변화 diff 구독) 3종 추가: `stream_start` · `stream_stop` · `stream_state`.
+     *  v0.2.5 — 고속·정밀 3종 추가(17→20): `batch`(연속 실행 · 직후 트리 델타) · `wait_for_text` · `wait_idle`(폰 내부 이벤트 기반 대기). */
     val METHODS: Set<String> = setOf(
         "hello", "status", "tree", "screenshot",
         "tap", "tap_node", "type_text", "swipe", "key", "open_app", "stop",
         "session_start", "session_end", "session_status",
         "stream_start", "stream_stop", "stream_state",
+        "batch", "wait_for_text", "wait_idle",
     )
 
     object Errors {

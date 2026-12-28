@@ -27,11 +27,14 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.2.3 — 「C · 펄 글래스 오로라」 AGSL 적용: 터치 코어를 진주빛 광원 렌즈(Ø172px≈57dp) + 1.5px 콘익 오로라 림 + 2겹 리플(420ms)로 바꿨습니다 — Android 13+ AGSL RuntimeShader 1프로그램 3패스(블룸·플래시 / 진주 광원 오브 / 림·글린트·리플), 터치점 중심 232dp bounding 창에서만 그려 가볍게 유지 · Android 12 이하는 같은 셰이더에서 구운 스프라이트 폴백 · 유리판은 빛 테두리·이동 커서·배너만 담당(코어 창 실패 시 v0.2.1 포인터 자동 폴백)",
-    "v0.2.3 — open_app 직전 옛 화면 스크린샷 1장을 재사용한 좌→우 앱 전환 스윕 720ms: front(p)=20+1100·p^0.92 · ±13px 사인 경계 리본 · 옛 화면 +58px 패럴랙스 · 투명 굴절 유리광 밴드(물결 4줄·오로라 스트릭 5줄·진주 글린트 12점) · 보안 화면·스로틀 창은 밴드만(옛 화면 없음) · Android 12 이하는 밴드 스프라이트 폴백 · 새 명령·STOP·화면 꺼짐·잠금·세션 종료·오류에서 즉시 취소",
-    "타임라인 불변 — v0.2.1 TouchTracePolicy(고속 리드 80ms · 등장 90ms · 총 950ms · 페이드 650→950ms · 탭 플래시 240ms)와 v0.2.2 N-1~N-6 수정분 무변경 · 브리지·실행기 변화 없음 · 새 권한 없음(SYSTEM_ALERT_WINDOW 없음)",
-    "테스트 +18 — Kotlin 515(AuroraPearlPolicyTest 8 · ControllerV023RegressionTest 10) + 브리지 73 + 실행기 32 · lintDebug Error 0 · validators OK",
-    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 18 / 0.2.3",
+    "v0.2.5 — 고속·정밀 업데이트: batch 연속 실행 — 여러 단계(tap_node → wait_for_text → type_text → key enter …)를 1회 요청으로 폰 안에서 순차 실행하고 실패 지점과 직후 트리 델타만 돌려줍니다(최대 20단계 · 별칭 type_into · ime_enter · wait · 중첩 batch 금지)",
+    "v0.2.5 — 폰 내부 이벤트 기반 대기 wait_for_text · wait_idle: 외부 폴링 왕복 없이 폰 안에서 화면 글자를 기다리거나 화면이 조용해질 때까지(quiet_ms) 기다렸다가 결과를 돌려줍니다(시간 초과 4004 wait_timeout)",
+    "v0.2.5 — 정밀 node 타깃팅: tap_node 에 role(button·editable·checkbox·switch·text·image·tab·chip) · resourceId · contentDesc 필터 추가, EditText 오인 방지(기본 actionable 은 editable 배제 · role=editable 은 editable 만), type_text 는 resourceId·contentDesc 로 입력 칸을 지정하고 입력 직전 트리를 다시 확인합니다",
+    "v0.2.5 — 고속 저용량 캡처: screenshot 에 maxWidth(240~1440 · 예 540) · quality(30~90 · 예 60) 별칭 추가(기본 720px·70 불변 · 기존 max_w·q 호환)",
+    "v0.2.5 — 4005/recents 가드 개선: 최근 앱·홈 화면으로 바뀌었을 때 tree·screenshot 이 4005 hard_blocked 로 막히던 오판 수정 — 홈(런처) 표면은 관찰과 내비게이션 키(back·home·recents)만 허용, SystemUI 표면은 내비게이션 키 탈출만 허용, 금융·결제·인증 등 차단·하드 차단 패키지 차단은 그대로 유지",
+    "v0.2.5 — 고정 직통 CLI phone.py 추가(status · tree · shot --w 540 --q 60 · tap · type · batch · wait · 오류 코드 4005·4012 등 표시) · v0.2.4 PR-1~3 포함(전경 이탈 4012 · 대상 지정 입력 · BOOTSTRAP)",
+    "테스트 +30 — Kotlin 617(V025FastPolicyTest 13 · V025NavGuardPolicyTest 7 · ControllerV025RegressionTest 10) + 브리지 87 + 실행기 32 + CLI 20 · lintDebug Error 0 · versionCode 19 / 0.2.5",
+    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 19 / 0.2.5",
 ]
 
 

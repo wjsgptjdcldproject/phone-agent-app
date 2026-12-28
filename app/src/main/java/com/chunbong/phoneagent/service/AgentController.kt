@@ -74,6 +74,8 @@ import com.chunbong.phoneagent.core.V024GuardPolicy
 import com.chunbong.phoneagent.core.ForegroundGuard
 import com.chunbong.phoneagent.core.V024TargetPolicy
 import com.chunbong.phoneagent.core.V024TargetState
+import com.chunbong.phoneagent.core.V025FastPolicy
+import com.chunbong.phoneagent.core.V025NodePolicy
 import com.chunbong.phoneagent.core.BootstrapGate
 import com.chunbong.phoneagent.engine.ActionExecutor
 import com.chunbong.phoneagent.engine.NodeSnapshot
@@ -1045,11 +1047,17 @@ class AgentController(private val context: Context) {
         noteTargetObservation(tree, svc)
         val expectedRev = num(params, "expected_rev")?.toLong()
         val (vw, vh) = viewportOf(svc)
+        // v0.2.5 — 정밀 node 타깃팅: role · resourceId · contentDesc 필터(역할이 허용 목록 밖이면 -32602).
+        val roleParam = str(params, "role")
+        if (!V025NodePolicy.isValidRole(roleParam)) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "invalid_params")
+        val resourceIdParam = str(params, "resourceId") ?: str(params, "resource_id")
+        val contentDescParam = str(params, "contentDesc") ?: str(params, "content_desc")
+        val exactFlag = bool(params, "exact") ?: false
         val res = V024TargetPolicy.resolveTapNode(
             tree = tree,
             index = index,
             text = text,
-            desc = str(params, "desc"),
+            desc = str(params, "desc") ?: contentDescParam,
             exact = bool(params, "exact") ?: false,
             prefer = str(params, "prefer") ?: V024TargetPolicy.PREFER_ACTIONABLE,
             exclude = V024TargetPolicy.parseExclude(params),
@@ -1057,6 +1065,8 @@ class AgentController(private val context: Context) {
             currentRev = svc.currentRev(),
             viewportW = vw,
             viewportH = vh,
+            role = roleParam,
+            candidateFilter = V025NodePolicy.candidateFilter(roleParam, resourceIdParam, contentDescParam, exactFlag),
         )
         if (!res.ok) return semanticError(id, res.reason)
         val node = tree.nodes.getOrNull(res.index) ?: return semanticError(id, V024TargetPolicy.NODE_NOT_FOUND)
@@ -1075,6 +1085,7 @@ class AgentController(private val context: Context) {
             put("score", JsonPrimitive(res.score))
             put("candidates", JsonPrimitive(res.candidates))
             res.labelIndex?.let { put("label_index", JsonPrimitive(it)) }
+            V025NodePolicy.filterJson(roleParam, resourceIdParam, contentDescParam)?.let { put("node_filters", it) }
         }
         return Protocol.ok(id, merged)
     }
@@ -1098,6 +1109,9 @@ class AgentController(private val context: Context) {
         if (fieldRoleParam != null && fieldRoleParam !in V024TargetPolicy.FIELD_ROLES) {
             return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "invalid_params")
         }
+        // v0.2.5 — index·field_role 없이 resourceId · contentDesc 로 입력 칸을 지정한다.
+        val resourceIdParam = str(params, "resourceId") ?: str(params, "resource_id")
+        val contentDescParam = str(params, "contentDesc") ?: str(params, "content_desc")
         val submit = bool(params, "submit") == true
         val clear = bool(params, "clear") ?: false
         val fresh = bool(params, "fresh") ?: true
@@ -1110,6 +1124,14 @@ class AgentController(private val context: Context) {
         // 1) 대상 역할 · 노드 결정 — 입력 직전 최신 관찰에서 다시 해석한다.
         var role: String? = fieldRoleParam
         if (role == null && targetIdx != null) role = V024TargetPolicy.roleOfNode(tree, targetIdx, vw, vh)
+        // v0.2.5 — resourceId · contentDesc 로 편집 칸 찾기(유일해야 함 — 0개 node_not_found · 2개+ ambiguous_target).
+        if (fieldRoleParam == null && targetIdx == null && (resourceIdParam != null || contentDescParam != null)) {
+            when (val pick = V025NodePolicy.resolveEditableTarget(tree, resourceIdParam, contentDescParam, vw, vh)) {
+                is V025NodePolicy.EditablePick.Found -> targetIdx = pick.index
+                is V025NodePolicy.EditablePick.Ambiguous -> return semanticError(id, V024TargetPolicy.AMBIGUOUS_TARGET)
+                V025NodePolicy.EditablePick.NotFound -> return semanticError(id, V024TargetPolicy.NODE_NOT_FOUND)
+            }
+        }
         val isPriceRole = role == V024TargetPolicy.ROLE_MIN_PRICE || role == V024TargetPolicy.ROLE_MAX_PRICE
         if (role == V024TargetPolicy.ROLE_SEARCH_QUERY) {
             val fieldIdx = V024TargetPolicy.findSearchFieldIndex(tree) ?: return semanticError(id, V024TargetPolicy.SEARCH_FIELD_NOT_FOUND)
@@ -1192,6 +1214,17 @@ class AgentController(private val context: Context) {
         val focusIdx = focused[0].first
         if (focusIdx != stableIdx) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
         if (role != null && V024TargetPolicy.roleOfNode(sTree, focusIdx, vw, vh) != role) return semanticError(id, V024TargetPolicy.FOCUS_MISMATCH)
+
+        // v0.2.5 — 입력 직전 트리 재확인: 한 번 더 최신으로 읽어 포커스 칸이 안정화 때 고른 칸과 같은지 본다(클래스·id·경계·텍스트·포커스).
+        val confirmTree = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(confirmTree, svc)
+        val confirmFocused = V024TargetPolicy.focusedEditables(confirmTree, vw, vh)
+        if (confirmFocused.size != 1) {
+            return semanticError(id, if (confirmFocused.isEmpty()) V024TargetPolicy.NO_FOCUSED_EDITABLE else V024TargetPolicy.EDITABLE_AMBIGUOUS)
+        }
+        if (confirmFocused[0].first != stableIdx || !V025NodePolicy.sameInputTarget(sNode, confirmFocused[0].second)) {
+            return semanticError(id, V024TargetPolicy.TARGET_CHANGED)
+        }
 
         // 5) 입력 전 값 스냅샷 — 다른 칸 보존 확인용(원문은 응답에 싣지 않는다).
         val beforeValues = V024TargetPolicy.fieldValues(sTree, vw, vh)
@@ -1306,6 +1339,236 @@ class AgentController(private val context: Context) {
         val client = wss ?: return
         if (client.state != ReverseWssClient.LinkState.AUTHENTICATED) return
         client.send(frame, client.currentEpoch)
+    }
+
+    // ------------------------------------------------------------ v0.2.5 고속·정밀 (batch · wait_for_text · wait_idle)
+    /**
+     * v0.2.5 — `batch`: 여러 단계를 1회 요청으로 폰 안에서 순차 실행한다.
+     *  · 단계는 기존 `dispatchCommand` 경로 그대로(가드 · 상태기계 · 후검증 유지) — 단계마다 전경/이탈 재검사.
+     *  · 실패 지점(`failed_step` · `failed_step_id` · `failed_error`)과 직후 트리 델타(`delta` — 색인 기준 · 마스킹 · 상한 40)만 돌려준다.
+     *  · 중접 batch · 세션·스트림·중지 명령은 단계로 넣을 수 없다(-32602 · `nested_batch` / `invalid_step`).
+     *  · 단계 응답의 전체 트리(`nodes`) · 스크린샷 base64(`data`)는 싣지 않는다(프레임 보호 — 델타로 갈음).
+     */
+    private suspend fun handleBatch(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, epoch: Long, t0: Long,
+    ): RpcResponse {
+        foregroundAbortResponse(id, svc, "batch")?.let { return it }
+        if (bootstrapGate.isBootstrapping()) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, BootstrapGate.CODE_BOOTSTRAP_VIOLATION)
+        val parsed = V025FastPolicy.parseBatch(params)
+        if (parsed is V025FastPolicy.BatchParse.Invalid) {
+            return Protocol.error(id, V025FastPolicy.errorCode(parsed.message), parsed.message)
+        }
+        val plan = parsed as V025FastPolicy.BatchParse.Valid
+        val beforeTree = svc.peekSemanticTree()
+        val deadline = SystemClock.uptimeMillis() + plan.timeoutMs
+        val stepResults = ArrayList<JsonObject>(plan.steps.size)
+        var executed = 0
+        var failedIndex: Int? = null
+        var failedStepId: String? = null
+        var failedMethod: String? = null
+        var failedCode: Int? = null
+        var failedMessage: String? = null
+        var failedData: JsonObject? = null
+        var allVerified = true
+
+        for (step in plan.steps) {
+            val stepId = "$id#${step.index}"
+            if (SystemClock.uptimeMillis() > deadline) {
+                failedIndex = step.index; failedStepId = step.id; failedMethod = step.method
+                failedCode = Protocol.Errors.NOT_ALLOWED; failedMessage = V025FastPolicy.BATCH_TIMEOUT
+                break
+            }
+            // 단계 직전 전경·이탈 재검사 — 이탈이면 epoch 취소 응답(FOREGROUND_ESCAPED)을 그대로 돌려준다(뒤 단계 0).
+            foregroundAbortResponse(stepId, svc, "batch_step_${step.index}_${step.method}")?.let { return it }
+            if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+            if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+
+            val stepReq = RpcRequest(id = stepId, method = step.method, params = step.params)
+            val resp = dispatchCommand(stepReq, svc, confirmed = false, epoch = epoch)
+            executed++
+            val rt0 = resp.result
+            val err = resp.error
+            val pendingConfirm = rt0 != null && bool(rt0, "pending") == true
+            val ok = err == null && rt0 != null && bool(rt0, "ok") == true && !pendingConfirm
+            val verified = ok && bool(rt0, "verified") == true
+            if (!verified) allVerified = false
+
+            val summary = buildJsonObject {
+                put("i", JsonPrimitive(step.index))
+                step.id?.let { put("id", JsonPrimitive(it)) }
+                put("method", JsonPrimitive(step.method))
+                put("ok", JsonPrimitive(ok))
+                put("verified", JsonPrimitive(verified))
+                if (rt0 != null) {
+                    str(rt0, "evidence")?.let { put("evidence", JsonPrimitive(it)) }
+                    str(rt0, "error")?.let { put("error", JsonPrimitive(it)) }
+                    num(rt0, "elapsed_ms")?.let { put("elapsed_ms", JsonPrimitive(it.toLong())) }
+                    num(rt0, "rev")?.let { put("rev", JsonPrimitive(it.toLong())) }
+                    num(rt0, "selected_index")?.let { put("selected_index", JsonPrimitive(it.toInt())) }
+                    str(rt0, "matched_by")?.let { put("matched_by", JsonPrimitive(it)) }
+                    num(rt0, "count")?.let { put("count", JsonPrimitive(it.toInt())) }
+                    if (pendingConfirm) put("pending_confirm", JsonPrimitive(true))
+                }
+                if (err != null) {
+                    put("code", JsonPrimitive(err.code))
+                    put("message", JsonPrimitive(err.message))
+                }
+            }
+            stepResults.add(summary)
+
+            if (!ok) {
+                failedIndex = step.index
+                failedStepId = step.id
+                failedMethod = step.method
+                if (pendingConfirm) {
+                    failedCode = Protocol.Errors.CONFIRM_ACTIVE
+                    failedMessage = V025FastPolicy.CONFIRM_REQUIRED
+                } else if (err != null) {
+                    failedCode = err.code; failedMessage = err.message; failedData = err.data
+                } else {
+                    failedCode = Protocol.Errors.NOT_ALLOWED
+                    failedMessage = str(rt0, "error")?.takeIf { it.isNotBlank() } ?: "step_failed"
+                }
+                if (!step.continuesOnError) break
+            }
+            // 동작 중 전경 이탈이 기록됐으면(창 이벤트) 남은 단계 0 · FOREGROUND_ESCAPED.
+            foregroundGuard.escape?.let { esc ->
+                return Protocol.foregroundEscaped(id, esc.expected, esc.actual, "batch_after_${step.index}_${step.method}", epochInvalidated = true)
+            }
+            // CONFIRM 대기로 들어갔으면 사람 승인 없이는 다음 단계를 이어 가지 않는다.
+            if (pendingConfirm || state == AgentState.CONFIRM) break
+        }
+
+        val afterTree = svc.readSemanticTree(fresh = true)
+        noteTargetObservation(afterTree, svc)
+        val deltaJson = if (plan.delta) V025FastPolicy.treeDelta(beforeTree, afterTree) else null
+        val now = SystemClock.uptimeMillis()
+        val okAll = failedIndex == null
+        val result = buildJsonObject {
+            put("ok", JsonPrimitive(okAll))
+            put("verified", JsonPrimitive(okAll && allVerified))
+            put("evidence", JsonPrimitive("batch"))
+            put("total", JsonPrimitive(plan.steps.size))
+            put("executed", JsonPrimitive(executed))
+            put("failed_step", failedIndex?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("failed_step_id", failedStepId?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("failed_method", failedMethod?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("failed_code", failedCode?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("failed_error", failedMessage?.let { JsonPrimitive(it) } ?: JsonNull)
+            if (failedData != null) put("failed_data", failedData)
+            put("steps", JsonArray(stepResults))
+            deltaJson?.let { put("delta", it) }
+            put("rev", JsonPrimitive(svc.currentRev()))
+            put("elapsed_ms", JsonPrimitive(now - t0))
+            put("mode", JsonPrimitive(fastModeTag(currentTiming())))
+            put("timings", timingsJson(t0))
+        }
+        return Protocol.ok(id, result)
+    }
+
+    /**
+     * v0.2.5 — `wait_for_text`: 폰 내부에서 이벤트 기반으로 대기한다(외부 폴링 왕복 0).
+     *  · params: `text`(필수 · `for_text` 별칭) · `exact?` · `package?`(전경 패키지 한정) · `timeout_ms?`(기본 3000 · 50..30000)
+     *  · UI 이벤트가 오면 즉시 깨어 새 트리를 읽어 매칭(`V025FastPolicy.findTextMatch` — 비밀번호 필드 제외 · 정확→부분) ·
+     *    이벤트가 없어도 250ms 조각마다 재확인 · 시간 초과 → `4004 wait_timeout` · 전경 이탈 → FOREGROUND_ESCAPED.
+     */
+    private suspend fun handleWaitForText(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, epoch: Long, t0: Long,
+    ): RpcResponse {
+        foregroundAbortResponse(id, svc, "wait_for_text")?.let { return it }
+        if (bootstrapGate.isBootstrapping()) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, BootstrapGate.CODE_BOOTSTRAP_WAIT)
+        val query = (str(params, "text") ?: str(params, "for_text"))?.trim().orEmpty()
+        if (query.isEmpty()) return Protocol.error(id, Protocol.Errors.INVALID_PARAMS, "missing_text")
+        val exact = bool(params, "exact") ?: false
+        val pkgFilter = str(params, "package")?.takeIf { it.isNotBlank() }
+        val timeoutMs = V025FastPolicy.clampWaitTimeout(num(params, "timeout_ms")?.toLong())
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        val (vw, vh) = viewportOf(svc)
+        var reads = 0
+        while (true) {
+            foregroundAbortResponse(id, svc, "wait_for_text")?.let { return it }
+            if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+            if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+            val seq = svc.eventSeq()
+            val tree = svc.readSemanticTree(fresh = true)
+            reads++
+            noteTargetObservation(tree, svc)
+            val fg = svc.foregroundPackage?.takeIf { it.isNotBlank() } ?: tree.rootPackage.orEmpty()
+            if (pkgFilter == null || fg == pkgFilter) {
+                val hit = V025FastPolicy.findTextMatch(tree, query, exact, vw, vh)
+                if (hit != null) {
+                    val now = SystemClock.uptimeMillis()
+                    return Protocol.ok(id, buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("verified", JsonPrimitive(true))
+                        put("evidence", JsonPrimitive(V025FastPolicy.WAIT_FOR_TEXT_DEFAULT_EVIDENCE))
+                        put("matched", JsonPrimitive(true))
+                        put("matched_by", JsonPrimitive(hit.matchedBy))
+                        put("index", JsonPrimitive(hit.index))
+                        put("node", V025FastPolicy.nodeSummaryJson(hit.index, hit.node))
+                        put("package", JsonPrimitive(fg))
+                        put("reads", JsonPrimitive(reads))
+                        put("rev", JsonPrimitive(svc.currentRev()))
+                        put("elapsed_ms", JsonPrimitive(now - t0))
+                    })
+                }
+            }
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, V025FastPolicy.WAIT_TIMEOUT)
+            // 이벤트가 오면 즉시 깨고, 없으면 250ms 조각 뒤 다시 확인한다.
+            svc.awaitUiEvent(seq, minOf(remaining, V025FastPolicy.WAIT_SLICE_MS))
+        }
+    }
+
+    /**
+     * v0.2.5 — `wait_idle`: 폰 내부에서 이벤트 기반으로 화면이 조용해질 때까지 기다린다(외부 폴링 0).
+     *  · params: `quiet_ms?`(기본 400 · 50..5000) · `timeout_ms?`(기본 5000 · 50..30000)
+     *  · quiet_ms 동안 UI 이벤트가 없고 트리 다이제스트가 직전과 같으면 `idle:true` 로 반환 · 시간 초과 → `4004 wait_timeout`.
+     */
+    private suspend fun handleWaitIdle(
+        id: String, svc: AgentAccessibilityService, params: JsonObject?, epoch: Long, t0: Long,
+    ): RpcResponse {
+        foregroundAbortResponse(id, svc, "wait_idle")?.let { return it }
+        if (bootstrapGate.isBootstrapping()) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, BootstrapGate.CODE_BOOTSTRAP_WAIT)
+        val quietMs = V025FastPolicy.clampQuietMs(num(params, "quiet_ms")?.toLong())
+        val timeoutMs = V025FastPolicy.clampWaitTimeout(num(params, "timeout_ms")?.toLong())
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        val initialTree = svc.readSemanticTree(fresh = true)
+        var reads = 1
+        noteTargetObservation(initialTree, svc)
+        var lastDigest = PostVerifyPolicy.digestOf(initialTree.nodes)
+        var changedDuring = false
+        while (true) {
+            foregroundAbortResponse(id, svc, "wait_idle")?.let { return it }
+            if (isKeyguardLocked()) return Protocol.error(id, Protocol.Errors.LOCKED, StopReason.LOCKED.key)
+            if (!isInteractive()) return Protocol.error(id, Protocol.Errors.SCREEN_OFF, StopReason.SCREEN_OFF.key)
+            val seq = svc.eventSeq()
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, V025FastPolicy.WAIT_TIMEOUT)
+            val gotEvent = svc.awaitUiEvent(seq, minOf(quietMs, remaining))
+            if (gotEvent) continue // 이벤트 도착 — 조용한 창을 다시 잰다
+            // quiet_ms 동안 이벤트 없음 — 트리 다이제스트로 한 번 더 확인한다.
+            val tree = svc.readSemanticTree(fresh = true)
+            reads++
+            noteTargetObservation(tree, svc)
+            val digest = PostVerifyPolicy.digestOf(tree.nodes)
+            if (digest == lastDigest) {
+                val doneAt = SystemClock.uptimeMillis()
+                return Protocol.ok(id, buildJsonObject {
+                    put("ok", JsonPrimitive(true))
+                    put("verified", JsonPrimitive(true))
+                    put("evidence", JsonPrimitive(V025FastPolicy.WAIT_IDLE_DEFAULT_EVIDENCE))
+                    put("idle", JsonPrimitive(true))
+                    put("quiet_ms", JsonPrimitive(quietMs))
+                    put("reads", JsonPrimitive(reads))
+                    put("changed", JsonPrimitive(changedDuring))
+                    put("rev", JsonPrimitive(svc.currentRev()))
+                    put("elapsed_ms", JsonPrimitive(doneAt - t0))
+                })
+            }
+            lastDigest = digest
+            changedDuring = true
+        }
     }
 
     private fun isTablet(g: ScreenGeometry): Boolean = g.screenW.toFloat() / g.density >= 600f
@@ -2365,6 +2628,11 @@ class AgentController(private val context: Context) {
                 Protocol.ok(id, streamJson(svc, "stream_stop"))
             }
 
+            // v0.2.5 — 고속·정밀: 연속 실행(batch) · 폰 내부 이벤트 기반 대기(wait_for_text · wait_idle).
+            "batch" -> handleBatch(id, svc, params, epoch, t0)
+            "wait_for_text" -> handleWaitForText(id, svc, params, epoch, t0)
+            "wait_idle" -> handleWaitIdle(id, svc, params, epoch, t0)
+
             "tree" -> handleTree(id, svc, params, t0)
 
             "screenshot" -> handleScreenshot(id, svc, params, t0)
@@ -2508,8 +2776,10 @@ class AgentController(private val context: Context) {
         val settings = settingsStore.get()
         if (!settings.oneShotScreenshotAllowed) return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, "screenshot_disabled")
         val ifNoneMatch = str(params, "if_none_match")
-        val maxW = num(params, "max_w")?.toInt()?.coerceIn(240, 1440) ?: Guardrails.SCREENSHOT_MAX_WIDTH_PX
-        val quality = num(params, "q")?.toInt()?.coerceIn(30, 90) ?: 70
+        // v0.2.5 — 고속 저용량 캡처 옵션: `maxWidth` · `quality` 별칭(기존 `max_w` · `q` 와 호환 · 기본값 720px · 70 불변).
+        val shotOpts = V025FastPolicy.shotOptions(params)
+        val maxW = shotOpts.maxWidth
+        val quality = shotOpts.quality
         val crop = (params?.get("crop") as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() }
             ?.takeIf { it.size == 4 }?.toIntArray()
@@ -2606,6 +2876,8 @@ class AgentController(private val context: Context) {
             put("data", JsonPrimitive(b64))
             put("rev", JsonPrimitive(svc.currentRev()))
             put("frame_hash", JsonPrimitive(FrameHashPolicy.hexOf(frameHash)))
+            put("max_width", JsonPrimitive(maxW))
+            put("quality", JsonPrimitive(quality))
             if (scan.matched && plan != null) put("keyword_guard", scan.toGuardJson("screenshot", plan.maskedRegions, plan.invisible, tier = "L1"))
             for ((k, v) in shotMeta) put(k, v)
             put("timings", timingsJson(t0))
@@ -2729,7 +3001,9 @@ class AgentController(private val context: Context) {
             tapX = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.x else null,
             tapY = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.y else null,
             // v0.1.13 — back·home 만 탈출 화이트리스트(키워드 일치 화면에서도 허용 — [SafeNavigationPolicy]).
+            // v0.2.5 — 내비게이션 키(back·home·recents)는 런처·SystemUI 표면 예외([V025NavGuardPolicy]) 판정에도 쓰인다.
             escapeKey = SafeNavigationPolicy.isEscapeKind(prepared.kind),
+            navigationKey = SafeNavigationPolicy.isNavigationKind(prepared.kind),
         )
         val decision = guard().decide(guardCtx)
         if (decision is GuardDecision.Denied) {
@@ -2854,6 +3128,7 @@ class AgentController(private val context: Context) {
                     tapY = if (prepared.kind == ActionKind.TAP || prepared.kind == ActionKind.LONG_PRESS) prepared.y else null,
                     tree = treeNow,
                     escapeKey = SafeNavigationPolicy.isEscapeKind(prepared.kind),
+                    navigationKey = SafeNavigationPolicy.isNavigationKind(prepared.kind),
                 )
                 when (val recheckDecision = guard().decide(ctx)) {
                     is GuardDecision.Denied -> return@run recheckDecision.reason
@@ -3142,6 +3417,7 @@ class AgentController(private val context: Context) {
         tapY: Int? = null,
         tree: TreeSnapshot? = null,
         escapeKey: Boolean = false,
+        navigationKey: Boolean = false,
     ): GuardContext {
         // v0.2.0 — 창 캐시 + 의미 스냅샷 공유(같은 명령 안의 중복 재읽기 제거).
         svc.refreshWindowsCached()
@@ -3173,6 +3449,7 @@ class AgentController(private val context: Context) {
             passwordField = tr?.hasPasswordField() ?: false,
             keywordNodes = tr?.keywordNodes() ?: emptyList(),
             escapeKey = escapeKey,
+            navigationKey = navigationKey,
             tapTarget = tapSignal,
             focusedField = focusedSignal,
         )

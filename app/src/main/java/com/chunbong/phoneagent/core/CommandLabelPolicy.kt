@@ -44,6 +44,10 @@ object CommandLabelPolicy {
         "stream_start" -> "화면 변화 감시 시작"
         "stream_stop" -> "화면 변화 감시 중지"
         "stream_state" -> "화면 변화 감시 상태"
+        // v0.2.5 — 고속·정밀 명령 한 줄
+        "batch" -> "연속 동작 실행 중"
+        "wait_for_text" -> "화면 글자 기다리는 중"
+        "wait_idle" -> "화면 안정 기다리는 중"
         else -> null
     }
 

@@ -10,8 +10,8 @@ package com.chunbong.phoneagent.core
  * (참고: `long_press` 는 v1 METHOD(`Protocol.METHODS`)가 아니라 이 컨트롤러의 분기에 도달하지 않는다 — docs/PROTOCOL.md §4)
  */
 object ObservationActivity {
-    /** 활동으로 집계하는 관찰 조회 메서드. */
-    val METHODS: Set<String> = setOf("tree", "screenshot", "status")
+    /** 활동으로 집계하는 관찰 조회 메서드. v0.2.5 — 폰 내부 대기(wait_for_text · wait_idle)도 관찰 활동. */
+    val METHODS: Set<String> = setOf("tree", "screenshot", "status", "wait_for_text", "wait_idle")
 
     fun countsAsActivity(method: String): Boolean = method in METHODS
 }

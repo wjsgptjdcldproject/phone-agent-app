@@ -319,12 +319,13 @@ class ForegroundGuard {
         V024GuardPolicy.webviewWriteVerdict(nodes, approvedDocGeneration)
 
     companion object {
-        /** 세션 UI 명령(관찰 포함) — 이탈 확정 뒤 0개. */
+        /** 세션 UI 명령(관찰 포함) — 이탈 확정 뒤 0개. v0.2.5 — batch·wait_for_text·wait_idle 포함. */
         val UI_COMMAND_METHODS: Set<String> = setOf(
             "tree", "screenshot", "tap", "tap_node", "long_press", "type_text", "swipe", "key", "open_app", "stream_start",
+            "batch", "wait_for_text", "wait_idle",
         )
 
-        /** 쓰기 명령(X17 웹뷰 문서 세대 검사 대상). */
-        val WRITE_METHODS: Set<String> = setOf("tap", "tap_node", "long_press", "type_text", "swipe", "key")
+        /** 쓰기 명령(X17 웹뷰 문서 세대 검사 대상). v0.2.5 — batch(내부 단계 포함) 포함. */
+        val WRITE_METHODS: Set<String> = setOf("tap", "tap_node", "long_press", "type_text", "swipe", "key", "batch")
     }
 }
