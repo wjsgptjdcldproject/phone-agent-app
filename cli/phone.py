@@ -24,7 +24,14 @@
   phone.py batch --file steps.json
   phone.py batch --tap "노트북" --wait-text "검색 결과" --type "노트북" --enter   # 단축형
 
+터널 직결 모드 (Cloudflare Access 서비스 토큰):
+  PHONE_AGENT_BRIDGE_URL=https://phone-gate.trendpicklog.com
+  PHONE_AGENT_ACCESS_ID=<서비스 토큰 Client Id> · PHONE_AGENT_ACCESS_SECRET=<서비스 토큰 Client Secret>
+  → 로컬 토큰 없이 CF-Access-Client-Id / CF-Access-Client-Secret 헤더로 게이트(터널)에 붙는다.
+  (원격 https URL 인데 서비스 토큰이 없으면 안내 오류로 멈춘다 · 로컬 127.0.0.1 모드는 그대로)
+
 공통 옵션: --json (원문 JSON) · --url URL · --token-file PATH · --wait-seconds S · --quiet
+          · --access-id ID · --access-secret-file PATH (터널 모드 수동 지정)
 """
 from __future__ import annotations
 
@@ -45,6 +52,10 @@ DEFAULT_URL = "http://127.0.0.1:18765"
 TOKEN_ENV = "PHONE_AGENT_LOCAL_TOKEN"
 TOKEN_FILE_ENV = "PHONE_AGENT_LOCAL_TOKEN_FILE"
 URL_ENV = "PHONE_AGENT_BRIDGE_URL"
+ACCESS_ID_ENV = "PHONE_AGENT_ACCESS_ID"
+ACCESS_SECRET_ENV = "PHONE_AGENT_ACCESS_SECRET"
+CLI_VERSION = "0.2.5"
+USER_AGENT = "phone-agent-cli/" + CLI_VERSION   # Cloudflare 가 Python-urllib 기본 UA 를 1010 으로 막아 전용 UA 를 보낸다
 MAX_WAIT_SECONDS = 30.0
 
 # 숫자 오류 코드 → (이름, 한 줄 설명)
@@ -72,11 +83,14 @@ ERROR_HINTS: Dict[int, Tuple[str, str]] = {
 }
 
 HTTP_HINTS: Dict[int, str] = {
-    400: "요청 형식 오류(브리지)",
-    403: "로컬 토큰 불일치 또는 비루프백/터널 헤더 — 토큰 파일 확인",
+    400: "요청 형식 오류(브리지/게이트)",
+    401: "Access JWT 검증 실패 — 서비스 토큰(CF-Access-Client-Id/Secret) 확인",
+    403: "로컬 토큰 불일치(또는 터널 헤더 거부) · 원격 게이트면 서비스 토큰/허용 경로 확인",
     404: "브리지에 없는 경로",
     409: "같은 id 로 이미 대기 중(duplicate_id)",
-    502: "폰 전송 실패(send_failed)",
+    413: "본문이 1MiB 상한 초과(게이트)",
+    429: "요청 제한(레이트리밋/동시 요청) — 잠시 후 재시도",
+    502: "폰 전송 실패(send_failed) 또는 게이트→브리지 불통",
     503: "폰 미연결(phone_not_connected) — 폰 앱 ON·Tailscale 확인",
     504: "응답 대기 초과(result_unknown) — 결과 불명 · 자동 재전송 안 함",
 }
@@ -168,20 +182,60 @@ def bridge_url(url_arg: Optional[str] = None) -> str:
     return url
 
 
-class Bridge:
-    """브리지 로컬 HTTP API 클라이언트 — 프록시 없음 · 루프백 전용."""
+def is_loopback_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
 
-    def __init__(self, base_url: str, token: str, timeout: float = 40.0):
+
+def find_access(access_id_arg: Optional[str] = None, secret_file: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    """Cloudflare Access 서비스 토큰(터널 직결 모드). 없으면 None."""
+    aid = (access_id_arg or os.environ.get("PHONE_AGENT_ACCESS_ID") or "").strip()
+    if secret_file:
+        p = Path(secret_file)
+        if not p.exists():
+            raise CliError("Access 서비스 토큰 Secret 파일이 없습니다: %s" % p, exit_code=2)
+        sec = p.read_text(encoding="utf-8").strip()
+    else:
+        sec = (os.environ.get("PHONE_AGENT_ACCESS_SECRET") or "").strip()
+    if not aid and not sec:
+        return None
+    if not aid or not sec:
+        raise CliError(
+            "Cloudflare Access 서비스 토큰이 한쪽만 있습니다 — PHONE_AGENT_ACCESS_ID 와 PHONE_AGENT_ACCESS_SECRET 둘 다 필요합니다"
+            " (격리된 vault 시크릿이면 env 로 읽히지 않는지 확인).",
+            exit_code=2,
+        )
+    return aid, sec
+
+
+class Bridge:
+    """브리지 HTTP API 클라이언트 — 프록시 없음.
+
+    로컬 모드: X-Phone-Agent-Token(로컬 토큰) 으로 127.0.0.1:18765 에 직접.
+    터널 모드: CF-Access-Client-Id/Secret 헤더로 https 게이트(Cloudflare Access)에 직결 — 로컬 토큰은 보내지 않는다.
+    """
+
+    def __init__(self, base_url: str, token: Optional[str], timeout: float = 40.0,
+                 access: Optional[Tuple[str, str]] = None):
         self.base_url = base_url
         self.token = token
+        self.access = access
         self.timeout = timeout
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _auth_headers(self) -> Dict[str, str]:
+        h: Dict[str, str] = {"Content-Type": "application/json; charset=utf-8", "User-Agent": USER_AGENT}
+        if self.access:
+            h["CF-Access-Client-Id"] = self.access[0]
+            h["CF-Access-Client-Secret"] = self.access[1]
+        else:
+            h["X-Phone-Agent-Token"] = self.token or ""
+        return h
 
     def _request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Tuple[int, Any, str]:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
-            self.base_url + path, data=data, method=method,
-            headers={"X-Phone-Agent-Token": self.token, "Content-Type": "application/json; charset=utf-8"},
+            self.base_url + path, data=data, method=method, headers=self._auth_headers(),
         )
         try:
             with self._opener.open(req, timeout=timeout or self.timeout) as resp:
@@ -191,7 +245,8 @@ class Bridge:
             raw = e.read().decode("utf-8", "replace")
             return e.code, _try_json(raw), raw
         except Exception as e:  # 연결 실패
-            raise CliError("브리지에 연결할 수 없습니다 (%s): %s\n  · 호스트 PC 브리지(18765) 실행·방화벽·PHONE_AGENT_BRIDGE_URL 확인" % (self.base_url, e), exit_code=3)
+            hint = "PHONE_AGENT_BRIDGE_URL/게이트(터널) 상태 확인" if self.access else "호스트 PC 브리지(18765) 실행·방화벽·PHONE_AGENT_BRIDGE_URL 확인"
+            raise CliError("브리지에 연결할 수 없습니다 (%s): %s\n  · %s" % (self.base_url, e, hint), exit_code=3)
 
     def get(self, path: str) -> Tuple[int, Any, str]:
         return self._request("GET", path)
@@ -609,6 +664,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--token-file", default=None, help="로컬 토큰 파일 경로")
     common.add_argument("--wait-seconds", type=float, default=None, help="브리지 응답 대기(최대 30초)")
     common.add_argument("--quiet", action="store_true", help="사용 안 함(호환)")
+    common.add_argument("--access-id", dest="access_id", default=None, help="Cloudflare Access 서비스 토큰 Client Id (env PHONE_AGENT_ACCESS_ID)")
+    common.add_argument("--access-secret-file", dest="access_secret_file", default=None, help="서비스 토큰 Client Secret 파일 경로 (기본 env PHONE_AGENT_ACCESS_SECRET)")
 
     ap = argparse.ArgumentParser(prog="phone.py", description="폰-에이전트-앱 고정 직통 CLI (브리지 18765)", parents=[common])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -685,11 +742,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = build_parser()
     ns = ap.parse_args(argv)
     try:
-        token = find_token(ns.token, ns.token_file)
         url = bridge_url(ns.url)
+        remote = not is_loopback_url(url)
+        access = find_access(ns.access_id, ns.access_secret_file)
+        if remote:
+            if not access:
+                raise CliError(
+                    "원격 브리지 URL(%s)에는 Cloudflare Access 서비스 토큰이 필요합니다 —"
+                    " env PHONE_AGENT_ACCESS_ID / PHONE_AGENT_ACCESS_SECRET (또는 --access-id/--access-secret-file)" % url,
+                    exit_code=2,
+                )
+            token = None
+        else:
+            access = None       # 로컬 루프백은 항상 로컬 토큰 모드 (기존 동작 그대로)
+            token = find_token(ns.token, ns.token_file)
         if ns.wait_seconds is not None and ns.wait_seconds > MAX_WAIT_SECONDS:
             ns.wait_seconds = MAX_WAIT_SECONDS
-        cli = Bridge(url, token, timeout=(ns.wait_seconds or 30.0) + 8.0)
+        cli = Bridge(url, token, timeout=(ns.wait_seconds or 30.0) + 8.0, access=access)
         return ns.func(cli, ns)
     except CliError as e:
         if getattr(ns, "json", False):

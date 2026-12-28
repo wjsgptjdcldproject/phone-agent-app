@@ -39,6 +39,8 @@ class FakeBridge:
                 fake.requests.append({
                     "http": http_method, "path": self.path, "token": self.headers.get("X-Phone-Agent-Token"),
                     "body": body, "content_type": self.headers.get("Content-Type"),
+                    "cf_id": self.headers.get("CF-Access-Client-Id"),
+                    "cf_secret": self.headers.get("CF-Access-Client-Secret"),
                 })
                 key = self.path
                 status, resp = fake.responses.get(key, (404, {"error": "not_found"}))
@@ -90,7 +92,7 @@ class PhoneCliTest(unittest.TestCase):
         self.token_file = Path(self.tmp.name) / "local_token"
         self.token_file.write_text(self.fb.token, encoding="utf-8")
         self.env = os.environ.copy()
-        for k in (phone.TOKEN_ENV, phone.TOKEN_FILE_ENV, phone.URL_ENV):
+        for k in (phone.TOKEN_ENV, phone.TOKEN_FILE_ENV, phone.URL_ENV, phone.ACCESS_ID_ENV, phone.ACCESS_SECRET_ENV):
             self.env.pop(k, None)
         self.env[phone.TOKEN_FILE_ENV] = str(self.token_file)
         self.env[phone.URL_ENV] = self.fb.url()
@@ -363,6 +365,81 @@ class PhoneCliTest(unittest.TestCase):
         rc, out, err = self.run_cli(["status"])
         self.assertEqual(3, rc)
         self.assertIn("연결할 수 없습니다", err)
+
+    # ── 터널(Cloudflare Access 서비스 토큰) 모드 ──────────────────────
+    def test_tunnel_mode_uses_access_headers_without_local_token(self):
+        # 0.0.0.0 은 루프백 판정 밖 → 원격 URL 경로 (테스트 서버는 127.0.0.1 바인딩으로 그대로 닿는다)
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        os.environ.pop(phone.TOKEN_FILE_ENV, None)
+        os.environ.pop(phone.TOKEN_ENV, None)
+        os.environ[phone.ACCESS_ID_ENV] = "id-123.access"
+        os.environ[phone.ACCESS_SECRET_ENV] = "sec-456"
+        self.fb.responses["/status"] = (200, {"ok": True, "connected": False})
+        rc, out, err = self.run_cli(["status"])
+        self.assertEqual(0, rc, err)
+        req = self.fb.requests[-1]
+        self.assertEqual("id-123.access", req["cf_id"])
+        self.assertEqual("sec-456", req["cf_secret"])
+        self.assertIsNone(req["token"])
+
+    def test_tunnel_mode_command_path_works(self):
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        os.environ.pop(phone.TOKEN_FILE_ENV, None)
+        os.environ[phone.ACCESS_ID_ENV] = "id-123.access"
+        os.environ[phone.ACCESS_SECRET_ENV] = "sec-456"
+        self.fb.responses["/command"] = (200, rpc_ok("x", {"ok": True, "matched": "정확", "index": 2, "evidence": "text"}))
+        rc, out, err = self.run_cli(["tap", "--text", "검색"])
+        self.assertEqual(0, rc, err)
+        req = self.fb.requests[-1]
+        self.assertEqual("id-123.access", req["cf_id"])
+        self.assertEqual("tap_node", req["body"]["method"])
+
+    def test_tunnel_mode_missing_access_exits_2(self):
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        rc, out, err = self.run_cli(["status"])
+        self.assertEqual(2, rc)
+        self.assertIn("서비스 토큰", err)
+        self.assertEqual(0, len(self.fb.requests))
+
+    def test_tunnel_mode_half_access_exits_2(self):
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        os.environ[phone.ACCESS_ID_ENV] = "only-id"
+        rc, out, err = self.run_cli(["status"])
+        self.assertEqual(2, rc)
+        self.assertIn("한쪽만", err)
+
+    def test_tunnel_mode_access_secret_file(self):
+        sec_file = Path(self.tmp.name) / "access_secret"
+        sec_file.write_text("file-secret\n", encoding="utf-8")
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        self.fb.responses["/status"] = (200, {"ok": True})
+        rc, out, err = self.run_cli(["status", "--access-id", "file-id", "--access-secret-file", str(sec_file)])
+        self.assertEqual(0, rc, err)
+        req = self.fb.requests[-1]
+        self.assertEqual("file-id", req["cf_id"])
+        self.assertEqual("file-secret", req["cf_secret"])
+        self.assertIsNone(req["token"])
+
+    def test_local_mode_ignores_access_env(self):
+        # 로컬 루프백 URL 이면 서비스 토큰 env 가 있어도 기존 로컬 토큰 모드 그대로
+        os.environ[phone.ACCESS_ID_ENV] = "id-123.access"
+        os.environ[phone.ACCESS_SECRET_ENV] = "sec-456"
+        self.fb.responses["/status"] = (200, {"ok": True, "connected": True})
+        rc, out, err = self.run_cli(["status"])
+        self.assertEqual(0, rc, err)
+        req = self.fb.requests[-1]
+        self.assertEqual(self.fb.token, req["token"])
+        self.assertIsNone(req["cf_id"])
+
+    def test_tunnel_mode_401_shows_access_hint(self):
+        os.environ[phone.URL_ENV] = "http://0.0.0.0:%d" % self.fb.port
+        os.environ.pop(phone.TOKEN_FILE_ENV, None)
+        os.environ[phone.ACCESS_ID_ENV] = "id-123.access"
+        os.environ[phone.ACCESS_SECRET_ENV] = "bad"
+        self.fb.responses["/status"] = (401, {"error": "bad_signature", "message": "JWT 서명 불일치"})
+        rc, out, err = self.run_cli(["status"])
+        self.assertEqual(3, rc)
+        self.assertIn("Access", err)
 
 
 if __name__ == "__main__":
