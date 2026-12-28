@@ -10,6 +10,13 @@
 
 사용 예:
   phone.py status
+  phone.py session --start --label "인스타 계정 점검" --package com.instagram.android   # 작업 세션 시작(한 줄)
+  phone.py session --start --label "당근 탐색" --package com.towneers.www --fast --idle-ms 90000
+  phone.py session --status          # 세션 스냅샷 (별칭: status --session)
+  phone.py session --end             # 세션 종료(아일랜드 내림)
+  phone.py open com.instagram.android  # 앱 열기 (open_app)
+  phone.py key back | home | recents | enter
+  phone.py swipe 720 2400 720 600 --ms 300
   phone.py tree
   phone.py shot --w 540 --q 60 --out /tmp/shot.jpg
   phone.py tap --text "노트북" --role button --exact
@@ -54,7 +61,7 @@ TOKEN_FILE_ENV = "PHONE_AGENT_LOCAL_TOKEN_FILE"
 URL_ENV = "PHONE_AGENT_BRIDGE_URL"
 ACCESS_ID_ENV = "PHONE_AGENT_ACCESS_ID"
 ACCESS_SECRET_ENV = "PHONE_AGENT_ACCESS_SECRET"
-CLI_VERSION = "0.2.5"
+CLI_VERSION = "0.2.7"
 USER_AGENT = "phone-agent-cli/" + CLI_VERSION   # Cloudflare 가 Python-urllib 기본 UA 를 1010 으로 막아 전용 UA 를 보낸다
 MAX_WAIT_SECONDS = 30.0
 
@@ -383,6 +390,17 @@ def print_response(method: str, http_status: int, body: Any, raw: str, as_json: 
             print("screenshot · rev=%s · base64 %s자 · frame_hash=%s" % (result.get("rev"), len(data or ""), (result.get("frame_hash") or "")[:12]))
         return 0
 
+    if method in ("session_start", "session_end"):
+        keys = ["ok", "verified", "evidence", "session_active", "session_label", "session_epoch", "session_phase",
+                "fast_mode", "session_idle_remaining_ms", "session_command_count", "session_expected_package",
+                "state", "link", "termination_reason", "on_foreground_escape"]
+        parts = []
+        for k in keys:
+            if k in result and result.get(k) not in (None, "", []):
+                parts.append("%s=%s" % (k, result.get(k)))
+        print("%s · %s" % (method, " · ".join(parts)))
+        return 0 if ok is not False else 1
+
     if method == "status" or method == "session_status" or "state" in result and "link" in result:
         keys = ["state", "link", "version", "session_active", "session_phase", "fast_mode", "paired", "allowlist_count", "rev",
                 "session_label", "session_idle_remaining_ms", "last_error", "last_session_end_reason", "last_disconnect_reason"]
@@ -490,6 +508,61 @@ def cmd_status(cli: Bridge, ns: argparse.Namespace) -> int:
     else:
         print(raw)
     return 0
+
+
+def cmd_session(cli: Bridge, ns: argparse.Namespace) -> int:
+    """v0.2.7 — 작업 세션 한 줄 호출: --start(기본) · --status · --end.
+
+    --start: label · --package(여러 개 가능, expected_package + on_foreground_escape=abort) · --fast/--normal · --idle-ms
+    --status: GET /session/status (폰 명령 없음)  ·  --end: session_end (아일랜드 내림)
+    """
+    if ns.status:
+        ns.session = True   # /session/status 스냅샷
+        return cmd_status(cli, ns)
+    if ns.end:
+        hs, body, raw = cli.command("session_end", {}, wait_seconds=ns.wait_seconds if ns.wait_seconds else 10.0)
+        return print_response("session_end", hs, body, raw, ns.json)
+    params: Dict[str, Any] = {}
+    if ns.label is not None:
+        params["label"] = ns.label
+    if ns.idle_ms is not None:
+        params["idle_timeout_ms"] = int(ns.idle_ms)
+    if ns.fast:
+        params["fast_mode"] = True
+    elif ns.normal:
+        params["fast_mode"] = False
+    if ns.package:
+        params["expected_package"] = list(ns.package)
+        params["on_foreground_escape"] = "abort"
+    hs, body, raw = cli.command("session_start", params, wait_seconds=ns.wait_seconds if ns.wait_seconds else 12.0)
+    return print_response("session_start", hs, body, raw, ns.json)
+
+
+def cmd_open(cli: Bridge, ns: argparse.Namespace) -> int:
+    """v0.2.7 — 앱 열기(open_app). 패키지 이름 한 줄."""
+    hs, body, raw = cli.command("open_app", {"package": ns.package}, wait_seconds=ns.wait_seconds if ns.wait_seconds else 15.0)
+    return print_response("open_app", hs, body, raw, ns.json)
+
+
+def cmd_key(cli: Bridge, ns: argparse.Namespace) -> int:
+    """v0.2.7 — 키: back · home · recents · enter."""
+    key = (ns.key or "").strip().lower()
+    if key not in ("back", "home", "recents", "enter"):
+        raise CliError("key 는 back · home · recents · enter 중 하나여야 합니다", exit_code=2)
+    hs, body, raw = cli.command("key", {"key": key}, wait_seconds=ns.wait_seconds if ns.wait_seconds else 12.0)
+    return print_response("key", hs, body, raw, ns.json)
+
+
+def cmd_swipe(cli: Bridge, ns: argparse.Namespace) -> int:
+    """v0.2.7 — 좌표 스와이프: x y x2 y2 [--ms 300]."""
+    c = ns.coords
+    if len(c) != 4:
+        raise CliError("swipe 는 x y x2 y2 네 좌표가 필요합니다", exit_code=2)
+    params: Dict[str, Any] = {"x": int(c[0]), "y": int(c[1]), "x2": int(c[2]), "y2": int(c[3])}
+    if ns.ms is not None:
+        params["duration_ms"] = int(ns.ms)
+    hs, body, raw = cli.command("swipe", params, wait_seconds=ns.wait_seconds if ns.wait_seconds else 12.0)
+    return print_response("swipe", hs, body, raw, ns.json)
 
 
 def cmd_tree(cli: Bridge, ns: argparse.Namespace) -> int:
@@ -673,6 +746,31 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", parents=[common], help="브리지·폰 연결 상태")
     p.add_argument("--session", action="store_true", help="세션 스냅샷까지(GET /session/status)")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("session", parents=[common], help="작업 세션 한 줄 — --start(기본) · --status · --end")
+    p.add_argument("--start", action="store_true", help="세션 시작(기본 동작)")
+    p.add_argument("--status", action="store_true", help="세션 상태(GET /session/status)")
+    p.add_argument("--end", action="store_true", help="세션 종료(session_end)")
+    p.add_argument("--label", default=None, help="세션 라벨(아일랜드 대기 문구)")
+    p.add_argument("--package", action="append", default=None, help="expected_package (여러 번 지정 가능 · 예: com.instagram.android)")
+    p.add_argument("--fast", action="store_true", help="세션 동안 고속 모드(fast_mode=true)")
+    p.add_argument("--normal", action="store_true", help="세션 동안 일반 모드(fast_mode=false)")
+    p.add_argument("--idle-ms", dest="idle_ms", type=int, default=None, help="유휴 자동 종료 ms(기본 60000)")
+    p.add_argument("--session", action="store_true", help="(--status 와 함께) 세션 스냅샷 표시")
+    p.set_defaults(func=cmd_session)
+
+    p = sub.add_parser("open", parents=[common], help="앱 열기 — 패키지 이름 하나")
+    p.add_argument("package", help="패키지 이름 (예: com.instagram.android)")
+    p.set_defaults(func=cmd_open)
+
+    p = sub.add_parser("key", parents=[common], help="키 — back · home · recents · enter")
+    p.add_argument("key", help="back | home | recents | enter")
+    p.set_defaults(func=cmd_key)
+
+    p = sub.add_parser("swipe", parents=[common], help="좌표 스와이프 — x y x2 y2 [--ms]")
+    p.add_argument("coords", nargs="*", help="x y x2 y2")
+    p.add_argument("--ms", type=int, default=None, help="스와이프 지속 ms(기본 300)")
+    p.set_defaults(func=cmd_swipe)
 
     p = sub.add_parser("tree", parents=[common], help="의미 트리 읽기 (light tree)")
     p.set_defaults(func=cmd_tree)

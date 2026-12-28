@@ -45,6 +45,8 @@ data class TreeSnapshot(
     val packageChain: List<String>,
     val truncated: Boolean,
     val rootPackage: String?,
+    /** v0.2.7 — 읽은 루트 노드의 window_id(같은 명령 안 `rootInActiveWindow` Binder 재조회 0). 모르면 -1. */
+    val rootWindowId: Int = -1,
 ) {
     val isEmpty: Boolean get() = nodes.isEmpty()
 
@@ -102,15 +104,18 @@ class NodeTreeReader {
         val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         stack.addLast(root to 0)
         val usePrefetch = Build.VERSION.SDK_INT >= 33
+        val rootPkg = root.packageName?.toString()
+        val rootWin = root.windowId
         while (stack.isNotEmpty()) {
             val (node, depth) = stack.removeLast()
             if (nodes.size >= maxNodes) {
                 truncated = true
                 break
             }
+            // v0.2.7 — 패키지명을 여기서 한 번만 읽어 snapshotOf 에 넘긴다(노드당 Binder 1회 절약).
             val pkg = node.packageName?.toString().orEmpty()
             if (pkg.isNotBlank()) packages.add(pkg)
-            nodes.add(snapshotOf(node, depth))
+            nodes.add(snapshotOf(node, depth, pkg))
             if (depth >= maxDepth) {
                 if (node.childCount > 0) truncated = true
                 continue
@@ -121,7 +126,7 @@ class NodeTreeReader {
                 stack.addLast(child to depth + 1)
             }
         }
-        return TreeSnapshot(nodes, packages.toList(), truncated, root.packageName?.toString())
+        return TreeSnapshot(nodes, packages.toList(), truncated, rootPkg, rootWindowId = rootWin)
     }
 
     /** API 33+ prefetch 자식 조회 실패 시 일반 조회로 한 번 더 시도한다. */
@@ -138,16 +143,26 @@ class NodeTreeReader {
     }
 
     /** 노드 하나 → 스냅샷(트리 순회와 포커스 노드 관찰에서 함께 쓴다). */
-    fun snapshotOf(node: AccessibilityNodeInfo, depth: Int = 0): NodeSnapshot {
+    fun snapshotOf(node: AccessibilityNodeInfo, depth: Int = 0, pkgOverride: String? = null): NodeSnapshot {
         val rect = android.graphics.Rect()
         node.getBoundsInScreen(rect)
+        val editable = node.isEditable
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        // v0.2.7 — Binder 절약: 노드당 Binder 호출을 줄인다(실측 트리 읽기 시간 단축).
+        //  · hintText — 편집 가능하거나 글자가 전혀 없는 노드만(그 밖엔 의미 없음)
+        //  · inputType · maxTextLength — 편집 가능한 노드만
+        //  · actionList(ACTION_IME_ENTER) — 편집 가능한 노드만(예전엔 500노드 전부 조회 — 가장 비싼 Binder 중 하나)
+        val hint = if (editable || (text.isBlank() && desc.isBlank())) {
+            if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else ""
+        } else ""
         return NodeSnapshot(
-            packageName = node.packageName?.toString().orEmpty(),
-            text = node.text?.toString().orEmpty(),
-            contentDescription = node.contentDescription?.toString().orEmpty(),
-            hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else "",
+            packageName = pkgOverride ?: node.packageName?.toString().orEmpty(),
+            text = text,
+            contentDescription = desc,
+            hint = hint,
             isPassword = node.isPassword,
-            isEditable = node.isEditable,
+            isEditable = editable,
             clickable = node.isClickable,
             bounds = RectX(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()),
             className = node.className?.toString().orEmpty(),
@@ -157,11 +172,11 @@ class NodeTreeReader {
             isChecked = node.isChecked,
             isSelected = node.isSelected,
             isFocused = node.isFocused,
-            inputType = runCatching { node.inputType }.getOrDefault(0),
-            maxTextLength = runCatching { node.maxTextLength }.getOrDefault(-1),
+            inputType = if (editable) runCatching { node.inputType }.getOrDefault(0) else 0,
+            maxTextLength = if (editable) runCatching { node.maxTextLength }.getOrDefault(-1) else -1,
             isScrollable = runCatching { node.isScrollable }.getOrDefault(false),
             isLongClickable = runCatching { node.isLongClickable }.getOrDefault(false),
-            hasImeEnterAction = runCatching { node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id } }.getOrDefault(false),
+            hasImeEnterAction = if (editable) runCatching { node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id } }.getOrDefault(false) else false,
         )
     }
 }

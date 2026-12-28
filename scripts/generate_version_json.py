@@ -27,11 +27,13 @@ APP_NAME = "폰-에이전트-앱"
 DEFAULT_REPO = "wjsgptjdcldproject/phone-agent-app"
 SCHEMA_VERSION = 1
 DEFAULT_NOTES = [
-    "v0.2.6 — 런처 아이콘 6점 세라믹 교체: 살짝 기울어진 세라믹 폰 + AI 6색 점(민트·블루·코랄·차콜·퍼플·옐로) 고해상도본을 mipmap(mdpi~xxxhdpi) 레거시·원형·adaptive foreground/background 와 mipmap-anydpi-v26 적응형 아이콘으로 반영",
-    "v0.2.6 — 시스템 브로드캐스트 리시버 등록 수정: registerSystemReceivers() 가 Context.RECEIVER_NOT_EXPORTED 플래그로 등록(Android 14+ 필수)하고 실패 시 Log.e 로 기록 — Android 17 실기기에서 리시버 등록 0건으로 화면 켜짐/꺼짐·잠금 해제(USER_PRESENT)를 못 받아 잠금 해제 뒤에도 PAUSED_LOCKED 에 머물던 결함 수정",
-    "v0.2.6 — 매니페스트 런처 아이콘을 @mipmap/ic_launcher · roundIcon @mipmap/ic_launcher_round 로 교체(기존 벡터 drawable 제거)",
-    "테스트 +3 — Kotlin 620(V026SystemReceiverTest 3) + 브리지 87 + 실행기 32 + CLI 20 · lintDebug Error 0 · versionCode 20 / 0.2.6",
-    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 20 / 0.2.6",
+    "v0.2.7 — ambiguous_window 과잉 차단 수정(V027WindowPolicy): 같은 앱의 서브 창(인스타 계정 전환 바텀시트·다이알로그·팝업)은 모호성이 아니다 — 같은 패키지 앱 창은 활성 창(rootInActiveWindow.windowId → focused → 첫 창)으로 재결합해 허용하고, 서로 다른 패키지(분할 화면)가 섞였을 때만 기존 X21 규칙으로 차단",
+    "v0.2.7 — 화면 구조 읽기 고속화: 노드당 Binder 호출 축소(actionList 편집 칸만 · hintText·inputType·maxTextLength 필요한 노드만 · packageName 1회) · windowSnapshot/rootWindowId 40ms 캐시 · refreshWindows 1회 순회 통합 · truncate 정규식 사전컴파일 · DataMaskPolicy 숫자·'@' 빠른 선별 — JVM summaryJson(200) 2.27→1.03ms (2.2×)",
+    "v0.2.7 — 터치 시각효과 복구: 실기기(SM_S928N·AdrenoVK) AGSL RuntimeShader GPU 파이프라인 생성 실패로 셰이더 창이 투명해지던 문제 — 스프라이트(Canvas) 렌더러를 기본으로(터치 코어·전환 스윕), AGSL 기본 꺼짐(ShaderRenderPolicy)",
+    "v0.2.7 — 미니멀 캡슐 아일랜드: 발광 2겹 제거(단색 다크 캡슐+헤어라인 림) · 아바타 이미지/컬러 링 → 상태 점 · 분리 버블·액체 목 제거(결과 글리프는 캡슐 앞자리 배지) · 문구 13.5sp 미디엄",
+    "v0.2.7 — phone.py 간편 명령 추가: session --start/--status/--end · open · key · swipe (CLI 0.2.7)",
+    "테스트 +12 — Kotlin 632(V027WindowPolicyTest 10 · TreeSummaryPerfV027Test 2) + 브리지 87 + 실행기 32 + CLI 30 · lintDebug Error 0 · versionCode 21 / 0.2.7",
+    "package com.chunbong.phoneagent · 전용 서명 키(4055d388…6fa8) · versionCode 21 / 0.2.7",
 ]
 
 

@@ -26,6 +26,7 @@ import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import com.chunbong.phoneagent.R
 import com.chunbong.phoneagent.core.AuroraPearlPolicy
+import com.chunbong.phoneagent.core.ShaderRenderPolicy
 import kotlin.math.max
 import kotlin.math.sin
 
@@ -49,9 +50,17 @@ class ScreenSweepView(context: Context) : View(context) {
     private var frameToken = 0
     private var frameScheduled = false
 
+    /**
+     * v0.2.7 — AGSL 사용 스위치(**기본 false**) — AdrenoVK(Vulkan)에서 RuntimeShader 파이프라인 생성이 실패해
+     * 셰이더 창이 투명해진다(터치 코어와 같은 원인). → 같은 셰이더에서 구운 밴드 스프라이트(Canvas) 렌더가 기본.
+     */
+    private val agslEnabled: Boolean = false
     private val agsl: SweepAgslRenderer? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) SweepAgslRenderer.create() else null
-    private val fallback: SweepCanvasRenderer? = if (agsl == null) SweepCanvasRenderer(context) else null
+        if (ShaderRenderPolicy.useAgsl(agslEnabled, Build.VERSION.SDK_INT) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SweepAgslRenderer.create()
+        } else null
+    /** v0.2.7 — Canvas 폴백은 항상 만든다(AGSL 여부 무관). */
+    private val fallback: SweepCanvasRenderer = SweepCanvasRenderer(context)
 
     var onFinished: (() -> Unit)? = null
 
@@ -118,7 +127,7 @@ class ScreenSweepView(context: Context) : View(context) {
         if (a != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             a.draw(canvas, progress, oldScreen, w, h)
         } else {
-            fallback?.draw(canvas, progress, oldScreen, w, h)
+            fallback.draw(canvas, progress, oldScreen, w, h)
         }
     }
 }

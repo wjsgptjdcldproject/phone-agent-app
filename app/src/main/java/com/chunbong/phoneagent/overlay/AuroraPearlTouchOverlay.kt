@@ -24,6 +24,7 @@ import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import com.chunbong.phoneagent.R
 import com.chunbong.phoneagent.core.AuroraPearlPolicy
+import com.chunbong.phoneagent.core.ShaderRenderPolicy
 import com.chunbong.phoneagent.core.TouchTracePolicy
 import kotlin.math.cos
 import kotlin.math.max
@@ -55,20 +56,30 @@ class AuroraPearlTouchView(context: Context) : View(context) {
     private var frameToken = 0
     private var frameScheduled = false
 
-    /** API 33+ AGSL 렌더러 — 컴파일 실패·미지원이면 null → 스프라이트 폴백. */
+    /**
+     * v0.2.7 — AGSL 사용 스위치(**기본 false**).
+     *  실기기(SM_S928N · Android 17 · AdrenoVK)은 RuntimeShader 생성은 통과하지만 GPU 파이프라인 생성이 실패해
+     *  (`AdrenoVK-0: Shader compilation failed for shaderType: 0` · `Pipeline create failed`) 셰이더 창이 **투명**해진다.
+     *  → v0.2.7 부터 스프라이트(Canvas) 렌더러를 기본으로 쓴다(어느 GPU 에서도 보인다).
+     */
+    private val agslEnabled: Boolean = false
+
+    /** API 33+ AGSL 렌더러 — agslEnabled 이고 컴파일 실패·미지원이면 null → 스프라이트 폴백. */
     private val agsl: PearlAgslRenderer? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) PearlAgslRenderer.create() else null
-    private val sprites: PearlSpriteRenderer? = if (agsl == null) PearlSpriteRenderer(context) else null
+        if (ShaderRenderPolicy.useAgsl(agslEnabled, Build.VERSION.SDK_INT) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PearlAgslRenderer.create()
+        } else null
+
+    /** v0.2.7 — 스프라이트(Canvas) 렌더러는 항상 만든다(AGSL 여부와 무관 — 셰이더 실패 시에도 그릴 수 있게). */
+    private val sprites: PearlSpriteRenderer = PearlSpriteRenderer(context)
 
     var onFinished: (() -> Unit)? = null
 
     init {
         setWillNotDraw(false)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        Log.i(TAG, "renderer=${ShaderRenderPolicy.rendererName(agslEnabled, Build.VERSION.SDK_INT)} (agSL=${agsl != null})")
     }
-
-    /** 지금 이 뷰가 AGSL 로 그리는가(진단용). */
-    val usesAgsl: Boolean get() = agsl != null
 
     fun start(
         centerX: Float,
@@ -132,12 +143,17 @@ class AuroraPearlTouchView(context: Context) : View(context) {
         if (a != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             a.draw(canvas, f, centerX, centerY, k, windowHalf, width, height)
         } else {
-            sprites?.draw(canvas, f, centerX, centerY, k, width, height)
+            sprites.draw(canvas, f, centerX, centerY, k, width, height)
         }
     }
 
+    /** 지금 이 뷰가 AGSL 로 그리는가(진단용 — v0.2.7 기본은 false = 스프라이트). */
+    val usesAgsl: Boolean get() = agsl != null
+
     /** v0.2.3 — 이 뷰가 지금 화면에 붙일 수 있는 상태인가(진단·테스트용). */
     companion object {
+        private const val TAG = "AuroraPearlView"
+
         /** API 33+ 이면 AGSL, 아니면 스프라이트 폴백 — 어느 쪽이든 펄 코어는 그려진다. */
         fun supports(): Boolean = true
     }

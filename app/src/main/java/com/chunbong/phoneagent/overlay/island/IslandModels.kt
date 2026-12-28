@@ -36,6 +36,8 @@ object IslandColors {
         private set
     var AURORA_PINK: Int = 0xFFFF6FB1.toInt()
         private set
+    var WARNING_AMBER: Int = 0xFFFFC46B.toInt()
+        private set
     var CARD_GLASS: Int = 0xFF0C1024.toInt()
         private set
     var CARD_SOLID: Int = 0xFF101328.toInt()
@@ -71,6 +73,64 @@ object IslandColors {
 }
 
 enum class IslandMode { HIDDEN, COMPACT, EXPANDED }
+
+/**
+ * v0.2.7 — 미니멀 캡슐 상태 아이슬랜드. 앞자리 상탰 점의 의미.
+ *  · IDLE 대기 · WORKING 동작 중 · SUCCESS 완료 · STOPPED 멈춤 · ERROR 실패
+ */
+enum class IslandStatus { IDLE, WORKING, SUCCESS, STOPPED, ERROR }
+
+/**
+ * v0.2.7 — 미니멀 캡슐 스타일 정본(순수 상수·순수 함수 · 단위 테스트 대상).
+ *
+ * 바꿄 것(실기기 지적 「아일랜드가 조잡하다」):
+ *  · 발광 2겹(퍼플·시안 글로우) 제거 → 단색 다크 유리 캡슐 + 1px 해어라인 림만.
+ *  · 아바타 원본 이미지 + 컬러 링 제거 → 앞자리 **상탰 점**(동작 중=악센트·완료=초록·실패=빨강·정지=암버·대기=흰 점).
+ *  · 결과 분리 버블·액체 목(메타볼) 제거 → 결과 글리프(✓/!/✕)는 캡슐 앞자리 배지로.
+ *  · 문구 타이포: 14.5sp 세미볼드 → **13.5sp 미디엄** · 좌상도 넓은 자간 · 한 줄 말줌임.
+ */
+object IslandCapsuleStyle {
+    /** 캡슐 몸체 불투명도(0xE0 다크 유리 × 0.94). */
+    const val FILL_ALPHA = 0.94f
+    /** 헤어라인 림 불투명도 계수(기존 PILL_OUTLINE × 이 값). */
+    const val RIM_ALPHA = 0.62f
+    /** 림 두께 계수(기존 outlineW × 이 값 ≈ 0.5dp). */
+    const val RIM_WIDTH_SCALE = 0.8f
+
+    /** 상탰 점 반지름 = leadSize × 이 값(≈ 10dp). */
+    const val DOT_RADIUS_RATIO = 0.26f
+    /** 상탰 점 광홀 반지름 = leadSize × 이 값. */
+    const val DOT_HALO_RATIO = 0.62f
+    /** 결과 배지 반지름 = leadSize × 0.5. */
+    const val BADGE_RADIUS_RATIO = 0.5f
+    /** 결과 배지 글리프 크기 = 배지 반지름 × 이 값. */
+    const val BADGE_GLYPH_SCALE = 1.15f
+    /** 배지 링 굵기(dp). */
+    const val BADGE_STROKE_DP = 1.4f
+
+    /** 캡슐 문구 크기(sp). */
+    const val TEXT_SP = 13.5f
+    /** 캡슐 문구 불투명도. */
+    const val TEXT_ALPHA = 0.96f
+
+    /** 지금 상탰 — 결과 글리프가 있으면 그것, 없으면 동작 중 여부로. */
+    fun statusOf(glyph: ResultGlyph?, working: Boolean): IslandStatus = when {
+        glyph == ResultGlyph.SUCCESS -> IslandStatus.SUCCESS
+        glyph == ResultGlyph.STOPPED -> IslandStatus.STOPPED
+        glyph == ResultGlyph.FAILED -> IslandStatus.ERROR
+        working -> IslandStatus.WORKING
+        else -> IslandStatus.IDLE
+    }
+
+    /** 상탰 색 — 선택 테마 토큰(accent·accent2·up·down)과 앰버를 그대로 쓴다. */
+    fun colorOf(status: IslandStatus): Int = when (status) {
+        IslandStatus.IDLE -> IslandColors.withAlpha(IslandColors.WHITE, 0.62f)
+        IslandStatus.WORKING -> IslandColors.AURORA_PURPLE
+        IslandStatus.SUCCESS -> IslandColors.CALL_GREEN
+        IslandStatus.STOPPED -> IslandColors.WARNING_AMBER
+        IslandStatus.ERROR -> IslandColors.DESTRUCTIVE_RED
+    }
+}
 
 /** 결과 버블 글리프: ✓ 성공 / ! 멈춤·차단 / ✕ 실패. */
 enum class ResultGlyph(val glyph: String) { SUCCESS("✓"), STOPPED("!"), FAILED("✕") }

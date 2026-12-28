@@ -114,6 +114,17 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile
     private var windowsDirty: Boolean = true
 
+    /** v0.2.7 — 창 메타 캐시(같은 명령 안 반복 `windowSnapshot()` Binder 조회 제거). `refreshWindows()` 가 함께 채운다. */
+    @Volatile
+    private var windowMetaCache: List<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta>? = null
+    @Volatile
+    private var windowMetaAtMs: Long = 0L
+    /** v0.2.7 — `refreshWindows()` 가 읽은 활성 루트 창 id·루트 노드(같은 명령 안 `rootInActiveWindow` 재조회 0). */
+    @Volatile
+    private var cachedRootWindowId: Int? = null
+    @Volatile
+    private var cachedActiveRoot: AccessibilityNodeInfo? = null
+
     /** 이벤트 스트림 구독(opt-in · 세션 동안만) — null 이면 구독 없음(비용 0). */
     @Volatile
     var streamConfig: StreamConfig? = null
@@ -254,12 +265,30 @@ class AgentAccessibilityService : AccessibilityService() {
     fun refreshWindows() {
         val wins = runCatching { windows }.getOrNull().orEmpty()
         val appPackages = ArrayList<String>()
+        // v0.2.7 — 한 번의 창 열거로 appPackages · WindowMeta(타입·포커스 포함)를 동시에 만든다(추가 Binder 0).
+        val metas = ArrayList<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta>(wins.size)
         for (w in wins) {
-            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
-            if (!pkg.isNullOrBlank()) appPackages.add(pkg)
+            val type = when (w.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_APPLICATION
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_INPUT_METHOD
+                else -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_OVERLAY
+            }
+            // v0.2.7 — 오버레이·시스템 창(우리 아일랜드·STOP·상태바 등)은 패키지가 필요 없다(창당 w.root Binder 1회 절약).
+            val needPkg = type != com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_OVERLAY
+            val pkg = if (needPkg) runCatching { w.root?.packageName?.toString() }.getOrNull().orEmpty() else ""
+            metas.add(
+                com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta(
+                    windowId = w.id,
+                    displayId = w.displayId,
+                    packageName = pkg,
+                    type = type,
+                    focused = w.isFocused,
+                ),
+            )
+            if (type == com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_APPLICATION && pkg.isNotBlank()) appPackages.add(pkg)
         }
-        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+        val activePkg = activeRoot?.packageName?.toString()
         if (!activePkg.isNullOrBlank() && activePkg !in appPackages) appPackages.add(activePkg)
         // v0.1.8 A06 — 활성 루트를 확인하지 못하면 전경을 「불명(null)」으로 둔다.
         //  이전에는 이전 foregroundPackage 가 그대로 남아 있어 새 화면이 아닌 옛 패키지로 비교났다.
@@ -268,6 +297,10 @@ class AgentAccessibilityService : AccessibilityService() {
         appWindowPackages = appPackages.distinct()
         windowsAtMs = SystemClock.uptimeMillis()
         windowsDirty = false
+        windowMetaCache = metas
+        windowMetaAtMs = windowsAtMs
+        cachedRootWindowId = activeRoot?.windowId
+        cachedActiveRoot = activeRoot
     }
 
     /** v0.2.0 — 창 캐시: 최근 [maxAgeMs] 안에 읽었고 이벤트로 dirty 되지 않았으면 다시 읽지 않는다(요청당 refreshWindows 4~10회 → 1회). */
@@ -312,7 +345,8 @@ class AgentAccessibilityService : AccessibilityService() {
         if (!fresh && cached != null && now - cachedTreeAtMs <= maxAgeMs) return cached
         // 새 스냅샷이면 창 목록도 한 번 새로 읽는다(명령당 1회) · 재사용이면 캐시.
         if (fresh) refreshWindows() else refreshWindowsCached()
-        val root = runCatching { rootInActiveWindow }.getOrNull()
+        // v0.2.7 — fresh 는 방금 refreshWindows 가 읽은 활성 루트 노드를 그대로 쓴다(rootInActiveWindow 재조회 0).
+        val root = if (fresh) (cachedActiveRoot ?: runCatching { rootInActiveWindow }.getOrNull()) else runCatching { rootInActiveWindow }.getOrNull()
         val raw = runCatching { treeReader.read(root) }.getOrElse { TreeSnapshot(emptyList(), emptyList(), false, null) }
         val g = lastGeometry
         val sem = SemanticTreePolicy.toSemantic(raw.nodes, g?.screenW ?: 0, g?.screenH ?: 0)
@@ -321,6 +355,7 @@ class AgentAccessibilityService : AccessibilityService() {
             packageChain = raw.packageChain,
             truncated = raw.truncated || sem.truncated,
             rootPackage = raw.rootPackage,
+            rootWindowId = raw.rootWindowId,
         )
         cachedTree = merged
         cachedSemantic = sem
@@ -486,7 +521,14 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     /** v0.1.8 A06 — 활성 루트 창 id. 활성 루트가 없으면 null. */
-    fun rootWindowId(): Int? = runCatching { rootInActiveWindow?.windowId }.getOrNull()
+    fun rootWindowId(): Int? {
+        // v0.2.7 — 방금 refreshWindows 가 읽은 값이 있으면(같은 명령 안) rootInActiveWindow Binder 재조회 0.
+        val now = SystemClock.uptimeMillis()
+        if (!windowsDirty && now - windowsAtMs <= WINDOW_META_TTL_MS) {
+            cachedRootWindowId?.let { return it }
+        }
+        return runCatching { rootInActiveWindow?.windowId }.getOrNull()
+    }
 
     /** v0.2.4 PR-2 — 활성 루트(`rootInActiveWindow`)의 패키지. 읽지 못하면 null. */
     fun rootWindowPackage(): String? = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -497,15 +539,19 @@ class AgentAccessibilityService : AccessibilityService() {
      *  · 창 루트 패키지 조회는 창당 1회(Binder) — 이탈 후보·관찰 응답 시에만 불린다.
      */
     fun windowSnapshot(): List<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta> {
+        // v0.2.7 — 같은 명령 안(≤40ms · dirty 아님)의 반복 호출은 refreshWindows 가 채운 캐시를 그대로 쓴다.
+        val now = SystemClock.uptimeMillis()
+        val cached = windowMetaCache
+        if (cached != null && !windowsDirty && now - windowMetaAtMs <= WINDOW_META_TTL_MS) return cached
         val wins = runCatching { windows }.getOrNull().orEmpty()
         val out = ArrayList<com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta>(wins.size)
         for (w in wins) {
-            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull().orEmpty()
             val type = when (w.type) {
                 AccessibilityWindowInfo.TYPE_APPLICATION -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_APPLICATION
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_INPUT_METHOD
                 else -> com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_OVERLAY
             }
+            val pkg = if (type == com.chunbong.phoneagent.core.V024GuardPolicy.WINDOW_TYPE_OVERLAY) "" else runCatching { w.root?.packageName?.toString() }.getOrNull().orEmpty()
             out.add(
                 com.chunbong.phoneagent.core.V024GuardPolicy.WindowMeta(
                     windowId = w.id,
@@ -516,6 +562,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 ),
             )
         }
+        windowMetaCache = out
+        windowMetaAtMs = now
         return out
     }
 
@@ -581,6 +629,8 @@ class AgentAccessibilityService : AccessibilityService() {
 
         /** 창 캐시 기본 수명(ms) — 이벤트로 dirty 되면 무시된다. */
         const val WINDOW_CACHE_MS = 120L
+        /** v0.2.7 — windowSnapshot/rootWindowId 캐시 수명(ms) — 같은 명령 처리(수십 ms) 안의 반복 Binder 조회만 줄인다. */
+        const val WINDOW_META_TTL_MS = 40L
         /** 이벤트 settle 대기 폴링 간격(ms) — 대기는 이벤트가 오면 즉시 깨는 짧은 잠자기다. */
         private const val EVENT_WAIT_POLL_MS = 20L
 

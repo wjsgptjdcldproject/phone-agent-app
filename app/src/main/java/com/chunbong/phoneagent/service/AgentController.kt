@@ -58,6 +58,7 @@ import com.chunbong.phoneagent.core.ReconnectAction
 import com.chunbong.phoneagent.core.ReconnectTriggerPolicy
 import com.chunbong.phoneagent.core.StartupReconcilePolicy
 import com.chunbong.phoneagent.core.UiSnapshot
+import com.chunbong.phoneagent.core.V027WindowPolicy
 import com.chunbong.phoneagent.core.Protocol
 import com.chunbong.phoneagent.core.RectX
 import com.chunbong.phoneagent.core.RpcError
@@ -812,13 +813,24 @@ class AgentController(private val context: Context) {
     /**
      * v0.2.4 PR-2 — X21 동일 앱 복수 창 모호성 차단: 첫 관찰에서 단일 앱 창을 결합하고,
      * 결합이 모호해졌거나 여러 창이면 `ambiguous_window` 오류(동작·직렬화 0). 허용이면 null.
+     * v0.2.7 — 같은 앱의 서브 창(다이얼로그·바텀시트·팝업)은 모호성이 아니다([V027WindowPolicy]):
+     *  · 모든 앱 창이 같은 패키지면 **활성 창(rootInActiveWindow → focused → 첫 창)** 으로 결합을 갱신하고 허용한다.
+     *  · 서로 다른 패키지가 섞였을 때만 기존 X21 규칙(결합 창과 정확히 1개 일치)으로 차단한다.
      */
     private fun windowAmbiguityResponse(id: String, windows: List<V024GuardPolicy.WindowMeta>): RpcResponse? {
         foregroundGuard.bindWindowIfNeeded(windows)
-        val verdict = foregroundGuard.windowVerdict(windows)
-        if (verdict == null) return null
+        val activeWindowId = runCatching { service?.rootWindowId() }.getOrNull()
+        val decision = V027WindowPolicy.evaluate(windows, foregroundGuard.boundWindow, activeWindowId)
+        if (decision.code == null) {
+            if (decision.bindTo != null && decision.bindTo != foregroundGuard.boundWindow) {
+                Log.i(TAG, "window binding rebound — bound=${foregroundGuard.boundWindow} → ${decision.bindTo} active=$activeWindowId windows=${V024GuardPolicy.appWindows(windows).size}")
+                foregroundGuard.rebindWindow(decision.bindTo)
+            }
+            return null
+        }
+        val verdictCode = decision.code ?: return null
         Log.i(TAG, "window binding ambiguous — windows=${V024GuardPolicy.appWindows(windows).size} bound=${foregroundGuard.boundWindow} → 동작 차단")
-        return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, verdict)
+        return Protocol.error(id, Protocol.Errors.NOT_ALLOWED, verdictCode)
     }
 
     /** 의미 트리 노드 → X17 문서 세대 다이제스트 입력(원문 텍스트는 다이제스트에만 섞고 payload 에 새로 싣지 않는다). */

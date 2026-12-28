@@ -24,6 +24,15 @@ object DataMaskPolicy {
     /** 텍스트에서 데이터 모양을 `[redacted:<kind>]` 로 바꾼다. 바뀐 게 없으면 원문 그대로 돌려준다. */
     fun mask(text: String): String {
         if (text.isEmpty()) return text
+        // v0.2.7 — 빠른 선별: 숫자도 '@' 도 없으면 6개 패턴 어느 것도 일치할 수 없다(tree 직렬화 400여 회 호출 절감).
+        var maybe = false
+        for (ch in text) {
+            if (ch == '@' || ch.isDigit()) {
+                maybe = true
+                break
+            }
+        }
+        if (!maybe) return text
         var out = text
         out = CARD.replace(out, placeholder("card"))
         out = RRN.replace(out, placeholder("rrn"))

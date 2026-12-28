@@ -1,9 +1,28 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.6 (6점 세라믹 런처 아이콘 · 시스템 리시버 RECEIVER_NOT_EXPORTED 수정)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.7 (ambiguous_window 완화 · 트리 읽기 고속화 · 터치 시각효과 복구 · 미니멀 캡슐 아일랜드)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.7 (2026-12-29) — 사용자 지적 4대 문제 수정 (versionCode 21)
+
+보고서: `work/phone-agent-v027-2026-12-29/REPORT.md` · 배포면: `https://ai-chatroom-download.pages.dev/phone-agent/`.
+
+- **① `ambiguous_window` 과잉 차단 수정 (`V027WindowPolicy`)** — 같은 앱의 서브 창(다이얼로그·바텀시트·팝업)은 모호성이 아니다.
+  모든 앱 창이 같은 패키지면 **활성 창(rootInActiveWindow.windowId → focused → 첫 창)** 으로 결합을 갱신·허용하고,
+  서로 다른 패키지(분할 화면)가 섞였을 때만 기존 X21 규칙(결합 창과 정확히 1개 일치)으로 차단한다.
+  실기기 근거: `window binding ambiguous — windows=1 bound=(5255, 0)` (인스타 계정 전환 바텀시트 — 같은 패키지 창 id 변경).
+- **② 화면 구조 읽기 고속화** — `NodeTreeReader.snapshotOf`: `actionList`(ACTION_IME_ENTER) 조회를 편집 가능 노드만으로 제한(예전 노드 500개 전부 — 가장 비싼 Binder),
+  `hintText`·`inputType`·`maxTextLength` 도 필요한 노드만, `packageName` 노드당 1회로. `windowSnapshot`·`rootWindowId` 40ms 캐시 + `refreshWindows` 1회 순회로 통합(오버레이 창 w.root 조회 생략),
+  `refreshWindows` 가 읽은 활성 루트 재사용. `SemanticTreePolicy.truncate` 정규식 사전컴파일 · `DataMaskPolicy.mask` 숫자·'@' 빠른 선별.
+  실측: JVM `summaryJson(200 nodes)` 2.27ms → 1.03ms(2.2×) · 노드당 Binder 호출 대폭 감소.
+- **③ 터치 시각효과 복구 (`ShaderRenderPolicy`)** — 원인: SM_S928N(Android 17 · AdrenoVK)에서 AGSL `RuntimeShader` 는 생성은 통과하나
+  GPU 파이프라인 생성 실패(`AdrenoVK-0: Shader compilation failed for shaderType: 0` · `Pipeline create failed`) → 셰이더 창이 **투명**.
+  유리판은 `pearlActive=true` 로 자기 글래스 포인터·리플을 꺼 둔 상태라 아무것도 안 보였다. v0.2.7 은 AGSL 기본 꺼짐 — 같은 셰이더에서 구운 스프라이트(Canvas) 렌더러를 기본으로(터치 코어·전환 스윕 둘 다).
+- **④ 미니멀 캡슐 아일랜드 (`IslandCapsuleStyle`)** — 발광 2겹 제거(단색 다크 캡슐 + 헤어라인 림) · 아바타 이미지/컬러 링 → **상태 점**(동작=악센트·완료=초록·실패=빨강·정지=앰버·대기=흰 점) · 분리 버블/메타볼 목 제거(결과 글리프 ✓/!/✕ 는 캡슐 앞자리 배지) · 문구 13.5sp 미디엄.
+- **`phone.py` 간편 명령 추가** — `session --start/--status/--end` · `open` · `key` · `swipe` (한 줄 세션 시작) · CLI 0.2.7.
+- 테스트: Kotlin **632** (기존 620 + 신규 12 — `V027WindowPolicyTest` 10 · `TreeSummaryPerfV027Test` 2) · 브리지 87 · 실행기 32 · CLI 30 · lintDebug Error 0.
 
 ## v0.2.6 (2026-12-28) — 6점 세라믹 런처 아이콘 · 시스템 리시버 등록 플래그 수정 (versionCode 20)
 

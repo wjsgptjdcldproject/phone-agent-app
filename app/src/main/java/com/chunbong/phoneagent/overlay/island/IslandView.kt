@@ -32,7 +32,6 @@ class IslandView(context: Context) : View(context) {
     val director: IslandDirector
     private val pillPainter: IslandPillPainter
     private val stackPainter: IslandStackPainter
-    private val neckPath = Path()
 
     private var scheduled = false
     private var lastFrameNanos = 0L
@@ -150,29 +149,18 @@ class IslandView(context: Context) : View(context) {
         // 3) 알약
         pillPainter.drawPill(canvas, pill, alpha, scene.pillBlob, scene.outlineAlpha)
 
-        // 4) 결과 버블 + 메타볼 목
-        val split = scene.split
-        if (split > 0.01f) {
-            val bubble = shapes.bubble(pill, split)
-            pillPainter.drawNeck(canvas, pill, bubble, split, alpha, neckPath)
-            pillPainter.drawBubble(
-                canvas = canvas,
-                bubble = bubble,
-                glyph = scene.bubbleGlyph,
-                alpha = alpha,
-                contentAlpha = IslandBubbleContent.contentAlpha(split) * alpha,
-                ringColor = scene.bubbleRingColor,
-            )
-        }
+        // 4) v0.2.7 — 분리 결과 버블·메타볼 목 제거: 결과 글리프(✓/!/✕)는 캔슐 앞자리 배지로 들어간다.
+        //    (Director 는 split 스프링을 그대로 굴리지만 그리지 않는다 — 미니멀 캡슐.)
 
-        // 5) 알약 내용(나가는 레이어 + 들어오는 레이어)
+        // 5) 알약 내용(나가는 레이어 + 들어오는 레이어) — 앞자리 상탰 점/결과 배지 + 문구
         val pillContentMul = alpha * (1f - Easing.clamp01(opening * 2f))
         if (pillContentMul > IslandPillPainter.MIN_VISIBLE_ALPHA) {
+            val status = IslandCapsuleStyle.statusOf(scene.bubbleGlyph, working = director.isShowingSessionCommand())
             scene.mainOut?.let { layer ->
-                pillPainter.drawPillContent(canvas, pill, layer, layer.text, scene.content.avatar, now, scene.avatarRing, pillContentMul)
+                pillPainter.drawPillContent(canvas, pill, layer, layer.text, now, pillContentMul, status, scene.bubbleGlyph)
             }
             scene.mainIn?.let { layer ->
-                pillPainter.drawPillContent(canvas, pill, layer, layer.text, scene.content.avatar, now, scene.avatarRing, pillContentMul)
+                pillPainter.drawPillContent(canvas, pill, layer, layer.text, now, pillContentMul, status, scene.bubbleGlyph)
             }
         }
 

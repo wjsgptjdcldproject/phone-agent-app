@@ -190,10 +190,14 @@ object SemanticTreePolicy {
     /** 텍스트 1개 — 공백 접기 · 데이터 모양 마스킹 · 120자 절단. 비밀번호 필드는 빈 문자열. */
     fun truncate(raw: String): String {
         if (raw.isBlank()) return ""
-        val collapsed = raw.trim().replace(Regex("\\s+"), " ")
+        // v0.2.7 — 노드마다 Regex 를 새로 만들지 않는다(사전 컴파일 — tree 응답 직렬화 시간 단축).
+        val collapsed = raw.trim().replace(WHITESPACE, " ")
         val masked = DataMaskPolicy.mask(collapsed)
         return if (masked.length <= MAX_TEXT_CHARS) masked else masked.take(MAX_TEXT_CHARS - 1).trimEnd() + "…"
     }
+
+    /** v0.2.7 — 공백 접기용 사전 컴파일 정규식(예전에는 truncate 마다 `Regex("\\s+")` 생성). */
+    private val WHITESPACE = Regex("\\s+")
 
     /** 노드 → 필드 신호(L2 판정용 · 컨트롤러가 GuardContext 에 넣는다). */
     fun signalOf(n: NodeSnapshot): FieldSignal = FieldSignal(

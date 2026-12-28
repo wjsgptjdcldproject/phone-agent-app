@@ -199,6 +199,52 @@ class PhoneCliTest(unittest.TestCase):
         self.assertEqual(2, rc)
         self.assertEqual(0, len(self.fb.requests))
 
+    # ── v0.2.7 session · open · key · swipe ────────────────────────
+    def test_session_start_one_line_with_packages_fast_idle(self):
+        self.fb.responses["/command"] = (200, rpc_ok("x", {"ok": True, "verified": True, "evidence": "session", "session_active": True, "session_label": "인스타 점검",
+                                                           "session_epoch": 3, "session_phase": "ACTIVE", "fast_mode": True, "session_expected_package": ["com.instagram.android"]}))
+        rc, out, err = self.run_cli(["session", "--start", "--label", "인스타 점검", "--package", "com.instagram.android", "--fast", "--idle-ms", "90000"])
+        self.assertEqual(0, rc, err)
+        body = self.fb.last_command()
+        self.assertEqual("session_start", body["method"])
+        self.assertEqual({"label": "인스타 점검", "idle_timeout_ms": 90000, "fast_mode": True,
+                          "expected_package": ["com.instagram.android"], "on_foreground_escape": "abort"}, body["params"])
+        self.assertIn("session_active=True", out)
+        self.assertIn("session_epoch=3", out)
+
+    def test_session_default_start_and_end_and_status(self):
+        self.fb.responses["/command"] = (200, rpc_ok("x", {"ok": True, "verified": True, "evidence": "session", "session_active": True}))
+        rc, out, err = self.run_cli(["session"])
+        self.assertEqual(0, rc, err)
+        body = self.fb.last_command()
+        self.assertEqual("session_start", body["method"])
+        self.assertEqual({}, body["params"])
+        rc, out, err = self.run_cli(["session", "--end"])
+        self.assertEqual("session_end", self.fb.last_command()["method"])
+        self.fb.responses["/session/status"] = (200, {"ok": True, "connected": True, "session": {"active": True, "label": "작업"}})
+        rc, out, err = self.run_cli(["session", "--status"])
+        self.assertEqual(0, rc)
+        self.assertEqual("/session/status", self.fb.requests[-1]["path"])
+        self.assertIn("active=True", out)
+
+    def test_open_key_swipe_commands(self):
+        self.fb.responses["/command"] = (200, rpc_ok("x", {"ok": True, "verified": True, "evidence": "gesture+postverify", "error": "", "elapsed_ms": 90}))
+        rc, out, err = self.run_cli(["open", "com.instagram.android"])
+        self.assertEqual(0, rc, err)
+        self.assertEqual("open_app", self.fb.last_command()["method"])
+        self.assertEqual({"package": "com.instagram.android"}, self.fb.last_command()["params"])
+        rc, out, err = self.run_cli(["key", "back"])
+        self.assertEqual("key", self.fb.last_command()["method"])
+        self.assertEqual({"key": "back"}, self.fb.last_command()["params"])
+        rc, out, err = self.run_cli(["key", "nope"])
+        self.assertEqual(2, rc)
+        rc, out, err = self.run_cli(["swipe", "720", "2400", "720", "600", "--ms", "250"])
+        self.assertEqual(0, rc, err)
+        self.assertEqual("swipe", self.fb.last_command()["method"])
+        self.assertEqual({"x": 720, "y": 2400, "x2": 720, "y2": 600, "duration_ms": 250}, self.fb.last_command()["params"])
+        rc, out, err = self.run_cli(["swipe", "1", "2"])
+        self.assertEqual(2, rc)
+
     # ── type ─────────────────────────────────────────────────────────
     def test_type_sends_resource_id_and_clear(self):
         self.fb.responses["/command"] = (200, rpc_ok("x", {"ok": True, "verified": True, "evidence": "typed", "error": "",

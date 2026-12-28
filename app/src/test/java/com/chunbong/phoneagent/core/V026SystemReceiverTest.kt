@@ -60,7 +60,7 @@ class V026SystemReceiverTest {
     @Test
     fun versionBumpedToV026() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 20"))
-        assertTrue(gradle.contains("versionName = \"0.2.6\""))
+        assertTrue(gradle.contains("versionCode = 21"))
+        assertTrue(gradle.contains("versionName = \"0.2.7\""))
     }
 }

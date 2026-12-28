@@ -300,6 +300,11 @@ class ForegroundGuard {
         return boundWindow
     }
 
+    /** v0.2.7 — 같은 앱 서브 창 전환(바텀시트·다이얼로그)으로 활성 창이 바뀌었을 때 결합을 갱신한다(V027WindowPolicy). */
+    fun rebindWindow(ref: Pair<Int, Int>?) {
+        if (ref != null) boundWindow = ref
+    }
+
     fun windowVerdict(windows: List<V024GuardPolicy.WindowMeta>): String? =
         V024GuardPolicy.windowBindingVerdict(windows, boundWindow)
 

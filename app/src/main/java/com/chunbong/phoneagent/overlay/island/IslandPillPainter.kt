@@ -42,10 +42,11 @@ class IslandPaints(private val density: Float) {
     val avatar = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     val trail = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(14.5f)
-        typeface = phoneAgentTypeface(600)
+        // v0.2.7 — 미니멀 캡슐 타이포: 14.5sp 세미볼드 → 13.5sp 미디엄 · 넓은 자간.
+        textSize = sp(IslandCapsuleStyle.TEXT_SP)
+        typeface = phoneAgentTypeface(500)
         fontFeatureSettings = "tnum"
-        letterSpacing = -0.01f
+        letterSpacing = 0.01f
     }
 
     val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -114,50 +115,41 @@ class IslandPillPainter(
         return rectF
     }
 
-    /** 알약 몸체(검정) + 외곽선 `0x47FFFFFF`(바깥쪽 인셋 없이 그린 뒤 안쪽을 clipOut — 회색 알약 방지). */
+    /**
+     * 알약 몸체(다크 유리 캡슐) + 해어라인 림.
+     * v0.2.7 — 발광 2겹(퍼플·시안 글로우)을 없앴다: 단색 캡슐 + 1px 림만 남긴 미니멀 스타일.
+     */
     fun drawPill(canvas: Canvas, pill: RectX, alpha: Float, blobAlpha: Float, outlineAlpha: Float) {
         if (alpha <= MIN_VISIBLE_ALPHA || pill.width <= MIN_VISIBLE_SIZE || pill.height <= MIN_VISIBLE_SIZE) return
         val radius = pill.height / 2f
         val a = Easing.clamp01(alpha)
-        // 발광 링(Aurora Glass) — 몸체 바깥으로 퍼플 글로우 2겹
-        val glow = a * Easing.clamp01(blobAlpha)
-        if (glow > MIN_VISIBLE_ALPHA) {
-            paints.fill.color = IslandColors.withAlpha(IslandColors.AURORA_PURPLE, glow * 0.16f)
-            canvas.drawRoundRect(RectF(pill.left - 5f * m.density, pill.top - 5f * m.density, pill.right + 5f * m.density, pill.bottom + 5f * m.density), radius + 5f * m.density, radius + 5f * m.density, paints.fill)
-            paints.fill.color = IslandColors.withAlpha(IslandColors.AURORA_CYAN, glow * 0.20f)
-            canvas.drawRoundRect(RectF(pill.left - 2f * m.density, pill.top - 2f * m.density, pill.right + 2f * m.density, pill.bottom + 2f * m.density), radius + 2f * m.density, radius + 2f * m.density, paints.fill)
-        }
-        // 몸체(어두운 반투명 인디고 글라스)
-        paints.fill.color = IslandColors.withAlpha(IslandColors.BLACK, a * Easing.clamp01(blobAlpha) * 0.92f)
+        // 몸체(어두운 유리 캡슐 — 단색)
+        paints.fill.color = IslandColors.withAlpha(IslandColors.BLACK, a * Easing.clamp01(blobAlpha) * IslandCapsuleStyle.FILL_ALPHA)
         canvas.drawRoundRect(toRectF(pill), radius, radius, paints.fill)
-        // 외곽선: 바깥 테두리 전체를 흰색으로 채운 뒤, 안쪽을 clipOut 해서 검정 위에 회색으로 겹치지 않게
-        val oa = Easing.clamp01(outlineAlpha) * a
+        // 해어라인 림(안쪽 0.5px 인셋 스트로크 — 반듯하게 닫힌 테두리)
+        val oa = Easing.clamp01(outlineAlpha) * a * IslandCapsuleStyle.RIM_ALPHA
         if (oa > MIN_VISIBLE_ALPHA) {
-            val w = m.outlineW
-            val outer = RectX(pill.left - w, pill.top - w, pill.right + w, pill.bottom + w)
-            val inner = RectX(pill.left, pill.top, pill.right, pill.bottom)
-            val path = Path().apply {
-                addRoundRect(RectF(outer.left, outer.top, outer.right, outer.bottom), radius + w, radius + w, Path.Direction.CW)
-                addRoundRect(RectF(inner.left, inner.top, inner.right, inner.bottom), radius, radius, Path.Direction.CCW)
-            }
-            paints.fill.color = IslandColors.withAlpha(IslandColors.PILL_OUTLINE, oa)
-            canvas.drawPath(path, paints.fill)
+            val w = m.outlineW * IslandCapsuleStyle.RIM_WIDTH_SCALE
+            paints.stroke.color = IslandColors.withAlpha(IslandColors.PILL_OUTLINE, oa)
+            paints.stroke.strokeWidth = w
+            rectF.set(pill.left + w / 2f, pill.top + w / 2f, pill.right - w / 2f, pill.bottom - w / 2f)
+            canvas.drawRoundRect(rectF, radius - w / 2f, radius - w / 2f, paints.stroke)
         }
     }
 
     /**
-     * 알약 내용 — 홀 좌측 아바타(20dp 원형 크롭 + 컬러 링 2dp) / 홀 우측 문구(14.5sp semibold, 말줄임).
-     * layer 가 있으면 알파·스케일·슬라이드(18dp)를 적용한다.
+     * 알약 내용 — 앞자리 **상탰 점/결과 배지** + 문구(13.5sp 미디엄 · 말줌임 · 좌상도 정렬).
+     * v0.2.7 — 아바타 원본 이미지·컬러 링을 없앴다. layer 가 있으면 알파·스케일·슬라이드(18dp)를 적용한다.
      */
     fun drawPillContent(
         canvas: Canvas,
         pill: RectX,
         layer: IslandLayer?,
         text: String,
-        avatar: AgentMember,
         now: Long,
-        avatarRing: Boolean,
         alphaMul: Float = 1f,
+        status: IslandStatus = IslandStatus.IDLE,
+        glyph: ResultGlyph? = null,
     ) {
         if (pill.width <= 1f || pill.height <= 1f || text.isEmpty()) return
         val layerAlpha = layer?.alpha(now) ?: 1f
@@ -176,19 +168,67 @@ class IslandPillPainter(
         canvas.scale(scale, scale)
         canvas.translate(-pill.centerX, -pill.centerY)
 
-        // 앞: 아바타 미니 칩(누가는 아바타 링 색이 말한다)
-        drawAvatar(canvas, avatar, leadLeft, pill.centerY - lead / 2f, lead, alpha, avatarRing)
+        // 앞: 상탰 점 / 결과 글리프 배지
+        drawStatusMark(canvas, leadLeft + lead / 2f, pill.centerY, lead, status, glyph, alpha)
 
-        // 뒤: 문구
-        paints.trail.color = IslandColors.withAlpha(IslandColors.WHITE, alpha)
-        val available = (trailRight - (leadLeft + lead + m.innerGap)).coerceAtLeast(0f).coerceAtMost(maxTrail)
+        // 뒤: 문구 — 앞자리 오른쪽부터 좌상도 정렬
+        paints.trail.color = IslandColors.withAlpha(IslandColors.WHITE, alpha * IslandCapsuleStyle.TEXT_ALPHA)
+        val textLeft = leadLeft + lead + m.innerGap
+        val available = (trailRight - textLeft).coerceAtLeast(0f).coerceAtMost(maxTrail)
         if (available > 1f) {
             val ellipsized = TextUtils.ellipsize(text, paints.trail, available, TextUtils.TruncateAt.END).toString()
             val fm = paints.trail.fontMetrics
             val baseline = pill.centerY - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(ellipsized, trailRight - paints.trail.measureText(ellipsized), baseline, paints.trail)
+            canvas.drawText(ellipsized, textLeft, baseline, paints.trail)
         }
         canvas.restoreToCount(save)
+    }
+
+    /**
+     * v0.2.7 — 상탰 점 / 결과 배지.
+     *  · 결과 글리프(✓/!/✕)가 있으면: 옅은 원 + 1.4dp 링 + 글리프(배지).
+     *  · 아니면: 작은 점 + 부드러운 광홀(상탰 색: 동작 중 악센트 · 대기 흰 점).
+     */
+    private fun drawStatusMark(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        lead: Float,
+        status: IslandStatus,
+        glyph: ResultGlyph?,
+        alpha: Float,
+    ) {
+        val color = IslandCapsuleStyle.colorOf(status)
+        if (glyph != null) {
+            val r = lead * IslandCapsuleStyle.BADGE_RADIUS_RATIO
+            paints.fill.color = IslandColors.withAlpha(color, alpha * 0.20f)
+            canvas.drawCircle(cx, cy, r, paints.fill)
+            val sw = maxOf(paints.dp(IslandCapsuleStyle.BADGE_STROKE_DP), 1.2f)
+            paints.stroke.color = IslandColors.withAlpha(color, alpha * 0.95f)
+            paints.stroke.strokeWidth = sw
+            canvas.drawCircle(cx, cy, r - sw / 2f, paints.stroke)
+            paints.glyph.textSize = r * IslandCapsuleStyle.BADGE_GLYPH_SCALE
+            paints.glyph.color = IslandColors.withAlpha(IslandColors.WHITE, alpha)
+            val fm = paints.glyph.fontMetrics
+            canvas.drawText(glyph.glyph, cx, cy - (fm.ascent + fm.descent) / 2f, paints.glyph)
+            return
+        }
+        val dotR = lead * IslandCapsuleStyle.DOT_RADIUS_RATIO
+        val haloR = lead * IslandCapsuleStyle.DOT_HALO_RATIO
+        paints.fill.shader = android.graphics.RadialGradient(
+            cx, cy, maxOf(1f, haloR),
+            intArrayOf(
+                IslandColors.withAlpha(color, alpha * 0.36f),
+                IslandColors.withAlpha(color, alpha * 0.12f),
+                IslandColors.withAlpha(color, 0f),
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cx, cy, haloR, paints.fill)
+        paints.fill.shader = null
+        paints.fill.color = IslandColors.withAlpha(color, alpha)
+        canvas.drawCircle(cx, cy, dotR, paints.fill)
     }
 
     /** 원형 크롭 아바타 + 멤버 컬러 링(2dp). */
