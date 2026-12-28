@@ -1,9 +1,17 @@
-# 폰-에이전트-앱 (Phone Agent) — v0.2.5 (고속·정밀: batch · wait_for_text · 정밀 node · 저용량 캡처 · 4005/recents 가드)
+# 폰-에이전트-앱 (Phone Agent) — v0.2.6 (6점 세라믹 런처 아이콘 · 시스템 리시버 RECEIVER_NOT_EXPORTED 수정)
 
 패키지 `com.chunbong.phoneagent` · Kotlin · minSdk 30 · compileSdk/targetSdk 35 · **노루팅** (접근성 단독, Shizuku 제외)
 설계 정본: `work/phone-agent-app-plan-2026-12-24/PHONE_AGENT_MASTER_PLAN.md` **v1.2 §1~§13** · `DYNAMIC_ISLAND_DEEP_DIVE.md` · `config/blocked_packages_kr.json`
 디자인 정본: **`DESIGN_SPEC_AURORA_GLASS.md`** (`work/glass-stats-dashboard/.../looks.ts` 5 Look 그대로 — 2026-12-24 혜성 님 지시)
 기존 「피클과 아이들」 저장소·서버(`com.chunbong.aichatroom`, `ai-chatroom-download.pages.dev`)는 건드리지 않았다(라이브 `/version.json` 무변동 검증).
+
+## v0.2.6 (2026-12-28) — 6점 세라믹 런처 아이콘 · 시스템 리시버 등록 플래그 수정 (versionCode 20)
+
+보고서: `work/app-icons-ceramic-2026-12-28/REPORT.md` · 배포면: `https://ai-chatroom-download.pages.dev/phone-agent/`.
+
+- **런처 아이콘 6점 세라믹 교체** — `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}` 레거시(`ic_launcher.png`)·원형(`ic_launcher_round.png`)·adaptive(`ic_launcher_foreground.png`·`ic_launcher_background.png`) + `mipmap-anydpi-v26/ic_launcher.xml`·`ic_launcher_round.xml`. 확정본 `downloads/phone-agent-icon-ceramic-6dots.png`(살짝 기울어진 세라믹 폰 + AI 6색 점) 기반. 기존 벡터 `drawable/ic_launcher_phone_agent.xml` 제거 · 매니페스트 `@mipmap/ic_launcher` · `@mipmap/ic_launcher_round`.
+- **시스템 브로드캐스트 리시버 등록 수정** — `registerSystemReceivers()` 가 `Context.RECEIVER_NOT_EXPORTED` 플래그로 등록(Android 14+ 필수)하고 실패 시 `Log.e` 로 기록한다(예전 `runCatching` 침묵 제거). Android 17 실기기에서 등록 리시버 0건 → `ACTION_SCREEN_ON/OFF`·`ACTION_USER_PRESENT` 미수신으로 잠금 해제 뒤에도 `PAUSED_LOCKED` 에 머물던 결함을 고친다.
+- 테스트 `V026SystemReceiverTest` 3 추가(Kotlin 620) · **versionCode 20 / 0.2.6**.
 
 ## v0.2.5 (2026-12-28) — 고속·정밀 업데이트 · 고정 직통 CLI `phone.py` (versionCode 19)
 

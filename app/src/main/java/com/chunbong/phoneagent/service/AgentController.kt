@@ -2009,7 +2009,19 @@ class AgentController(private val context: Context) {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        runCatching { context.registerReceiver(systemReceiver, filter) }
+        // v0.2.6 — Android 14+(targetSdk 35) 는 플래그 없는 동적 리시버 등록을 예외로 거부한다.
+        //  이전 코드는 runCatching 으로 그 예외를 조용히 삼켜 리시버가 하나도 없는 채로 돌았고
+        //  (Android 17 실기기에서 등록 리시버 0건), ACTION_SCREEN_ON/OFF·ACTION_USER_PRESENT 를
+        //  받지 못해 잠금 해제 뒤에도 PAUSED_LOCKED 에 머무는 원인이 됐다.
+        //  시스템 보호 브로드캐스트만 받으므로 RECEIVER_NOT_EXPORTED 로 등록한다.
+        val ok = runCatching {
+            context.registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        }.onFailure { e ->
+            Log.e(TAG, "registerSystemReceivers failed: ${e.javaClass.simpleName}: ${e.message}", e)
+        }.isSuccess
+        if (ok) {
+            Log.i(TAG, "registerSystemReceivers ok (RECEIVER_NOT_EXPORTED)")
+        }
     }
 
     private fun isInteractive(): Boolean {

@@ -211,9 +211,9 @@ class ControllerV023RegressionTest {
         assertEquals(380L, ScreenshotProbePolicy.SAFE_GAP_MS)
         assertEquals(2, ScreenshotProbePolicy.MAX_CAPTURE_ATTEMPTS)
         assertEquals(900L, com.chunbong.phoneagent.engine.PostVerifyPolicy.observeTimeoutMs(ActionKind.OPEN_APP, FastModePolicy.FAST))
-        // 버전 (v0.2.5 로 증가 — v0.2.3 회귀 검증은 나머지 항목 그대로)
+        // 버전 (v0.2.6 로 증가 — v0.2.3 회귀 검증은 나머지 항목 그대로)
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 19"))
-        assertTrue(gradle.contains("versionName = \"0.2.5\""))
+        assertTrue(gradle.contains("versionCode = 20"))
+        assertTrue(gradle.contains("versionName = \"0.2.6\""))
     }
 }

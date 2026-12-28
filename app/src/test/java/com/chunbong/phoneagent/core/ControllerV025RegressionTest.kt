@@ -259,8 +259,9 @@ class ControllerV025RegressionTest {
     @Test
     fun versionAndDocsPinV025() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 19"))
-        assertTrue(gradle.contains("versionName = \"0.2.5\""))
+        // v0.2.6 로 증가 — v0.2.5 기능 회귀 검증은 나머지 항목 그대로
+        assertTrue(gradle.contains("versionCode = 20"))
+        assertTrue(gradle.contains("versionName = \"0.2.6\""))
         val protocol = doc("PROTOCOL.md")
         for (t in listOf("v0.2.5", "batch", "wait_for_text", "wait_idle", "maxWidth", "quality", "role", "resourceId", "contentDesc", "250ms", "treeDelta")) {
             assertTrue("PROTOCOL.md 에 $t", protocol.contains(t))
